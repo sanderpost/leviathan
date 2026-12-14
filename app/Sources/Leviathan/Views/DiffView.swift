@@ -11,8 +11,7 @@ struct DiffView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button { store.center = .graph } label: { Label("Graph", systemImage: "chevron.left") }
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .help("Back to graph (Esc)")
+                    .help("Back to graph")
                 if let d = store.diff {
                     StatusIcon(status: d.status)
                     Text(d.path).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.head).textSelection(.enabled)
@@ -34,31 +33,81 @@ struct DiffView: View {
                         }
                     case .commit: EmptyView()
                     }
-                    Menu {
-                        Button("Blame") { store.openBlame(src.file) }
-                        Button("File History") { store.openHistory(src.file) }
-                        Divider()
-                        Button("Open File") { store.openFile(src.file) }
-                        Button("Reveal in Finder") { store.reveal(src.file) }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
                 }
-                Picker("", selection: $split) {
-                    Image(systemName: "rectangle").tag(false).help("Unified")
-                    Image(systemName: "rectangle.split.2x1").tag(true).help("Split")
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
+                CloseCenterButton(store: store)
             }
             .controlSize(.small)
             .padding(.horizontal, 12)
             .frame(height: 38)
             .background(.bar)
             Divider()
+            if let file = store.diffSource?.file {
+                FileViewerModeBar(store: store, file: file, mode: .diff)
+            }
             DiffContent(store: store, diff: store.diff, source: store.diffSource, split: split)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+enum FileViewerMode: Hashable { case blame, diff, history }
+
+struct CloseCenterButton: View {
+    let store: RepoStore
+
+    var body: some View {
+        Button { store.center = .graph } label: { Image(systemName: "xmark") }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .keyboardShortcut(.escape, modifiers: [])
+            .help("Close (Esc)")
+    }
+}
+
+/// Centered Blame / Diff / History switch, with inline and split on the trailing side.
+struct FileViewerModeBar: View {
+    let store: RepoStore
+    let file: String
+    let mode: FileViewerMode
+    @AppStorage("diffSplit") private var split = false
+
+    var body: some View {
+        ZStack {
+            Picker("View", selection: Binding(
+                get: { mode },
+                set: { next in
+                    guard next != mode else { return }
+                    switch next {
+                    case .blame: store.openBlame(file)
+                    case .diff: store.showDiff(for: file)
+                    case .history: store.openHistory(file)
+                    }
+                }
+            )) {
+                Text("Blame").tag(FileViewerMode.blame)
+                Text("Diff View").tag(FileViewerMode.diff)
+                Text("History").tag(FileViewerMode.history)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 300)
+            if mode != .blame {
+                HStack {
+                    Spacer(minLength: 0)
+                    Picker("", selection: $split) {
+                        Image(systemName: "rectangle").tag(false).help("Inline")
+                        Image(systemName: "rectangle.split.2x1").tag(true).help("Split")
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

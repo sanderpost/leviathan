@@ -53,13 +53,7 @@ struct SidebarView: View {
                             .lineLimit(1)
                             .contentShape(Rectangle())
                             .onTapGesture { store.jumpToCommit(t.target) }
-                            .contextMenu {
-                                Button("Check Out") { store.checkoutCommit(t.target) }
-                                Button("Push Tag") { store.pushTag(t) }
-                                Button("Copy Name") { store.copy(t.name) }
-                                Divider()
-                                Button("Delete Tag…", role: .destructive) { store.deleteTag(t) }
-                            }
+                            .contextMenu { TagMenu(store: store, tag: t) }
                     }
                 } header: { Label("Tags", systemImage: "tag") }
 
@@ -89,6 +83,19 @@ struct SidebarView: View {
             }
             .listStyle(.sidebar)
         }
+    }
+}
+
+struct TagMenu: View {
+    let store: RepoStore
+    let tag: TagInfo
+
+    var body: some View {
+        Button("Check Out") { store.checkoutCommit(tag.target) }
+        Button("Push Tag") { store.pushTag(tag) }
+        Button("Copy Name") { store.copy(tag.name) }
+        Divider()
+        Button("Delete Tag…", role: .destructive) { store.deleteTag(tag) }
     }
 }
 

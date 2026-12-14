@@ -21,6 +21,40 @@ make test       # Rust unit + end-to-end workflow tests
 open build/Leviathan.app --args /path/to/repo   # open a repo directly
 ```
 
+## Updates and releases
+
+Install the first Sparkle-enabled build in `/Applications` once. Leviathan checks for updates automatically, or use **Leviathan → Check for Updates…**. Older builds without Sparkle cannot update themselves.
+
+To release a committed version, push a new tag to `sanderpost/leviathan`:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+GitHub Actions tests the core, builds for Apple Silicon and Intel, and publishes the Developer ID-signed ZIP as a prerelease. After Apple accepts the submission, it uploads the stapled ZIP and DMG, checksums, and signed `appcast.xml`. Only stable tags become `latest`; tags like `v0.2.0-beta.1` stay out of the update feed. If notarization fails, the previous stable feed stays available.
+
+### One-time signing setup
+
+Set these [Actions secrets](https://github.com/sanderpost/leviathan/settings/secrets/actions) from the same Apple signing material as Sharaza:
+
+- `APPLE_CERTIFICATE_P12_BASE64` and `APPLE_CERTIFICATE_PASSWORD`: base64-encoded Developer ID Application `.p12` for team `T7276ASJRN` and its password.
+- `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` and `APPLE_API_KEY_P8_BASE64`: App Store Connect key ID, issuer ID and base64-encoded `.p8` for notarization.
+
+`SPARKLE_ED_PRIVATE_KEY` is **specific to Leviathan**. On the Mac with the original `dev.leviathan.app` Sparkle key in Keychain, run this after `make app`. Keep a secure backup of this key; replacing it breaks updates for existing installations.
+
+```sh
+(
+  set -e
+  dir="$(mktemp -d)"
+  trap 'rm -f "$dir/key"; rmdir "$dir"' EXIT
+  keys=app/.build/artifacts/sparkle/Sparkle/bin/generate_keys
+  test "$("$keys" --account dev.leviathan.app -p)" = "$(plutil -extract SUPublicEDKey raw build/Leviathan.app/Contents/Info.plist)"
+  "$keys" --account dev.leviathan.app -x "$dir/key"
+  gh secret set SPARKLE_ED_PRIVATE_KEY -R sanderpost/leviathan < "$dir/key"
+)
+```
+
 ## Features
 
 | Area | What's there |

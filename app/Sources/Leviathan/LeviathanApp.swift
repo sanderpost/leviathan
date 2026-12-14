@@ -1,4 +1,5 @@
 import AppKit
+import Sparkle
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -62,6 +63,8 @@ struct WindowRequest: Codable, Hashable {
 @main
 struct LeviathanApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    private let updater = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil ? nil :
+        SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
         WindowGroup("Leviathan", id: "repo", for: WindowRequest.self) { $request in
@@ -71,7 +74,14 @@ struct LeviathanApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .handlesExternalEvents(matching: [])
-        .commands { RepoCommands() }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                if let updater {
+                    Button("Check for Updates…") { updater.checkForUpdates(nil) }
+                }
+            }
+            RepoCommands()
+        }
 
         Settings { SettingsView() }
     }

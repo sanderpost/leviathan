@@ -33,11 +33,15 @@ echo "==> Building Swift app ($CONFIG)"
 BIN="$(cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"} --show-bin-path)/Leviathan"
 
 APP="$ROOT/build/Leviathan.app"
+SPARKLE="$ROOT/app/.build/artifacts/sparkle/Sparkle"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 echo "==> Assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN" "$APP/Contents/MacOS/Leviathan"
+ditto "$SPARKLE/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$FRAMEWORK"
+cp "$SPARKLE/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,6 +55,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+    <key>SUFeedURL</key><string>https://github.com/sanderpost/leviathan/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>lArjl8Uu/mQa9+tArrV9T0mM/hjMQa964bwL/2bwgDc=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -67,5 +77,21 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+
+# Sign Sparkle from the inside out. Only local builds may fall back to ad hoc.
+IDENTITY="Developer ID Application: Sander Post (T7276ASJRN)"
+if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ! security find-identity -v -p codesigning | grep -F "$IDENTITY" >/dev/null; then
+  IDENTITY="-"
+fi
+echo "==> Signing with $IDENTITY"
+SIGN=(codesign --force --options runtime --sign "$IDENTITY")
+if [[ "$IDENTITY" != "-" ]]; then SIGN+=(--timestamp); fi
+FW="$FRAMEWORK/Versions/B"
+"${SIGN[@]}" "$FW/XPCServices/Installer.xpc"
+"${SIGN[@]}" --preserve-metadata=entitlements "$FW/XPCServices/Downloader.xpc"
+"${SIGN[@]}" "$FW/Autoupdate"
+"${SIGN[@]}" "$FW/Updater.app"
+"${SIGN[@]}" "$FRAMEWORK"
+"${SIGN[@]}" "$APP"
+codesign --verify --deep --strict "$APP"
 echo "==> Done: open \"$APP\""

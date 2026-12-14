@@ -44,13 +44,12 @@ struct GraphView: View {
                                 .id("WIP")
                         }
                         ForEach(store.visibleRows) { row in
-                            CommitRow(row: row, selected: store.selection == .commit(row.id), showGraph: showGraph, graphWidth: graphWidth, lanes: lanes, cols: cols)
+                            CommitRow(store: store, row: row, selected: store.selection == .commit(row.id), showGraph: showGraph, graphWidth: graphWidth, lanes: lanes, cols: cols)
                                 .id(row.id)
                                 .onTapGesture {
                                     focused = true
                                     store.selectCommit(row.id)
                                 }
-                                .contextMenu { CommitMenu(store: store, row: row) }
                         }
                         if store.hasMore, showGraph {
                             Button("Load more commits") { store.loadMore() }
@@ -114,25 +113,18 @@ struct WIPRow: View {
 }
 
 struct CommitRow: View {
+    let store: RepoStore
     let row: GraphRow
     let selected: Bool
     let showGraph: Bool
     let graphWidth: CGFloat
     let lanes: Int
     var cols = Columns(width: 2000)
+    @State private var refsExpanded = false
 
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                RefPills(refs: row.refs, color: Palette.lane(row.color))
-                    .layoutPriority(1)
-                if showGraph, !row.refs.isEmpty {
-                    // Connector from the label to its commit, continued inside the graph cell.
-                    Rectangle().fill(Palette.lane(row.color)).frame(height: 2).frame(minWidth: 6)
-                }
-            }
-            .frame(width: cols.refs, alignment: .leading)
-            .padding(.leading, 10)
+            Spacer().frame(width: cols.refs + 10)
             if showGraph {
                 GraphCell(row: row, isHead: row.refs.contains { $0.isCurrent || $0.kind == "head" })
                     .frame(width: graphWidth, height: rowHeight)
@@ -151,6 +143,23 @@ struct CommitRow: View {
         .background(alignment: .leading) { band }
         .contentShape(Rectangle())
         .rowHighlight()
+        .contextMenu { CommitMenu(store: store, row: row) }
+        // Keep expanded labels outside the commit menu's row-sized hit area.
+        .overlay(alignment: .leading) {
+            if !row.refs.isEmpty {
+                HStack(spacing: 0) {
+                    RefPills(store: store, row: row, expanded: $refsExpanded)
+                        .layoutPriority(1)
+                    if showGraph {
+                        Rectangle().fill(Palette.lane(row.color)).frame(height: 2).frame(minWidth: 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: cols.refs, alignment: .leading)
+                .padding(.leading, 10)
+            }
+        }
+        .zIndex(refsExpanded ? 1 : 0)
     }
 
     /// The branch-coloured band behind each commit: it starts at the commit's node
@@ -171,8 +180,11 @@ struct CommitRow: View {
 
 /// Combines a local branch and its remote counterpart into one pill.
 struct RefPills: View {
-    let refs: [RefLabel]
-    let color: Color
+    let store: RepoStore
+    let row: GraphRow
+    private var color: Color { Palette.lane(row.color) }
+    @Binding var expanded: Bool
+    private let pillHeight: CGFloat = 22
 
     private struct Pill: Hashable {
         var name: String
@@ -185,7 +197,7 @@ struct RefPills: View {
 
     private var pills: [Pill] {
         var out: [Pill] = []
-        for r in refs {
+        for r in row.refs {
             let display = r.kind == "remote" ? String(r.name.split(separator: "/", maxSplits: 1).last ?? Substring(r.name)) : r.name
             if r.kind != "tag", let i = out.firstIndex(where: { $0.name == display && !$0.tag }) {
                 if r.kind == "remote" { out[i].remote = true } else { out[i].local = true }
@@ -207,22 +219,37 @@ struct RefPills: View {
 
     var body: some View {
         let all = pills
-        HStack(spacing: 4) {
-            if let first = all.first { pill(first) }
-            if all.count > 1 {
-                Text("+\(all.count - 1)")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.82))
-                    .padding(.horizontal, 6)
-                    .frame(height: 22)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.55)))
-                    .help(all.dropFirst().map(\.name).joined(separator: "\n"))
+        if let first = all.first, all.count > 1 {
+            VStack(spacing: 0) {
+                if expanded {
+                    ForEach(all, id: \.self) { pill($0, stacked: true) }
+                } else {
+                    HStack(spacing: 4) {
+                        pill(first)
+                        Text("+\(all.count - 1)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.black.opacity(0.82))
+                            .padding(.horizontal, 6)
+                            .frame(height: pillHeight)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.55)))
+                    }
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .background(expanded ? Color(nsColor: .textBackgroundColor) : .clear)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+            .onHover { expanded = $0 }
+            // Keep the full stack hoverable without changing the commit's layout.
+            .frame(height: pillHeight, alignment: .top)
+        } else if let first = all.first {
+            pill(first)
         }
     }
 
-    private func pill(_ p: Pill) -> some View {
-        HStack(spacing: 3) {
+    private func pill(_ p: Pill, stacked: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: stacked ? 0 : 4)
+        return HStack(spacing: 3) {
             if p.current { Image(systemName: "checkmark").font(.system(size: 8, weight: .heavy)) }
             if p.tag { Image(systemName: "tag.fill").font(.system(size: 8)) }
             if p.head { Image(systemName: "scope").font(.system(size: 8)) }
@@ -233,10 +260,19 @@ struct RefPills: View {
         .font(.system(size: 11, weight: p.current ? .bold : .semibold))
         .foregroundStyle(p.tag ? Color.primary : Color.black.opacity(0.82))
         .padding(.horizontal, 7)
-        .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 4).fill(p.tag ? color.opacity(0.16) : color.opacity(p.current ? 1 : 0.78)))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(p.current ? Color.white.opacity(0.85) : color.opacity(p.tag ? 0.8 : 0), lineWidth: p.current ? 1.5 : 1))
+        .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+        .frame(height: pillHeight)
+        .background(shape.fill(p.tag ? color.opacity(0.16) : color.opacity(p.current ? 1 : 0.78)))
+        .overlay(shape.stroke(p.current ? Color.white.opacity(0.85) : color.opacity(p.tag ? 0.8 : 0), lineWidth: p.current ? 1.5 : 1))
         .help(p.name)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if p.tag, let tag = store.refs?.tags.first(where: { $0.name == p.name && $0.target == row.id }) {
+                TagMenu(store: store, tag: tag)
+            } else {
+                CommitMenu(store: store, row: row)
+            }
+        }
     }
 }
 

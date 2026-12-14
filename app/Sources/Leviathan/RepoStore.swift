@@ -96,6 +96,8 @@ final class RepoStore {
     var center: CenterMode = .graph
     var diff: FileDiff?
     var diffSource: DiffSource?
+    /// Diff to return to from Blame or History. History previews replace `diffSource`.
+    var viewerDiff: DiffSource?
     var blame: BlameResult?
     var history: [HistoryEntry] = []
     var historySelection: String?
@@ -260,10 +262,37 @@ final class RepoStore {
             openMerge(f)
             return
         }
+        let reuse = diffSource == src && diff != nil
+        viewerDiff = src
         diffSource = src
         center = .diff
-        diff = nil
-        Task { await loadDiff(src) }
+        if !reuse {
+            diff = nil
+            Task { await loadDiff(src) }
+        }
+    }
+
+    /// Diff for a file already open in blame or history. Restores the diff that was opened for it.
+    func showDiff(for file: String) {
+        if let src = viewerDiff, src.file == file {
+            openDiff(src)
+            return
+        }
+        if let src = diffSource, src.file == file {
+            openDiff(src)
+            return
+        }
+        if status?.conflicted.contains(where: { $0.path == file }) == true {
+            openMerge(file)
+        } else if status?.unstaged.contains(where: { $0.path == file }) == true {
+            openDiff(.unstaged(file))
+        } else if status?.staged.contains(where: { $0.path == file }) == true {
+            openDiff(.staged(file))
+        } else if case .commit(let id) = selection {
+            openDiff(.commit(id: id, file: file))
+        } else if let id = status?.headId {
+            openDiff(.commit(id: id, file: file))
+        }
     }
 
     func openMerge(_ file: String) {

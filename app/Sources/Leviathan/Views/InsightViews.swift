@@ -8,6 +8,7 @@ struct BlameView: View {
     var body: some View {
         VStack(spacing: 0) {
             InsightHeader(store: store, title: "Blame", file: file)
+            FileViewerModeBar(store: store, file: file, mode: .blame)
             if let b = store.blame {
                 let model = BlameModel(b)
                 CodeView(document: model.document, version: AnyHashable([AnyHashable(file), AnyHashable(b.lines), AnyHashable(b.hunks)]), onGutterClick: { line in
@@ -87,6 +88,7 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             InsightHeader(store: store, title: "History", file: file)
+            FileViewerModeBar(store: store, file: file, mode: .history)
             HSplitView {
                 List(store.history, selection: Binding(get: { store.historySelection }, set: { if let id = $0 { store.selectHistory(id, file: file) } })) { e in
                     HStack(spacing: 8) {
@@ -118,16 +120,12 @@ struct InsightHeader: View {
     var body: some View {
         HStack(spacing: 10) {
             Button { store.center = .graph } label: { Label("Graph", systemImage: "chevron.left") }
-                .keyboardShortcut(.escape, modifiers: [])
+                .help("Back to graph")
             Text(title).font(.headline)
             Text(file).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             Spacer()
-            if title == "Blame" {
-                Button("File History") { store.openHistory(file) }
-            } else {
-                Button("Blame") { store.openBlame(file) }
-            }
             Button("Open File") { store.openFile(file) }
+            CloseCenterButton(store: store)
         }
         .controlSize(.small)
         .padding(.horizontal, 12)

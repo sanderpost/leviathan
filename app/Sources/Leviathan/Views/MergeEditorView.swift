@@ -73,7 +73,7 @@ struct MergeEditorView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Button { store.center = .graph } label: { Label("Graph", systemImage: "chevron.left") }
-                .keyboardShortcut(.escape, modifiers: [])
+                .help("Back to graph")
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.removed)
             Text("Merge Conflict").font(.headline)
             Text(file).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
@@ -89,6 +89,7 @@ struct MergeEditorView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Palette.added)
                 .keyboardShortcut("s", modifiers: .command)
+            CloseCenterButton(store: store)
         }
         .controlSize(.small)
         .padding(.horizontal, 12)
