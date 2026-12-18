@@ -6,7 +6,16 @@ struct RepoInfo: Decodable {
     var commonGitDir: String? = nil
     var isWorktree: Bool? = nil
 }
-struct OpOutput: Decodable { let output: String; var backup: String? = nil; var url: String? = nil; var parents: [String]? = nil; var path: String? = nil }
+struct OpOutput: Decodable {
+    let output: String
+    var backup: String? = nil
+    var url: String? = nil
+    var parents: [String]? = nil
+    var path: String? = nil
+    var stashed: Bool? = nil
+    var reapplied: Bool? = nil
+    var stashError: String? = nil
+}
 
 struct Edge: Decodable, Hashable { let from: Int; let to: Int; let color: Int }
 

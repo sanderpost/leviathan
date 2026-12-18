@@ -223,6 +223,7 @@ struct BranchRow: View {
             }
             Button("Create Tag Here…") { store.newTag(at: branch.target) }
             Divider()
+            Button(store.pinnedRef == branch.fullName ? "Unpin from Left" : "Pin to Left") { store.togglePinRef(branch.fullName) }
             Button(isSolo ? "Unsolo in Graph" : "Solo in Graph") { store.toggleSolo(branch.fullName) }
             Button(isHidden ? "Show in Graph" : "Hide in Graph") { store.toggleHide(branch.fullName) }
             if branch.remote == nil {
@@ -249,6 +250,9 @@ struct BranchRow: View {
                     Button("Remove Worktree & Delete \(branch.name)…", role: .destructive) { store.removeWorktree(wt, deleteBranch: true) }
                 } else if branch.worktreePath == nil {
                     Button(branch.remote == nil ? "Delete \(branch.name)…" : "Delete \(branch.name) on Remote…", role: .destructive) { store.deleteBranch(branch) }
+                    if branch.remote == nil, let rem = store.refs?.remote.first(where: { $0.name == branch.upstream || $0.name.hasSuffix("/" + branch.name) }) {
+                        Button("Delete \(branch.name) and \(rem.name)…", role: .destructive) { store.deleteBranchBoth(local: branch, remote: rem) }
+                    }
                 }
             }
         }

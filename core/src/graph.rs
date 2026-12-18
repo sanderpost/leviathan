@@ -213,7 +213,13 @@ pub fn group_branches(commits: &[(Oid, Vec<Oid>)], first_tip: Option<Oid>) -> Ve
     order
 }
 
-pub fn graph(repo: &Repository, limit: usize, include_refs: &[String], exclude_refs: &[String]) -> Result<Value> {
+pub fn graph(
+    repo: &Repository,
+    limit: usize,
+    include_refs: &[String],
+    exclude_refs: &[String],
+    pin_ref: Option<&str>,
+) -> Result<Value> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
     if !include_refs.is_empty() {
@@ -267,7 +273,11 @@ pub fn graph(repo: &Repository, limit: usize, include_refs: &[String], exclude_r
 
     let shape: Vec<(Oid, Vec<Oid>)> = commits.iter().map(|c| (c.id(), c.parent_ids().collect())).collect();
     let head = repo.head().ok().and_then(|h| h.target());
-    let order = group_branches(&shape, head);
+    let pinned = pin_ref
+        .and_then(|r| repo.revparse_single(r).ok())
+        .and_then(|o| o.peel_to_commit().ok())
+        .map(|c| c.id());
+    let order = group_branches(&shape, pinned.or(head));
     let commits: Vec<_> = order.iter().map(|&i| commits[i].clone()).collect();
     let shape: Vec<(Oid, Vec<Oid>)> = order.iter().map(|&i| shape[i].clone()).collect();
     let laid = layout(&shape);

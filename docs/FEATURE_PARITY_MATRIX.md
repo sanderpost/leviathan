@@ -36,7 +36,7 @@ Priority Order: **P0 Worktrees** → **P1 Missing High-Value Features** → **P2
 | **GR-02** | Branch, tag, remote & HEAD labels + WIP row | Combined local/remote pills, tag pills, detached HEAD pill, dashed `// WIP` row | Already present | — | `GraphView.swift` (`RefPills`, `WIPRow`) — enhanced by **WT-07** for worktree pills | `ALREADY_PRESENT` |
 | **GR-03** | Graph filtering: Solo & Hide branches/remotes | Context menu Solo / Hide per branch or remote, plus Show All reset (`ev_d7bc1a7b...`, `render.bundle.js` @343300, @9960401) | Missing | P1 | Optional `include_refs` / `exclude_refs` params on `graph` + Sidebar Solo/Hide actions + Graph Filter banner | `IMPLEMENTED` |
 | **GR-04** | Commit search & large-repo paging | Search by message, author, email, SHA; incremental commit loading (`limit`) | Already present | — | `core/src/insight.rs` (`search`), `graph` (`limit` + Load more) | `ALREADY_PRESENT` |
-| **GR-05** | Toggleable graph columns (Author / Date / SHA) | Responsive & configurable Author/Date/SHA columns (`ev_d7bc1a7b...`, `render.bundle.js` @1735401) | Already present (responsive) | — | Responsive `Columns` in `GraphView.swift` | `ALREADY_PRESENT` |
+| **GR-05** | Draggable & toggleable graph columns + Pin to Left | Resizable & hideable Branch/Tag, Graph, Author, Date, SHA columns + Pin branch to lane 0 (`ev_d7bc1a7b...`, `render.bundle.js` @1735401, @6093057) | Responsive fixed widths | P1 | Persisted draggable `ColumnResizeHandle`s, header column selector menu, and `pin_ref` lane-0 pinning in `graph.rs` & `GraphView.swift` | `IMPLEMENTED` |
 
 ---
 
@@ -66,7 +66,7 @@ Priority Order: **P0 Worktrees** → **P1 Missing High-Value Features** → **P2
 
 | ID | Feature | GitKraken Behavior & REA Evidence | Pre-Branch State | Priority | Target Leviathan Design | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| **BR-01** | Branch create, checkout, rename, delete, set upstream, ahead/behind | Full local/remote branch management; auto-track remote checkout; force-delete fallback | Already present | — | `refs.rs`, `ops.rs`, `SidebarView.swift` (enhanced by **WT-07**) | `ALREADY_PRESENT` |
+| **BR-01** | Branch create, checkout (double-click graph/sidebar + auto-stash/unstash), rename, delete (local, remote, or both), set upstream, ahead/behind | Full local/remote branch management; auto-stash & reapply on dirty checkout; delete local+remote in one step; context-dependent graph ref menu (`ev_d7bc1a7b...`, `render.bundle.js` @342675, @8514500) | Partial | P1 | `ops::checkout` (`auto_stash`), `ops::branch_delete_both`, double-click `RefPills` + context-dependent `RefPillMenu`, `ops::create_patch`/`apply_patch`, `ops::drop_commit` | `IMPLEMENTED` |
 | **BR-02** | Tag create (lightweight/annotated), checkout, push, delete | Full local tag lifecycle + push to remote | Already present | — | `ops::tag_create`, `tag.delete`, `tag.push` | `ALREADY_PRESENT` |
 | **BR-03** | Remotes: fetch all (prune), pull (merge/ff-only/rebase), push (auto `-u`, force-with-lease), add/remove | Standard remote lifecycle & network ops via `git` CLI | Already present | — | `ops::pull`, `ops::push`, `fetch`, `remote.add`, `remote.remove` | `ALREADY_PRESENT` |
 | **BR-04** | Fetch single remote & Edit remote URL | Per-remote fetch (`git fetch --prune <remote>`) and URL edit (`git remote set-url`) (`ev_d7bc1a7b...`, `render.bundle.js` @11261800) | Missing | P2 | Rust `fetch` optional `remote` param + `remote.set_url` method + `RemoteGroup` context menu | `IMPLEMENTED` |

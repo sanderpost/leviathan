@@ -278,3 +278,76 @@ fn commit_no_verify_merge_modes_no_commit_stash_branch_and_remote_url() {
     let refs = r.call("refs", json!({}));
     assert_eq!(refs["remotes"][0]["url"], "https://example.com/b.git");
 }
+
+#[test]
+fn checkout_auto_stash_unstash_and_delete_both_and_patch_and_drop_and_pin() {
+    let r = Repo::new();
+    r.commit("shared.txt", "line1\na\nb\nc\nd\nline2\ne\nf\ng\nh\nline3\n", "base");
+
+    // Branch A modifies line3; main modifies line1.
+    git(&r.dir, &["checkout", "-qb", "branch-a"]);
+    let ca = r.commit("shared.txt", "line1\na\nb\nc\nd\nline2\ne\nf\ng\nh\nline3-branch-a\n", "branch-a change");
+    git(&r.dir, &["checkout", "-q", "main"]);
+    r.commit("shared.txt", "line1-main\na\nb\nc\nd\nline2\ne\nf\ng\nh\nline3\n", "main change");
+
+    // Dirty edit on line2 in shared.txt blocks plain checkout (file differs between branches),
+    // but merges cleanly when auto-stashed and popped!
+    fs::write(r.dir.join("shared.txt"), "line1-main\na\nb\nc\nd\nline2-dirty\ne\nf\ng\nh\nline3\n").unwrap();
+    let co = r.call("checkout", json!({ "target": "branch-a", "remote": false }));
+    assert_eq!(co["stashed"], true);
+    assert_eq!(co["reapplied"], true);
+    assert_eq!(git(&r.dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "branch-a");
+    let content = fs::read_to_string(r.dir.join("shared.txt")).unwrap();
+    assert!(content.contains("line2-dirty"));
+    assert!(content.contains("line3-branch-a"));
+
+    // Clean up dirty edit before testing conflict-on-reapply.
+    git(&r.dir, &["checkout", "--", "shared.txt"]);
+    // Conflicting edit on line1 vs main's line1-main: checkout succeeds and keeps stash safe!
+    fs::write(r.dir.join("shared.txt"), "line1-CONFLICT\na\nb\nc\nd\nline2\ne\nf\ng\nh\nline3-branch-a\n").unwrap();
+    let co2 = r.call("checkout", json!({ "target": "main", "remote": false }));
+    assert_eq!(co2["stashed"], true);
+    assert_eq!(co2["reapplied"], false);
+    assert_eq!(git(&r.dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+    // Reset workdir + clear kept stash.
+    git(&r.dir, &["reset", "--hard", "HEAD"]);
+    git(&r.dir, &["stash", "clear"]);
+
+    // Pin branch-a to lane 0 in graph even while HEAD is main.
+    let pinned = r.call("graph", json!({ "limit": 50, "pin_ref": "refs/heads/branch-a" }));
+    assert_eq!(pinned["rows"][0]["id"], ca);
+    assert_eq!(pinned["rows"][0]["column"], 0);
+
+    // Patch create & apply.
+    let patch_file = r.tmp.path().join("test.patch");
+    git(&r.dir, &["checkout", "-qb", "patch-src"]);
+    let cp = r.commit("patched.txt", "patched content\n", "add patched");
+    r.call("patch.create", json!({ "id": cp, "dest": patch_file.to_str().unwrap() }));
+    assert!(patch_file.exists());
+    git(&r.dir, &["checkout", "-q", "main"]);
+    r.call("patch.apply", json!({ "file": patch_file.to_str().unwrap() }));
+    assert_eq!(fs::read_to_string(r.dir.join("patched.txt")).unwrap(), "patched content\n");
+    fs::remove_file(r.dir.join("patched.txt")).unwrap();
+
+    // Drop commit on linear branch history.
+    let c_drop = r.commit("dropme.txt", "bye\n", "to drop");
+    r.commit("keepme.txt", "hi\n", "to keep");
+    r.call("commit.drop", json!({ "id": c_drop }));
+    assert!(!r.dir.join("dropme.txt").exists());
+    assert!(r.dir.join("keepme.txt").exists());
+
+    // Delete both local and remote branch against a local bare remote.
+    let bare = r.tmp.path().join("remote.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    r.call("remote.add", json!({ "name": "origin", "url": bare.to_str().unwrap() }));
+    git(&r.dir, &["push", "-q", "-u", "origin", "branch-a"]);
+    r.call("branch.delete_both", json!({
+        "local": "branch-a",
+        "remote": "origin",
+        "remote_branch": "origin/branch-a",
+        "force": true,
+    }));
+    let refs = r.call("refs", json!({}));
+    assert!(refs["local"].as_array().unwrap().iter().all(|b| b["name"] != "branch-a"));
+    assert!(refs["remote"].as_array().unwrap().iter().all(|b| b["name"] != "origin/branch-a"));
+}

@@ -119,6 +119,7 @@ final class RepoStore {
     var searchIDs: Set<String>?
     var soloRefs: Set<String> = []
     var hiddenRefs: Set<String> = []
+    var pinnedRef: String? = nil
     var hasGraphFilter: Bool { !soloRefs.isEmpty || !hiddenRefs.isEmpty }
 
     var commitSummary = ""
@@ -186,6 +187,7 @@ final class RepoStore {
             var graphParams: [String: Any] = ["limit": limit]
             if !soloRefs.isEmpty { graphParams["include_refs"] = Array(soloRefs) }
             if !hiddenRefs.isEmpty { graphParams["exclude_refs"] = Array(hiddenRefs) }
+            if let pinned = pinnedRef { graphParams["pin_ref"] = pinned }
             let gParams = p(graphParams)
             async let g = Core.call("graph", gParams, as: GraphResult.self)
             async let s = Core.call("status", p(), as: StatusInfo.self)
@@ -305,6 +307,11 @@ final class RepoStore {
     func clearGraphFilters() {
         soloRefs.removeAll()
         hiddenRefs.removeAll()
+        Task { await refresh() }
+    }
+
+    func togglePinRef(_ fullName: String) {
+        pinnedRef = pinnedRef == fullName ? nil : fullName
         Task { await refresh() }
     }
 
@@ -598,7 +605,27 @@ final class RepoStore {
             openWorktree(wt)
             return
         }
-        act("checkout", ["target": b.name, "remote": b.remote != nil], label: "Checkout", success: "Checked out \(b.name)", undo: restoreCheckout(headRef))
+        let prev = headRef
+        let target = b.name
+        let isRemote = b.remote != nil
+        Task {
+            guard let out = await run("checkout", ["target": target, "remote": isRemote, "auto_stash": true], label: "Checkout", success: "Checked out \(target)") else { return }
+            if out.stashed == true {
+                if out.reapplied == true {
+                    showToast("Checked out \(target) (stashed & reapplied local changes)")
+                } else {
+                    showToast("Checked out \(target) — local changes conflicted on reapply and were kept in Stashes")
+                }
+            }
+            if let prev {
+                let restore = restoreCheckout(prev)
+                if let steps = restore(out), !steps.isEmpty {
+                    undoStack.append(UndoEntry(label: "Checkout", undo: steps, redo: Step("checkout", ["target": target, "remote": isRemote, "auto_stash": true]), rebuild: restore))
+                    if undoStack.count > 50 { undoStack.removeFirst() }
+                    redoStack.removeAll()
+                }
+            }
+        }
     }
     func checkoutCommit(_ id: String) {
         ask("Check out this commit?", "You will be in 'detached HEAD' state. Create a branch to keep any commits you make.", confirm: "Checkout") {
@@ -655,6 +682,69 @@ final class RepoStore {
             }
         }
     }
+    func deleteBranchBoth(local: BranchInfo, remote: BranchInfo) {
+        guard let remoteName = remote.remote else { return }
+        ask(
+            "Delete \(local.name) and \(remote.name)?",
+            "Deletes the local branch '\(local.name)' and deletes '\(remote.name)' on \(remoteName) for everyone.",
+            confirm: "Delete Both"
+        ) {
+            Task {
+                if await self.run("branch.delete_both", ["local": local.name, "remote": remoteName, "remote_branch": remote.name, "force": false], label: "Delete local & remote branch", success: "Deleted \(local.name) and \(remote.name)") == nil {
+                    self.errorMessage = nil
+                    self.ask("Force delete \(local.name) and \(remote.name)?", "The local branch is not fully merged. Force delete locally and delete on \(remoteName)?", confirm: "Force Delete Both") {
+                        self.act("branch.delete_both", ["local": local.name, "remote": remoteName, "remote_branch": remote.name, "force": true], label: "Delete local & remote branch", success: "Deleted \(local.name) and \(remote.name)")
+                    }
+                }
+            }
+        }
+    }
+    func editCommitMessage(_ row: GraphRow) {
+        if row.id == headID {
+            Task {
+                let d: CommitDetail? = try? await Core.call("commit.detail", p(["id": row.id]))
+                let summary = d?.summary ?? row.summary
+                let body = d?.body ?? ""
+                prompt = PromptRequest(
+                    title: "Edit Commit Message",
+                    message: "Amends HEAD (\(row.shortId)) with the updated message.",
+                    fields: [
+                        PromptField(label: "Summary", value: summary),
+                        PromptField(label: "Description", value: body, placeholder: "Optional body"),
+                    ],
+                    confirm: "Save Message"
+                ) { f, _ in
+                    let msg = [f[0], f[1]].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    guard !msg.isEmpty else { return }
+                    let prev = self.headID
+                    self.act("commit", ["message": msg, "amend": true], label: "Edit commit message", success: "Updated commit message", undo: self.restoreHead(prev, mode: "soft"))
+                }
+            }
+        } else {
+            interactiveRebase(from: row)
+        }
+    }
+    func dropCommit(_ row: GraphRow) {
+        ask("Drop commit \(row.shortId)?", "\"\(row.summary)\"\n\nRewrites branch history to remove this commit. You can undo this.", confirm: "Drop Commit") {
+            self.act("commit.drop", ["id": row.id], label: "Drop commit", success: "Dropped \(row.shortId)", undo: self.restoreHead(self.headID))
+        }
+    }
+    func createPatchFromCommit(_ row: GraphRow) {
+        let panel = NSSavePanel()
+        panel.title = "Create Patch from Commit"
+        panel.nameFieldStringValue = "\(row.shortId).patch"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        act("patch.create", ["id": row.id, "dest": url.path], label: "Create patch", success: "Saved patch to \(url.lastPathComponent)")
+    }
+    func applyPatch() {
+        let panel = NSOpenPanel()
+        panel.title = "Apply Patch"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        act("patch.apply", ["file": url.path], label: "Apply patch", success: "Applied patch \(url.lastPathComponent)")
+    }
     func merge(_ target: String, mode: String = "default") {
         let cur = status?.branch ?? "HEAD"
         let success: String = switch mode {
@@ -710,14 +800,17 @@ final class RepoStore {
             ask("Hard reset \(cur) to \(id.prefix(7))?", "All uncommitted changes will be lost. Undo restores the branch position, not uncommitted work.", confirm: "Reset Hard", action: run)
         } else { run() }
     }
-    func newTag(at id: String) {
+    func newTag(at id: String, annotated: Bool = false) {
         prompt = PromptRequest(
-            title: "Create Tag",
+            title: annotated ? "Create Annotated Tag" : "Create Tag",
             message: "At \(id.prefix(10))",
-            fields: [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message (optional, makes it annotated)")],
+            fields: annotated
+                ? [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message", placeholder: "Release notes")]
+                : [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message (optional, makes it annotated)")],
             confirm: "Create Tag"
         ) { f, _ in
-            self.act("tag.create", ["name": f[0], "target": id, "message": f[1]], label: "Create tag", success: "Created tag \(f[0])") { _ in
+            let msg = annotated && f[1].isEmpty ? f[0] : f[1]
+            self.act("tag.create", ["name": f[0], "target": id, "message": msg], label: "Create tag", success: "Created tag \(f[0])") { _ in
                 [Step("tag.delete", ["name": f[0]])]
             }
         }
