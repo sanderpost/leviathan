@@ -721,11 +721,15 @@ struct RefPills: View {
     }
 
     @State private var collapseTask: Task<Void, Never>?
+    @State private var collapsedWidth: CGFloat = 0
+    @State private var hoveredPill: GraphPillModel?
 
     var body: some View {
         let all = pills
         if let first = all.first, all.count > 1 {
             let hiddenHasWorktree = all.dropFirst().contains { $0.showWorktreeBadge }
+            let stackShape = RoundedRectangle(cornerRadius: 4)
+            let hasCurrent = all.contains { $0.current }
             HStack(spacing: 3) {
                 pill(first)
                 HStack(spacing: 2) {
@@ -744,6 +748,13 @@ struct RefPills: View {
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke((hiddenHasWorktree ? Palette.lane(4) : color).opacity(0.8), lineWidth: 1))
             }
             .frame(height: pillHeight, alignment: .leading)
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { collapsedWidth = geo.size.width }
+                        .onChange(of: geo.size.width) { _, w in collapsedWidth = w }
+                }
+            }
             .opacity(expanded ? 0 : 1)
             .onHover { inside in
                 if inside {
@@ -755,18 +766,27 @@ struct RefPills: View {
             }
             .overlay(alignment: .topLeading) {
                 if expanded {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(all, id: \.self) { pill($0, stacked: true) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(all.enumerated()), id: \.element) { idx, p in
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(color.opacity(0.32))
+                                    .frame(height: 1)
+                            }
+                            pill(p, stacked: true)
+                        }
                     }
-                    .padding(2)
+                    .clipShape(stackShape)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+                        stackShape
+                            .fill(Color(nsColor: .textBackgroundColor))
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 3)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(color.opacity(0.65), lineWidth: 1)
+                        stackShape.stroke(
+                            color.opacity(hasCurrent ? 1.0 : 0.72),
+                            lineWidth: hasCurrent ? 1.4 : 1
+                        )
                     )
                     .fixedSize(horizontal: true, vertical: true)
                     .onHover { inside in
@@ -789,6 +809,7 @@ struct RefPills: View {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
             expanded = false
+            hoveredPill = nil
         }
     }
 
@@ -883,10 +904,11 @@ struct RefPills: View {
     }
 
     private func pill(_ p: GraphPillModel, stacked: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: stacked ? 2 : 4)
+        let shape = RoundedRectangle(cornerRadius: 4)
         let isPinned = p.primaryFullName != nil && store.pinnedRef == p.primaryFullName
         let borderColor: Color = p.showWorktreeBadge && !p.current ? p.worktreeBadgeColor : color
-        let fillOpacity: Double = p.isTag ? 0.12 : (p.current ? 0.30 : (p.isRemoteOnly ? 0.09 : 0.18))
+        let baseFillOpacity: Double = p.isTag ? 0.12 : (p.current ? 0.30 : (p.isRemoteOnly ? 0.09 : 0.18))
+        let fillOpacity: Double = stacked && hoveredPill == p ? min(baseFillOpacity + 0.12, 0.45) : baseFillOpacity
         let strokeOpacity: Double = p.current ? 1.0 : (p.showWorktreeBadge ? 0.92 : 0.72)
         let strokeStyle = p.isRemoteOnly
             ? StrokeStyle(lineWidth: 1, dash: [3.5, 2])
@@ -897,14 +919,29 @@ struct RefPills: View {
             .font(.system(size: compact ? 9.5 : 10.5, weight: p.current ? .bold : .medium))
             .foregroundStyle(Color.primary.opacity(p.isRemoteOnly ? 0.88 : 1.0))
             .padding(.horizontal, 5.5)
-            .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+            .frame(minWidth: stacked ? collapsedWidth : nil, maxWidth: stacked ? .infinity : nil, alignment: .leading)
             .frame(height: pillHeight)
-            .background(shape.fill(color.opacity(fillOpacity)))
-            .overlay(shape.stroke(borderColor.opacity(strokeOpacity), style: strokeStyle))
+            .background {
+                if stacked {
+                    Rectangle().fill(color.opacity(fillOpacity))
+                } else {
+                    shape.fill(color.opacity(fillOpacity))
+                }
+            }
+            .overlay {
+                if !stacked {
+                    shape.stroke(borderColor.opacity(strokeOpacity), style: strokeStyle)
+                }
+            }
             .help(pillHelp(p))
             .contentShape(Rectangle())
 
         return styled
+            .onHover { inside in
+                if stacked {
+                    hoveredPill = inside ? p : (hoveredPill == p ? nil : hoveredPill)
+                }
+            }
             .onTapGesture(count: 2) { doubleClick(p) }
             .onTapGesture { store.selectCommit(row.id) }
             .draggable(dragPayload)
