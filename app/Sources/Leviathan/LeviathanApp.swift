@@ -115,13 +115,18 @@ struct RepoCommands: Commands {
             Button("Push") { store?.push() }.keyboardShortcut("u", modifiers: [.command, .shift])
             Divider()
             Button("New Branch…") { store?.newBranch() }.keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("New Worktree…") { store?.openCreateWorktree() }.keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Prune Stale Worktrees") { store?.pruneWorktrees() }
             Button("Create Pull Request…") { store?.showCreatePR = true }
                 .disabled(store?.forge?.authenticated != true)
             Button("Stash…") { store?.stash() }.keyboardShortcut("s", modifiers: [.command, .shift])
             Button("Pop Latest Stash") { store?.popLatest() }
             Divider()
             Button("Stage All") { store?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Unstage All") { store?.unstageAll() }.keyboardShortcut("u", modifiers: [.command, .option])
             Button("Show Working Changes") { store?.selectWIP() }.keyboardShortcut("0")
+            Button("Focus Commit Message") { store?.selectWIP(); store?.focusCommitTrigger += 1 }.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("Filter Sidebar") { store?.focusSidebarFilterTrigger += 1 }.keyboardShortcut("f", modifiers: [.command, .option])
             Divider()
             Button("Add Submodule…") { store?.addSubmodule() }
             Button("Track Files with Git LFS…") { store?.lfsTrack() }.disabled(store?.lfs?.installed != true)

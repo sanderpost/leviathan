@@ -10,10 +10,12 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
         true
     });
 
+    let wt_map = crate::worktree::branch_worktree_map(repo);
     let mut local = Vec::new();
     for b in repo.branches(Some(BranchType::Local))? {
         let (b, _) = b?;
         let name = b.name()?.unwrap_or("").to_string();
+        let full_name = b.get().name().unwrap_or("");
         let target = b.get().target();
         let (mut upstream, mut ahead, mut behind) = (None, 0usize, 0usize);
         if let Ok(up) = b.upstream() {
@@ -27,13 +29,14 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
         }
         local.push(json!({
             "name": name,
-            "full_name": b.get().name().unwrap_or(""),
+            "full_name": full_name,
             "target": target.map(|t| t.to_string()).unwrap_or_default(),
             "is_head": b.is_head(),
             "upstream": upstream,
             "ahead": ahead,
             "behind": behind,
             "remote": Value::Null,
+            "worktree_path": wt_map.get(full_name),
         }));
     }
 

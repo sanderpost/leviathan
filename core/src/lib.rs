@@ -17,6 +17,7 @@ pub mod insight;
 pub mod ops;
 pub mod refs;
 pub mod status;
+pub mod worktree;
 
 use error::{Error, Result};
 use git2::Repository;
@@ -33,8 +34,25 @@ fn os(p: &Value, k: &str) -> Option<String> {
 fn b(p: &Value, k: &str) -> bool {
     p.get(k).and_then(|v| v.as_bool()).unwrap_or(false)
 }
+fn ob(p: &Value, k: &str) -> Option<bool> {
+    p.get(k).and_then(|v| v.as_bool())
+}
 fn u(p: &Value, k: &str, d: usize) -> usize {
     p.get(k).and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(d)
+}
+fn olist(p: &Value, k: &str) -> Vec<String> {
+    p.get(k)
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+fn ulist(p: &Value, k: &str) -> Result<Vec<usize>> {
+    Ok(p.get(k)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error(format!("missing parameter '{k}'")))?
+        .iter()
+        .filter_map(|v| v.as_u64().map(|n| n as usize))
+        .collect())
 }
 fn list(p: &Value, k: &str) -> Result<Vec<String>> {
     Ok(p.get(k)
@@ -65,12 +83,14 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "repo.init" => ops::init_repo(&s(p, "path")?),
         "repo.clone" => ops::clone(&s(p, "url")?, &s(p, "dest")?),
 
-        "graph" => graph::graph(&open(p)?, u(p, "limit", 2000)),
+        "graph" => graph::graph(&open(p)?, u(p, "limit", 2000), &olist(p, "include_refs"), &olist(p, "exclude_refs")),
         "status" => status::status(&open(p)?),
         "refs" => refs::refs(&mut open(p)?),
         "commit.detail" => diff::commit_detail(&open(p)?, &s(p, "id")?),
-        "diff.commit" => diff::commit_file_diff(&open(p)?, &s(p, "id")?, &s(p, "file")?, hl(p)),
-        "diff.workdir" => diff::workdir_diff(&open(p)?, &s(p, "file")?, b(p, "staged"), hl(p)),
+        "diff.commit" => diff::commit_file_diff(&open(p)?, &s(p, "id")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace")),
+        "diff.workdir" => diff::workdir_diff(&open(p)?, &s(p, "file")?, b(p, "staged"), hl(p), b(p, "ignore_whitespace")),
+        "compare" => diff::compare(&open(p)?, &s(p, "from")?, &s(p, "to")?, b(p, "ignore_whitespace")),
+        "diff.compare" => diff::compare_file_diff(&open(p)?, &s(p, "from")?, &s(p, "to")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace")),
 
         "stage" => status::stage(&open(p)?, &list(p, "files")?).map(|_| done()),
         "unstage" => status::unstage(&open(p)?, &list(p, "files")?).map(|_| done()),
@@ -80,18 +100,21 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "hunk.stage" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Stage).map(|_| done()),
         "hunk.unstage" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Unstage).map(|_| done()),
         "hunk.discard" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Discard).map(with_backup),
+        "lines.stage" => diff::apply_lines(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), &ulist(p, "lines")?, HunkAction::Stage).map(|_| done()),
+        "lines.unstage" => diff::apply_lines(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), &ulist(p, "lines")?, HunkAction::Unstage).map(|_| done()),
+        "lines.discard" => diff::apply_lines(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), &ulist(p, "lines")?, HunkAction::Discard).map(with_backup),
         "backup.restore" => backup::restore(&open(p)?, &s(p, "backup")?).map(|_| done()),
 
-        "commit" => ops::commit(&ops::workdir(&open(p)?)?, &s(p, "message").unwrap_or_default(), b(p, "amend")),
+        "commit" => ops::commit(&ops::workdir(&open(p)?)?, &s(p, "message").unwrap_or_default(), b(p, "amend"), b(p, "no_verify"), ob(p, "sign")),
         "checkout" => ops::checkout(&open(p)?, &s(p, "target")?, b(p, "remote")),
         "branch.create" => ops::branch_create(&wd(p)?, &s(p, "name")?, os(p, "start").as_deref(), b(p, "checkout")),
         "branch.delete" => ops::branch_delete(&wd(p)?, &s(p, "name")?, b(p, "force"), os(p, "remote").as_deref()),
         "branch.rename" => cli_out(p, &["branch", "-m", &s(p, "old")?, &s(p, "new")?]),
         "branch.upstream" => cli_out(p, &["branch", "--set-upstream-to", &s(p, "upstream")?, &s(p, "name")?]),
-        "merge" => cli_out(p, &["merge", "--no-edit", &s(p, "target")?]),
+        "merge" => ops::merge(&wd(p)?, &s(p, "target")?, &os(p, "mode").unwrap_or_else(|| "default".into())),
         "rebase" => cli_out(p, &["rebase", &s(p, "onto")?]),
-        "cherry_pick" => cli_out(p, &["cherry-pick", &s(p, "id")?]),
-        "revert" => cli_out(p, &["revert", "--no-edit", &s(p, "id")?]),
+        "cherry_pick" => ops::cherry_pick(&wd(p)?, &s(p, "id")?, b(p, "no_commit")),
+        "revert" => ops::revert(&wd(p)?, &s(p, "id")?, b(p, "no_commit")),
         "reset" => ops::reset(&wd(p)?, &s(p, "target")?, &s(p, "mode").unwrap_or_else(|_| "mixed".into())),
         "op.continue" => ops::continue_or_abort(&open(p)?, false),
         "op.abort" => ops::continue_or_abort(&open(p)?, true),
@@ -102,16 +125,32 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "stash.apply" => ops::stash_op(&wd(p)?, "apply", u(p, "index", 0)),
         "stash.pop" => ops::stash_op(&wd(p)?, "pop", u(p, "index", 0)),
         "stash.drop" => ops::stash_op(&wd(p)?, "drop", u(p, "index", 0)),
+        "stash.branch" => ops::stash_branch(&wd(p)?, &s(p, "name")?, u(p, "index", 0)),
 
         "tag.create" => ops::tag_create(&wd(p)?, &s(p, "name")?, &s(p, "target")?, os(p, "message").as_deref()),
         "tag.delete" => cli_out(p, &["tag", "-d", &s(p, "name")?]),
         "tag.push" => cli_out(p, &["push", &os(p, "remote").unwrap_or_else(|| "origin".into()), &format!("refs/tags/{}", s(p, "name")?)]),
 
-        "fetch" => cli_out(p, &["fetch", "--all", "--prune"]),
+        "fetch" => ops::fetch(&wd(p)?, os(p, "remote").as_deref()),
         "pull" => ops::pull(&open(p)?, &os(p, "mode").unwrap_or_else(|| "merge".into())),
         "push" => ops::push(&open(p)?, b(p, "force")),
         "remote.add" => cli_out(p, &["remote", "add", &s(p, "name")?, &s(p, "url")?]),
+        "remote.set_url" => ops::remote_set_url(&wd(p)?, &s(p, "name")?, &s(p, "url")?),
         "remote.remove" => cli_out(p, &["remote", "remove", &s(p, "name")?]),
+
+        "worktree.list" => worktree::list(&open(p)?),
+        "worktree.add" => worktree::add(
+            &open(p)?,
+            &s(p, "dest")?,
+            os(p, "target").as_deref(),
+            os(p, "new_branch").as_deref(),
+            b(p, "detach"),
+            b(p, "no_track"),
+        ),
+        "worktree.lock" => worktree::lock(&open(p)?, &s(p, "target")?, os(p, "reason").as_deref()),
+        "worktree.unlock" => worktree::unlock(&open(p)?, &s(p, "target")?),
+        "worktree.prune" => worktree::prune(&open(p)?, b(p, "dry_run")),
+        "worktree.remove" => worktree::remove(&open(p)?, &s(p, "target")?, b(p, "force"), b(p, "delete_branch")),
 
         "blame" => insight::blame(&open(p)?, &s(p, "file")?, hl(p)),
 

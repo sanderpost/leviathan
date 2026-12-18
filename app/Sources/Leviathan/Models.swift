@@ -1,7 +1,12 @@
 import Foundation
 
-struct RepoInfo: Decodable { let path: String; let name: String }
-struct OpOutput: Decodable { let output: String; var backup: String? = nil; var url: String? = nil; var parents: [String]? = nil }
+struct RepoInfo: Decodable {
+    let path: String
+    let name: String
+    var commonGitDir: String? = nil
+    var isWorktree: Bool? = nil
+}
+struct OpOutput: Decodable { let output: String; var backup: String? = nil; var url: String? = nil; var parents: [String]? = nil; var path: String? = nil }
 
 struct Edge: Decodable, Hashable { let from: Int; let to: Int; let color: Int }
 
@@ -9,6 +14,7 @@ struct RefLabel: Decodable, Hashable {
     let name: String
     let kind: String
     let isCurrent: Bool
+    let worktreePath: String?
 }
 
 struct GraphRow: Decodable, Identifiable, Hashable {
@@ -47,6 +53,7 @@ struct StatusInfo: Decodable {
     let ahead: Int
     let behind: Int
     let preparedMessage: String?
+    let gpgSign: Bool?
 
     var isDirty: Bool { !staged.isEmpty || !unstaged.isEmpty || !conflicted.isEmpty }
     var changeCount: Int { Set(staged.map(\.path) + unstaged.map(\.path) + conflicted.map(\.path)).count }
@@ -62,6 +69,7 @@ struct BranchInfo: Decodable, Identifiable, Hashable {
     let ahead: Int
     let behind: Int
     let remote: String?
+    let worktreePath: String?
 }
 
 struct TagInfo: Decodable, Identifiable, Hashable { var id: String { name }; let name: String; let target: String; let oid: String }
@@ -276,3 +284,48 @@ struct PullRequest: Decodable, Identifiable, Hashable {
 
 struct PullRequestList: Decodable { let prs: [PullRequest] }
 struct DefaultBase: Decodable { let base: String }
+
+// MARK: - Worktrees
+
+struct WorktreeInfo: Decodable, Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let name: String
+    let head: String?
+    let branch: String?
+    let branchShort: String?
+    let detached: Bool
+    let bare: Bool
+    let isMain: Bool
+    let isCurrent: Bool
+    let locked: Bool
+    let lockReason: String?
+    let prunable: Bool
+    let prunableReason: String?
+    let mainPath: String
+
+    var displayBranch: String {
+        if bare { return "(bare)" }
+        if let b = branchShort, !b.isEmpty { return b }
+        if let h = head { return "HEAD (\(h.prefix(7)))" }
+        return "detached HEAD"
+    }
+}
+
+struct WorktreeList: Decodable {
+    let worktrees: [WorktreeInfo]
+    let commonGitDir: String?
+    let isLinked: Bool
+}
+
+// MARK: - Revision comparison
+
+struct CompareResult: Decodable {
+    let fromId: String
+    let fromShortId: String
+    let fromSummary: String
+    let toId: String
+    let toShortId: String
+    let toSummary: String
+    let files: [FileStat]
+}

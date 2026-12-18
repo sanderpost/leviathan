@@ -44,11 +44,20 @@ struct GraphView: View {
                                 .id("WIP")
                         }
                         ForEach(store.visibleRows) { row in
-                            CommitRow(store: store, row: row, selected: store.selection == .commit(row.id), showGraph: showGraph, graphWidth: graphWidth, lanes: lanes, cols: cols)
+                            let isSelected: Bool = switch store.selection {
+                            case .commit(let id): id == row.id
+                            case .compare(let from, let to): from == row.id || to == row.id
+                            default: false
+                            }
+                            CommitRow(store: store, row: row, selected: isSelected, showGraph: showGraph, graphWidth: graphWidth, lanes: lanes, cols: cols)
                                 .id(row.id)
                                 .onTapGesture {
                                     focused = true
-                                    store.selectCommit(row.id)
+                                    if NSEvent.modifierFlags.contains(.command), case .commit(let cur) = store.selection, cur != row.id {
+                                        store.compare(from: cur, to: row.id)
+                                    } else {
+                                        store.selectCommit(row.id)
+                                    }
                                 }
                         }
                         if store.hasMore, showGraph {
@@ -193,6 +202,7 @@ struct RefPills: View {
         var tag = false
         var head = false
         var current = false
+        var worktreePath: String? = nil
     }
 
     private var pills: [Pill] {
@@ -202,11 +212,12 @@ struct RefPills: View {
             if r.kind != "tag", let i = out.firstIndex(where: { $0.name == display && !$0.tag }) {
                 if r.kind == "remote" { out[i].remote = true } else { out[i].local = true }
                 out[i].current = out[i].current || r.isCurrent
+                if out[i].worktreePath == nil { out[i].worktreePath = r.worktreePath }
                 continue
             }
             var p = Pill(name: r.kind == "remote" ? r.name : display)
             switch r.kind {
-            case "local": p.local = true; p.name = display
+            case "local": p.local = true; p.name = display; p.worktreePath = r.worktreePath
             case "remote": p.remote = true; p.name = display
             case "tag": p.tag = true
             default: p.head = true
@@ -251,6 +262,7 @@ struct RefPills: View {
         let shape = RoundedRectangle(cornerRadius: stacked ? 0 : 4)
         return HStack(spacing: 3) {
             if p.current { Image(systemName: "checkmark").font(.system(size: 8, weight: .heavy)) }
+            if p.worktreePath != nil { Image(systemName: "rectangle.stack.fill").font(.system(size: 8)) }
             if p.tag { Image(systemName: "tag.fill").font(.system(size: 8)) }
             if p.head { Image(systemName: "scope").font(.system(size: 8)) }
             Text(p.name).lineLimit(1).truncationMode(.middle)
@@ -264,8 +276,16 @@ struct RefPills: View {
         .frame(height: pillHeight)
         .background(shape.fill(p.tag ? color.opacity(0.16) : color.opacity(p.current ? 1 : 0.78)))
         .overlay(shape.stroke(p.current ? Color.white.opacity(0.85) : color.opacity(p.tag ? 0.8 : 0), lineWidth: p.current ? 1.5 : 1))
-        .help(p.name)
+        .help(p.worktreePath.map { "\(p.name) — checked out in worktree: \($0)" } ?? p.name)
         .contentShape(Rectangle())
+        .draggable(p.local ? "branch:\(p.name)" : "")
+        .dropDestination(for: String.self) { items, _ in
+            guard p.local, let first = items.first, first.hasPrefix("branch:") else { return false }
+            let src = String(first.dropFirst("branch:".count))
+            guard src != p.name else { return false }
+            store.handleBranchDrop(source: src, target: p.name)
+            return true
+        }
         .contextMenu {
             if p.tag, let tag = store.refs?.tags.first(where: { $0.name == p.name && $0.target == row.id }) {
                 TagMenu(store: store, tag: tag)
@@ -366,21 +386,38 @@ struct CommitMenu: View {
         let current = store.status?.branch ?? "HEAD"
         let branches = row.refs.filter { $0.kind == "local" && !$0.isCurrent }
         ForEach(branches, id: \.self) { b in
-            if let info = store.refs?.local.first(where: { $0.name == b.name }) {
+            if let wtPath = b.worktreePath {
+                Button("Open Worktree for \(b.name) (\(wtPath.fileName))") { store.openWorktree(wtPath) }
+            } else if let info = store.refs?.local.first(where: { $0.name == b.name }) {
                 Button("Check Out \(b.name)") { store.checkout(info) }
             }
         }
         Button("Check Out Commit (detached)") { store.checkoutCommit(row.id) }
         Button("Create Branch Here…") { store.newBranch(from: row.id) }
+        Button("Create Worktree Here…") { store.openCreateWorktree(prefill: row.id) }
         Button("Create Tag Here…") { store.newTag(at: row.id) }
+        Divider()
+        if let head = store.headID, head != row.id {
+            Button("Compare with HEAD") { store.compare(from: row.id, to: head) }
+        }
+        if case .commit(let sel) = store.selection, sel != row.id {
+            Button("Compare with Selected (\(sel.prefix(7)))") { store.compare(from: sel, to: row.id) }
+        }
         Divider()
         ForEach(branches, id: \.self) { b in
             Button("Merge \(b.name) into \(current)") { store.merge(b.name) }
+            Menu("Merge \(b.name) Options") {
+                Button("Fast-Forward Only (--ff-only)") { store.merge(b.name, mode: "ff-only") }
+                Button("Create Merge Commit (--no-ff)") { store.merge(b.name, mode: "no-ff") }
+                Button("Squash Merge (--squash)") { store.merge(b.name, mode: "squash") }
+            }
             Button("Rebase \(current) onto \(b.name)") { store.rebase(onto: b.name) }
         }
         Button("Interactive Rebase from Here…") { store.interactiveRebase(from: row) }
         Button("Cherry-pick Commit") { store.cherryPick(row.id) }
+        Button("Cherry-pick (No Commit)") { store.cherryPick(row.id, noCommit: true) }
         Button("Revert Commit") { store.revert(row.id) }
+        Button("Revert (No Commit)") { store.revert(row.id, noCommit: true) }
         Menu("Reset \(current) to This Commit") {
             Button("Soft: keep all changes staged") { store.reset(row.id, mode: "soft") }
             Button("Mixed: keep working copy, unstage") { store.reset(row.id, mode: "mixed") }

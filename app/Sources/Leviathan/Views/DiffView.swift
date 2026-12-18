@@ -31,9 +31,16 @@ struct DiffView: View {
                         if let entry = store.status?.staged.first(where: { $0.path == f }) {
                             Button("Unstage File") { store.unstage(entry) }
                         }
-                    case .commit: EmptyView()
+                    case .commit, .compare: EmptyView()
                     }
                 }
+                Button { store.toggleIgnoreWhitespace() } label: {
+                    Label("Ignore Whitespace", systemImage: store.ignoreWhitespace ? "text.alignleft" : "space")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .tint(store.ignoreWhitespace ? .accentColor : nil)
+                .help(store.ignoreWhitespace ? "Ignoring whitespace changes (click to show all)" : "Ignore whitespace changes")
                 CloseCenterButton(store: store)
             }
             .controlSize(.small)
@@ -116,6 +123,20 @@ struct DiffContent: View {
     let diff: FileDiff?
     let source: DiffSource?
     let split: Bool
+    @State private var selectedLines: [Int: Set<Int>] = [:]
+    @State private var lastClicked: (hunk: Int, line: Int)?
+
+    private var canSelectLines: Bool {
+        guard !split, let source else { return false }
+        switch source {
+        case .unstaged(let f):
+            return store.status?.conflicted.contains(where: { $0.path == f }) != true
+        case .staged:
+            return true
+        case .commit, .compare:
+            return false
+        }
+    }
 
     var body: some View {
         if let d = diff {
@@ -126,16 +147,33 @@ struct DiffContent: View {
             } else {
                 VStack(spacing: 0) {
                     if let lfs = LFSPointer(diff: d) { LFSBanner(pointer: lfs) }
-                    let version = AnyHashable([AnyHashable(d.path), AnyHashable(d.hunks), AnyHashable(String(describing: source)), AnyHashable(split)])
+                    let selKey = selectedLines.map { "\($0.key):\($0.value.sorted())" }.sorted().joined(separator: ";")
+                    let version = AnyHashable([AnyHashable(d.path), AnyHashable(d.hunks), AnyHashable(String(describing: source)), AnyHashable(split), AnyHashable(selKey)])
                     if split {
                         let docs = splitDocuments(d)
                         SplitCodeView(left: docs.0, right: docs.1, version: version, accessory: hunkActions)
                     } else {
-                        CodeView(document: unifiedDocument(d), version: version, accessory: hunkActions)
+                        let built = unifiedDocument(d)
+                        CodeView(
+                            document: built.doc,
+                            version: version,
+                            accessory: hunkActions,
+                            onGutterClick: canSelectLines ? { docRow in
+                                toggleLineSelection(docRow: docRow, map: built.map, diff: d)
+                            } : nil
+                        )
                     }
                     if d.truncated {
                         Text("Diff truncated; it is too large to display completely.").font(.callout).foregroundStyle(.secondary).padding(8)
                     }
+                }
+                .onChange(of: d.hunks) { _, _ in
+                    selectedLines.removeAll()
+                    lastClicked = nil
+                }
+                .onChange(of: source) { _, _ in
+                    selectedLines.removeAll()
+                    lastClicked = nil
                 }
             }
         } else {
@@ -143,20 +181,68 @@ struct DiffContent: View {
         }
     }
 
+    private func toggleLineSelection(docRow: Int, map: [Int: (hunk: Int, line: Int)], diff: FileDiff) {
+        guard let pos = map[docRow] else { return }
+        let hunk = diff.hunks[pos.hunk]
+        guard pos.line < hunk.lines.count else { return }
+        let origin = hunk.lines[pos.line].origin
+        guard origin == "+" || origin == "-" else { return }
+
+        var set = selectedLines[pos.hunk] ?? []
+        if NSEvent.modifierFlags.contains(.shift), let prev = lastClicked, prev.hunk == pos.hunk {
+            let lo = min(prev.line, pos.line)
+            let hi = max(prev.line, pos.line)
+            for idx in lo...hi where idx < hunk.lines.count && (hunk.lines[idx].origin == "+" || hunk.lines[idx].origin == "-") {
+                set.insert(idx)
+            }
+        } else {
+            if set.contains(pos.line) { set.remove(pos.line) } else { set.insert(pos.line) }
+        }
+        if set.isEmpty { selectedLines.removeValue(forKey: pos.hunk) } else { selectedLines[pos.hunk] = set }
+        lastClicked = pos
+    }
+
     private var hunkActions: ((Int) -> AnyView?)? {
         guard let source else { return nil }
         let store = store
+        let selSnapshot = selectedLines
         return { index in
+            let picked = (selSnapshot[index] ?? []).sorted()
             switch source {
             case .unstaged(let f):
                 if store.status?.conflicted.contains(where: { $0.path == f }) == true { return nil }
                 return AnyView(HStack(spacing: 6) {
-                    Button("Stage Hunk") { store.hunk("stage", file: f, index: index) }
-                    Button("Discard Hunk") { store.hunk("discard", file: f, index: index) }
+                    if !picked.isEmpty {
+                        Button("Stage \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
+                            selectedLines.removeValue(forKey: index)
+                            store.applyLines("stage", file: f, hunk: index, lines: picked)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Palette.added)
+                        Button("Discard \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
+                            selectedLines.removeValue(forKey: index)
+                            store.applyLines("discard", file: f, hunk: index, lines: picked)
+                        }
+                        Button("Clear") { selectedLines.removeValue(forKey: index) }
+                    } else {
+                        Button("Stage Hunk") { store.hunk("stage", file: f, index: index) }
+                        Button("Discard Hunk") { store.hunk("discard", file: f, index: index) }
+                    }
                 }.controlSize(.mini).fixedSize())
             case .staged(let f):
-                return AnyView(Button("Unstage Hunk") { store.hunk("unstage", file: f, index: index) }.controlSize(.mini).fixedSize())
-            case .commit:
+                return AnyView(HStack(spacing: 6) {
+                    if !picked.isEmpty {
+                        Button("Unstage \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
+                            selectedLines.removeValue(forKey: index)
+                            store.applyLines("unstage", file: f, hunk: index, lines: picked)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Clear") { selectedLines.removeValue(forKey: index) }
+                    } else {
+                        Button("Unstage Hunk") { store.hunk("unstage", file: f, index: index) }
+                    }
+                }.controlSize(.mini).fixedSize())
+            case .commit, .compare:
                 return nil
             }
         }
@@ -164,6 +250,8 @@ struct DiffContent: View {
 
     private static let addedBg = NSColor.systemGreen.withAlphaComponent(0.14)
     private static let removedBg = NSColor.systemRed.withAlphaComponent(0.14)
+    private static let selectedAddedBg = NSColor.systemGreen.withAlphaComponent(0.30)
+    private static let selectedRemovedBg = NSColor.systemRed.withAlphaComponent(0.30)
     private static let hunkBg = NSColor.systemBlue.withAlphaComponent(0.10)
     private static let fillerBg = NSColor.labelColor.withAlphaComponent(0.04)
     private static let addedFg = NSColor(srgbRed: 0.30, green: 0.75, blue: 0.40, alpha: 1)
@@ -173,20 +261,35 @@ struct DiffContent: View {
         CodeLine(kind: .header(i), text: h.header.trimmingCharacters(in: .newlines), background: Self.hunkBg)
     }
 
-    private func codeLine(_ l: DiffLine, gutter: [String], gutterColors: [NSColor?] = [], changedBg: NSColor?) -> CodeLine {
+    private func codeLine(_ l: DiffLine, gutter: [String], gutterColors: [NSColor?] = [], changedBg: NSColor?, stripe: NSColor? = nil) -> CodeLine {
         CodeLine(text: l.content.trimmingCharacters(in: .newlines), spans: l.spans, dim: l.origin == "\\",
-                 background: l.origin == "+" || l.origin == "-" ? changedBg : nil, gutter: gutter, gutterColors: gutterColors)
+                 background: l.origin == "+" || l.origin == "-" ? changedBg : nil, gutter: gutter, gutterColors: gutterColors, stripe: stripe)
     }
 
-    private func unifiedDocument(_ d: FileDiff) -> CodeDocument {
+    private func unifiedDocument(_ d: FileDiff) -> (doc: CodeDocument, map: [Int: (hunk: Int, line: Int)]) {
         var lines: [CodeLine] = []
+        var map: [Int: (hunk: Int, line: Int)] = [:]
         for (i, h) in d.hunks.enumerated() {
             lines.append(header(h, i))
-            for l in h.lines {
+            let picked = selectedLines[i] ?? []
+            for (li, l) in h.lines.enumerated() {
+                let docIdx = lines.count
+                map[docIdx] = (hunk: i, line: li)
+                let isSel = picked.contains(li)
                 let origin = l.origin == "\\" ? "" : l.origin
                 let color: NSColor? = l.origin == "+" ? Self.addedFg : l.origin == "-" ? Self.removedFg : nil
-                lines.append(codeLine(l, gutter: [l.oldNo.map(String.init) ?? "", l.newNo.map(String.init) ?? "", origin],
-                                      gutterColors: [nil, nil, color], changedBg: l.origin == "+" ? Self.addedBg : Self.removedBg))
+                let bg: NSColor? = l.origin == "+"
+                    ? (isSel ? Self.selectedAddedBg : Self.addedBg)
+                    : l.origin == "-"
+                        ? (isSel ? Self.selectedRemovedBg : Self.removedBg)
+                        : nil
+                lines.append(codeLine(
+                    l,
+                    gutter: [l.oldNo.map(String.init) ?? "", l.newNo.map(String.init) ?? "", origin],
+                    gutterColors: [nil, nil, color],
+                    changedBg: bg,
+                    stripe: isSel ? NSColor.controlAccentColor : nil
+                ))
             }
         }
         // Only show number columns that have numbers (new files have no old side), sized to the digits.
@@ -202,7 +305,7 @@ struct DiffContent: View {
         if showOld { cols.append(Self.numberColumn(lineList.compactMap(\.oldNo).max() ?? 0)) }
         if showNew { cols.append(Self.numberColumn(lineList.compactMap(\.newNo).max() ?? 0)) }
         cols.append(GutterColumn(width: 9, alignment: .center))
-        return CodeDocument(lines: lines, columns: cols)
+        return (CodeDocument(lines: lines, columns: cols, stripeWidth: canSelectLines ? 3 : 0), map)
     }
 
     /// A line-number column just wide enough for `maxNumber`.
@@ -274,7 +377,7 @@ struct HunkHeader: View {
                     }
                 case .staged(let f):
                     Button("Unstage Hunk") { store.hunk("unstage", file: f, index: index) }
-                case .commit: EmptyView()
+                case .commit, .compare: EmptyView()
                 }
             }
             Text(header).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)

@@ -22,6 +22,8 @@ pub struct RefLabel {
     /// head | local | remote | tag
     pub kind: String,
     pub is_current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -43,11 +45,12 @@ pub struct GraphRow {
 
 pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
     let mut map: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+    let wt_map = crate::worktree::branch_worktree_map(repo);
     let head = repo.head().ok();
     let head_name = head.as_ref().and_then(|h| h.name().map(String::from));
     if repo.head_detached().unwrap_or(false) {
         if let Some(oid) = head.as_ref().and_then(|h| h.target()) {
-            map.entry(oid).or_default().push(RefLabel { name: "HEAD".into(), kind: "head".into(), is_current: true });
+            map.entry(oid).or_default().push(RefLabel { name: "HEAD".into(), kind: "head".into(), is_current: true, worktree_path: None });
         }
     }
     for r in repo.references()? {
@@ -65,7 +68,8 @@ pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
         };
         let oid = match r.peel_to_commit() { Ok(c) => c.id(), Err(_) => continue };
         let is_current = head_name.as_deref() == Some(name.as_str());
-        map.entry(oid).or_default().push(RefLabel { name: short, kind: kind.into(), is_current });
+        let worktree_path = if kind == "local" { wt_map.get(&name).cloned() } else { None };
+        map.entry(oid).or_default().push(RefLabel { name: short, kind: kind.into(), is_current, worktree_path });
     }
     for v in map.values_mut() {
         let rank = |l: &RefLabel| match (l.is_current, l.kind.as_str()) {
@@ -209,12 +213,44 @@ pub fn group_branches(commits: &[(Oid, Vec<Oid>)], first_tip: Option<Oid>) -> Ve
     order
 }
 
-pub fn graph(repo: &Repository, limit: usize) -> Result<Value> {
+pub fn graph(repo: &Repository, limit: usize, include_refs: &[String], exclude_refs: &[String]) -> Result<Value> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    let _ = walk.push_head();
-    for g in ["refs/heads", "refs/remotes", "refs/tags"] {
-        let _ = walk.push_glob(g);
+    if !include_refs.is_empty() {
+        for r in include_refs {
+            if walk.push_ref(r).is_err() {
+                if let Ok(obj) = repo.revparse_single(r) {
+                    if let Ok(c) = obj.peel_to_commit() {
+                        let _ = walk.push(c.id());
+                    }
+                }
+            }
+        }
+    } else if exclude_refs.is_empty() {
+        let _ = walk.push_head();
+        for g in ["refs/heads", "refs/remotes", "refs/tags"] {
+            let _ = walk.push_glob(g);
+        }
+    } else {
+        let excluded: std::collections::HashSet<&str> = exclude_refs.iter().map(String::as_str).collect();
+        let head_name = repo.head().ok().and_then(|h| h.name().map(String::from));
+        if head_name.as_deref().map_or(true, |n| !excluded.contains(n)) {
+            let _ = walk.push_head();
+        }
+        if let Ok(refs) = repo.references() {
+            for r in refs.flatten() {
+                let Some(name) = r.name() else { continue };
+                if !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/") || name.starts_with("refs/tags/")) {
+                    continue;
+                }
+                if excluded.contains(name) {
+                    continue;
+                }
+                if let Ok(c) = r.peel_to_commit() {
+                    let _ = walk.push(c.id());
+                }
+            }
+        }
     }
 
     let mut commits = Vec::new();

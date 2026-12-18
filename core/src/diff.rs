@@ -50,9 +50,12 @@ pub fn delta_status(d: Delta) -> &'static str {
     }
 }
 
-fn base_opts() -> DiffOptions {
+fn base_opts(ignore_whitespace: bool) -> DiffOptions {
     let mut o = DiffOptions::new();
     o.context_lines(3).interhunk_lines(0);
+    if ignore_whitespace {
+        o.ignore_whitespace(true);
+    }
     o
 }
 
@@ -137,10 +140,10 @@ fn patch_to_file(diff: &Diff, idx: usize, highlight: bool) -> Result<FileDiff> {
     Ok(fd)
 }
 
-fn commit_diff<'r>(repo: &'r Repository, c: &Commit) -> Result<Diff<'r>> {
+fn commit_diff<'r>(repo: &'r Repository, c: &Commit, ignore_whitespace: bool) -> Result<Diff<'r>> {
     let tree = c.tree()?;
     let parent_tree = if c.parent_count() > 0 { Some(c.parent(0)?.tree()?) } else { None };
-    let mut o = base_opts();
+    let mut o = base_opts(ignore_whitespace);
     let mut d = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut o))?;
     let mut fo = DiffFindOptions::new();
     fo.renames(true);
@@ -148,9 +151,7 @@ fn commit_diff<'r>(repo: &'r Repository, c: &Commit) -> Result<Diff<'r>> {
     Ok(d)
 }
 
-pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
-    let c = repo.find_commit(Oid::from_str(id)?)?;
-    let d = commit_diff(repo, &c)?;
+fn diff_files_summary(d: &Diff) -> Vec<Value> {
     let n = d.deltas().len();
     let mut files = Vec::with_capacity(n);
     for (i, delta) in d.deltas().enumerate() {
@@ -158,7 +159,7 @@ pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
         let old = path_str(delta.old_file().path());
         let (mut adds, mut dels) = (0, 0);
         if n <= 400 {
-            if let Ok(Some(p)) = Patch::from_diff(&d, i) {
+            if let Ok(Some(p)) = Patch::from_diff(d, i) {
                 if let Ok((_, a, r)) = p.line_stats() {
                     adds = a;
                     dels = r;
@@ -173,6 +174,13 @@ pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
             "deletions": dels,
         }));
     }
+    files
+}
+
+pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
+    let c = repo.find_commit(Oid::from_str(id)?)?;
+    let d = commit_diff(repo, &c, false)?;
+    let files = diff_files_summary(&d);
     let a = c.author();
     let cm = c.committer();
     let full = c.id().to_string();
@@ -192,9 +200,50 @@ pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
     }))
 }
 
-pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool) -> Result<Value> {
+pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
     let c = repo.find_commit(Oid::from_str(id)?)?;
-    let d = commit_diff(repo, &c)?;
+    let d = commit_diff(repo, &c, ignore_whitespace)?;
+    for (i, delta) in d.deltas().enumerate() {
+        let np = path_str(delta.new_file().path());
+        let op = path_str(delta.old_file().path());
+        if np.as_deref() == Some(file) || op.as_deref() == Some(file) {
+            return Ok(serde_json::to_value(patch_to_file(&d, i, highlight)?)?);
+        }
+    }
+    Ok(serde_json::to_value(empty_diff(file))?)
+}
+
+fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<(Commit<'r>, Commit<'r>, Diff<'r>)> {
+    let c_from = repo.revparse_single(from)?.peel_to_commit()?;
+    let c_to = repo.revparse_single(to)?.peel_to_commit()?;
+    let t_from = c_from.tree()?;
+    let t_to = c_to.tree()?;
+    let mut o = base_opts(ignore_whitespace);
+    let mut d = repo.diff_tree_to_tree(Some(&t_from), Some(&t_to), Some(&mut o))?;
+    let mut fo = DiffFindOptions::new();
+    fo.renames(true);
+    d.find_similar(Some(&mut fo))?;
+    Ok((c_from, c_to, d))
+}
+
+pub fn compare(repo: &Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<Value> {
+    let (c_from, c_to, d) = tree_pair_diff(repo, from, to, ignore_whitespace)?;
+    let files = diff_files_summary(&d);
+    let from_id = c_from.id().to_string();
+    let to_id = c_to.id().to_string();
+    Ok(json!({
+        "from_id": from_id,
+        "from_short_id": &from_id[..7],
+        "from_summary": c_from.summary().unwrap_or(""),
+        "to_id": to_id,
+        "to_short_id": &to_id[..7],
+        "to_summary": c_to.summary().unwrap_or(""),
+        "files": files,
+    }))
+}
+
+pub fn compare_file_diff(repo: &Repository, from: &str, to: &str, file: &str, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
+    let (_, _, d) = tree_pair_diff(repo, from, to, ignore_whitespace)?;
     for (i, delta) in d.deltas().enumerate() {
         let np = path_str(delta.new_file().path());
         let op = path_str(delta.old_file().path());
@@ -209,8 +258,8 @@ fn head_tree(repo: &Repository) -> Option<git2::Tree<'_>> {
     repo.head().ok().and_then(|h| h.peel_to_tree().ok())
 }
 
-pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool) -> Result<Value> {
-    let mut o = base_opts();
+pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
+    let mut o = base_opts(ignore_whitespace);
     o.pathspec(file).disable_pathspec_match(true);
     let d = if staged {
         repo.diff_tree_to_index(head_tree(repo).as_ref(), None, Some(&mut o))?
@@ -240,7 +289,7 @@ pub fn apply_hunk(repo: &Repository, file: &str, hunk: usize, action: HunkAction
             return crate::status::stage(repo, &[file.to_string()]).map(|_| None);
         }
     }
-    let mut o = base_opts();
+    let mut o = base_opts(false);
     o.pathspec(file).disable_pathspec_match(true);
     let (diff, loc) = match action {
         HunkAction::Stage => (repo.diff_index_to_workdir(None, Some(&mut o))?, ApplyLocation::Index),
@@ -277,5 +326,153 @@ pub fn apply_hunk(repo: &Repository, file: &str, hunk: usize, action: HunkAction
     if !matched {
         bail!("hunk {hunk} no longer exists; refresh and try again");
     }
+    Ok(backup)
+}
+
+/// Applies selected line indices (0-based within `hunk` as returned by `workdir_diff`)
+/// to the index or working tree via a synthesized minimal unified patch.
+/// Returns a backup id when discarding from the working tree.
+pub fn apply_lines(
+    repo: &Repository,
+    file: &str,
+    hunk_idx: usize,
+    line_indices: &[usize],
+    action: HunkAction,
+) -> Result<Option<String>> {
+    if line_indices.is_empty() {
+        bail!("no lines selected");
+    }
+    let selected: std::collections::HashSet<usize> = line_indices.iter().copied().collect();
+    let wd = crate::ops::workdir(repo)?;
+
+    let mut o = base_opts(false);
+    o.pathspec(file).disable_pathspec_match(true);
+    let diff = match action {
+        HunkAction::Stage => {
+            o.include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true);
+            repo.diff_index_to_workdir(None, Some(&mut o))?
+        }
+        HunkAction::Unstage => repo.diff_tree_to_index(head_tree(repo).as_ref(), None, Some(&mut o))?,
+        HunkAction::Discard => {
+            o.include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true);
+            repo.diff_index_to_workdir(None, Some(&mut o))?
+        }
+    };
+    if diff.deltas().len() == 0 {
+        bail!("no changes for {file}");
+    }
+    let patch = Patch::from_diff(&diff, 0)?
+        .ok_or_else(|| crate::error::Error::msg(format!("cannot apply line patch to binary file {file}")))?;
+    if hunk_idx >= patch.num_hunks() {
+        bail!("hunk {hunk_idx} no longer exists; refresh and try again");
+    }
+
+    let delta = patch.delta();
+    let delta_status = delta.status();
+    let is_new_file = matches!(delta_status, Delta::Added | Delta::Untracked);
+    let is_deleted_file = matches!(delta_status, Delta::Deleted);
+
+    let (hunk, n) = patch.hunk(hunk_idx)?;
+    let old_start = hunk.old_start();
+    let new_start = hunk.new_start();
+
+    let mut body = String::new();
+    let mut old_count = 0u32;
+    let mut new_count = 0u32;
+    let mut changed = 0usize;
+    let mut display_idx = 0usize;
+    let mut last_kept = false;
+
+    for l in 0..n {
+        let line = patch.line_in_hunk(hunk_idx, l)?;
+        let origin = line.origin();
+        if matches!(origin, '>' | '<' | '=') {
+            if last_kept {
+                body.push_str("\\ No newline at end of file\n");
+            }
+            display_idx += 1;
+            continue;
+        }
+        if !matches!(origin, '+' | '-' | ' ') {
+            continue;
+        }
+        let idx = display_idx;
+        display_idx += 1;
+        let text = String::from_utf8_lossy(line.content());
+        let has_nl = text.ends_with('\n');
+
+        let emit: Option<char> = match action {
+            HunkAction::Stage => match origin {
+                ' ' => Some(' '),
+                '+' => if selected.contains(&idx) { changed += 1; Some('+') } else { None },
+                '-' => if selected.contains(&idx) { changed += 1; Some('-') } else { Some(' ') },
+                _ => None,
+            },
+            HunkAction::Unstage | HunkAction::Discard => match origin {
+                ' ' => Some(' '),
+                '+' => if selected.contains(&idx) { changed += 1; Some('+') } else { Some(' ') },
+                '-' => if selected.contains(&idx) { changed += 1; Some('-') } else { None },
+                _ => None,
+            },
+        };
+
+        if let Some(ch) = emit {
+            match ch {
+                ' ' => { old_count += 1; new_count += 1; }
+                '-' => { old_count += 1; }
+                '+' => { new_count += 1; }
+                _ => {}
+            }
+            body.push(ch);
+            body.push_str(&text);
+            if !has_nl {
+                body.push('\n');
+            }
+            last_kept = true;
+        } else {
+            last_kept = false;
+        }
+    }
+
+    if changed == 0 {
+        bail!("no changed lines selected");
+    }
+
+    let backup = match action {
+        HunkAction::Discard => Some(crate::backup::save(repo, &[file.to_string()])?),
+        _ => None,
+    };
+
+    let (old_hdr, new_hdr, adj_old_start, adj_new_start) = match action {
+        HunkAction::Stage => {
+            if is_new_file {
+                ("/dev/null".to_string(), format!("b/{file}"), 0, 1)
+            } else if is_deleted_file && new_count == 0 {
+                (format!("a/{file}"), "/dev/null".to_string(), old_start, 0)
+            } else {
+                (format!("a/{file}"), format!("b/{file}"), old_start, new_start.max(1))
+            }
+        }
+        HunkAction::Unstage | HunkAction::Discard => {
+            if is_new_file && old_count == 0 {
+                ("/dev/null".to_string(), format!("b/{file}"), 0, new_start.max(1))
+            } else if is_deleted_file && new_count == 0 {
+                (format!("a/{file}"), "/dev/null".to_string(), old_start.max(1), 0)
+            } else {
+                (format!("a/{file}"), format!("b/{file}"), old_start.max(1), new_start.max(1))
+            }
+        }
+    };
+
+    let full_patch = format!(
+        "diff --git a/{file} b/{file}\n--- {old_hdr}\n+++ {new_hdr}\n@@ -{adj_old_start},{old_count} +{adj_new_start},{new_count} @@\n{body}"
+    );
+
+    let args: Vec<&str> = match action {
+        HunkAction::Stage => vec!["apply", "--cached", "--unidiff-zero", "-"],
+        HunkAction::Unstage => vec!["apply", "--cached", "--reverse", "--unidiff-zero", "-"],
+        HunkAction::Discard => vec!["apply", "--reverse", "--unidiff-zero", "-"],
+    };
+    crate::cli::run(&wd, &args, Some(&full_patch))?;
     Ok(backup)
 }

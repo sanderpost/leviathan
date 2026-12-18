@@ -20,7 +20,12 @@ pub fn open_repo(path: &str) -> Result<Value> {
     let wd = workdir(&repo)?;
     let s = wd.to_string_lossy().trim_end_matches('/').to_string();
     let name = Path::new(&s).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.clone());
-    Ok(json!({ "path": s, "name": name }))
+    Ok(json!({
+        "path": s,
+        "name": name,
+        "common_git_dir": crate::worktree::common_git_dir(&repo),
+        "is_worktree": repo.is_worktree(),
+    }))
 }
 
 pub fn init_repo(path: &str) -> Result<Value> {
@@ -42,8 +47,8 @@ pub fn clone(url: &str, dest: &str) -> Result<Value> {
 
 /// Commits via the CLI (hooks + signing). Returns the new commit's parents so a
 /// merge commit can be undone back into the in-progress merge.
-pub fn commit(wd: &Path, message: &str, amend: bool) -> Result<Value> {
-    let mut v = commit_cli(wd, message, amend)?;
+pub fn commit(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<Value> {
+    let mut v = commit_cli(wd, message, amend, no_verify, sign)?;
     if let Ok(repo) = Repository::open(wd) {
         if let Ok(c) = repo.head().and_then(|h| h.peel_to_commit()) {
             v["parents"] = json!(c.parent_ids().map(|p| p.to_string()).collect::<Vec<_>>());
@@ -52,10 +57,18 @@ pub fn commit(wd: &Path, message: &str, amend: bool) -> Result<Value> {
     Ok(v)
 }
 
-fn commit_cli(wd: &Path, message: &str, amend: bool) -> Result<Value> {
+fn commit_cli(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<Value> {
     let mut args = vec!["commit"];
     if amend {
         args.push("--amend");
+    }
+    if no_verify {
+        args.push("--no-verify");
+    }
+    match sign {
+        Some(true) => args.push("-S"),
+        Some(false) => args.push("--no-gpg-sign"),
+        None => {}
     }
     if message.trim().is_empty() {
         if !amend {
@@ -212,4 +225,49 @@ pub fn tag_create(wd: &Path, name: &str, target: &str, message: Option<&str>) ->
         Some(m) => Ok(out(git(wd, &["tag", "-a", name, "-m", m, target])?)),
         None => Ok(out(git(wd, &["tag", name, target])?)),
     }
+}
+
+pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<Value> {
+    let args: Vec<&str> = match mode {
+        "ff-only" => vec!["merge", "--ff-only", target],
+        "no-ff" => vec!["merge", "--no-ff", "--no-edit", target],
+        "squash" => vec!["merge", "--squash", target],
+        _ => vec!["merge", "--no-edit", target],
+    };
+    Ok(out(git(wd, &args)?))
+}
+
+pub fn cherry_pick(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
+    let args: Vec<&str> = if no_commit {
+        vec!["cherry-pick", "--no-commit", id]
+    } else {
+        vec!["cherry-pick", id]
+    };
+    Ok(out(git(wd, &args)?))
+}
+
+pub fn revert(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
+    let args: Vec<&str> = if no_commit {
+        vec!["revert", "--no-commit", id]
+    } else {
+        vec!["revert", "--no-edit", id]
+    };
+    Ok(out(git(wd, &args)?))
+}
+
+pub fn fetch(wd: &Path, remote: Option<&str>) -> Result<Value> {
+    let args: Vec<&str> = match remote.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => vec!["fetch", "--prune", r],
+        None => vec!["fetch", "--all", "--prune"],
+    };
+    Ok(out(git(wd, &args)?))
+}
+
+pub fn stash_branch(wd: &Path, name: &str, index: usize) -> Result<Value> {
+    let r = format!("stash@{{{index}}}");
+    Ok(out(git(wd, &["stash", "branch", name, &r])?))
+}
+
+pub fn remote_set_url(wd: &Path, name: &str, url: &str) -> Result<Value> {
+    Ok(out(git(wd, &["remote", "set-url", name, url])?))
 }
