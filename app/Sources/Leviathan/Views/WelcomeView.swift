@@ -184,7 +184,10 @@ struct InitSheet: View {
                 Button("Create") {
                     Task {
                         do {
-                            let info: RepoInfo = try await Core.call("repo.init", ["path": dir])
+                            var params: [String: Any] = ["path": dir]
+                            let branch = Prefs.defaultBranchName.trimmingCharacters(in: .whitespaces)
+                            if !branch.isEmpty { params["default_branch"] = branch }
+                            let info: RepoInfo = try await Core.call("repo.init", params)
                             done(info.path)
                         } catch { self.error = error.localizedDescription }
                     }

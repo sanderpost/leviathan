@@ -1,13 +1,23 @@
 import AppKit
 import SwiftUI
 
-private let rowHeight: CGFloat = 28
-private let laneWidth: CGFloat = 18
-private let lineWidth: CGFloat = 2.2
-private let elbowRadius: CGFloat = 4
-private let nodeRadius: CGFloat = 9
-private let graphInset: CGFloat = 8
-private func laneX(_ c: Int) -> CGFloat { CGFloat(c) * laneWidth + laneWidth / 2 + graphInset }
+struct GraphMetrics: Equatable {
+    let compact: Bool
+
+    var rowHeight: CGFloat { compact ? 22 : 28 }
+    var laneWidth: CGFloat { compact ? 10 : 18 }
+    var lineWidth: CGFloat { compact ? 1.5 : 2.2 }
+    var elbowRadius: CGFloat { compact ? 3 : 4 }
+    var nodeRadius: CGFloat { compact ? 3.5 : 9 }
+    var graphInset: CGFloat { 8 }
+    var pillHeight: CGFloat { compact ? 16 : 20 }
+    var dashStyle: StrokeStyle {
+        StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: compact ? [1.2, 3] : [1.5, 4])
+    }
+
+    func laneX(_ c: Int) -> CGFloat { CGFloat(c) * laneWidth + laneWidth / 2 + graphInset }
+}
+
 private let maxLanes = 24
 
 enum GraphColumnID: String, CaseIterable, Identifiable {
@@ -47,6 +57,7 @@ struct GraphLayout {
     let dateWidth: CGFloat
     let shaWidth: CGFloat
     let showGraph: Bool
+    let metrics: GraphMetrics
 
     var refsImmediatelyBeforeGraph: Bool {
         guard let r = columns.firstIndex(of: .refs), let g = columns.firstIndex(of: .graph) else { return false }
@@ -82,6 +93,7 @@ struct GraphView: View {
     @AppStorage("graphCol.author.show") private var showAuthor = true
     @AppStorage("graphCol.date.show") private var showDate = true
     @AppStorage("graphCol.sha.show") private var showSha = true
+    @AppStorage("graphCol.compact") private var compactGraph = false
 
     private var columnOrder: [GraphColumnID] {
         let parsed = columnOrderRaw.split(separator: ",").compactMap { GraphColumnID(rawValue: String($0)) }
@@ -111,17 +123,18 @@ struct GraphView: View {
         columnOrderRaw = order.map(\.rawValue).joined(separator: ",")
     }
 
-    private func resetColumns() {
+    private func resetColumns(compact: Bool = false) {
         columnOrderRaw = GraphColumnID.defaultOrder.map(\.rawValue).joined(separator: ",")
-        refsWidth = 190
+        refsWidth = compact ? 150 : 190
         customGraphWidth = 0
-        authorWidth = 115
+        authorWidth = compact ? 90 : 115
         dateWidth = 88
         shaWidth = 68
         showRefs = true
         showAuthor = true
-        showDate = true
+        showDate = !compact
         showSha = true
+        compactGraph = compact
     }
 
     private func widthBinding(for col: GraphColumnID, autoGraphWidth: CGFloat) -> (binding: Binding<Double>, range: ClosedRange<Double>, reset: (() -> Void)?)? {
@@ -145,8 +158,9 @@ struct GraphView: View {
 
     var body: some View {
         let showGraph = store.searchIDs == nil
+        let metrics = GraphMetrics(compact: compactGraph)
         let lanes = min(max(store.maxWidth, 1), maxLanes)
-        let autoGraphWidth = max(68, CGFloat(lanes) * laneWidth + graphInset * 2)
+        let autoGraphWidth = max(compactGraph ? 48 : 68, CGFloat(lanes) * metrics.laneWidth + metrics.graphInset * 2)
         let effectiveGraphWidth = customGraphWidth > 0 ? CGFloat(customGraphWidth) : autoGraphWidth
         let visible = columnOrder.filter { isVisible($0, showGraph: showGraph) }
         let layout = GraphLayout(
@@ -156,7 +170,8 @@ struct GraphView: View {
             authorWidth: CGFloat(authorWidth),
             dateWidth: CGFloat(dateWidth),
             shaWidth: CGFloat(shaWidth),
-            showGraph: showGraph
+            showGraph: showGraph,
+            metrics: metrics
         )
 
         VStack(spacing: 0) {
@@ -165,18 +180,31 @@ struct GraphView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
+                    let visibleRows = store.visibleRows
+                    let showWIP = showGraph && (store.status?.isDirty == true)
+                    let headRow = store.headRow
+                    let wipColumn = headRow?.column ?? 0
+                    let wipColor = headRow.map { Palette.lane($0.color) } ?? .secondary
+                    let headRowIndex: Int? = showWIP ? visibleRows.firstIndex(where: { $0.id == store.headID }) : nil
+
                     LazyVStack(spacing: 0) {
-                        if showGraph, let st = store.status, st.isDirty {
-                            WIPRow(store: store, status: st, layout: layout, column: store.headRow?.column ?? 0)
+                        if showWIP, let st = store.status {
+                            WIPRow(store: store, status: st, layout: layout, column: wipColumn, color: wipColor)
                                 .id("WIP")
                         }
-                        ForEach(store.visibleRows) { row in
+                        ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, row in
                             let isSelected: Bool = switch store.selection {
                             case .commit(let id): id == row.id
                             case .compare(let from, let to): from == row.id || to == row.id
                             default: false
                             }
-                            CommitRow(store: store, row: row, selected: isSelected, layout: layout) {
+                            let wipConn: WIPConnector = {
+                                guard let hIdx = headRowIndex else { return .none }
+                                if idx < hIdx { return .through(column: wipColumn, color: wipColor) }
+                                if idx == hIdx { return .intoHead(column: wipColumn, color: wipColor) }
+                                return .none
+                            }()
+                            CommitRow(store: store, row: row, selected: isSelected, layout: layout, wipConnector: wipConn) {
                                 focused = true
                                 if NSEvent.modifierFlags.contains(.command), case .commit(let cur) = store.selection, cur != row.id {
                                     store.compare(from: cur, to: row.id)
@@ -187,8 +215,18 @@ struct GraphView: View {
                             .id(row.id)
                         }
                         if store.hasMore, showGraph {
-                            Button("Load more commits") { store.loadMore() }
-                                .padding()
+                            if Prefs.lazyLoadCommitsInGraph {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Loading more commits…").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .onAppear { store.loadMore() }
+                            } else {
+                                Button("Load more commits") { store.loadMore() }
+                                    .padding()
+                            }
                         }
                     }
                 }
@@ -247,7 +285,10 @@ struct GraphView: View {
         Toggle("Date", isOn: $showDate)
         Toggle("SHA", isOn: $showSha)
         Divider()
-        Button("Reset Column Layout") { resetColumns() }
+        Toggle("Compact Graph Column", isOn: $compactGraph)
+        Divider()
+        Button("Reset Columns to Default Layout") { resetColumns(compact: false) }
+        Button("Reset Columns to Compact Layout") { resetColumns(compact: true) }
     }
 }
 
@@ -333,36 +374,56 @@ private struct ColumnResizeHandle: View {
     }
 }
 
+enum WIPConnector: Equatable {
+    case none
+    case through(column: Int, color: Color)
+    case intoHead(column: Int, color: Color)
+}
+
 struct WIPRow: View {
     let store: RepoStore
     let status: StatusInfo
     let layout: GraphLayout
     let column: Int
+    let color: Color
+
+    private var bandStartX: CGFloat {
+        var x: CGFloat = 0
+        for col in layout.columns {
+            if col == .graph { return x + layout.metrics.laneX(column) }
+            if let w = layout.width(for: col) { x += w } else { return 0 }
+        }
+        return 0
+    }
 
     var body: some View {
+        let m = layout.metrics
+        let selected = store.selection == .wip
         HStack(spacing: 0) {
             ForEach(layout.columns) { col in
                 switch col {
                 case .graph:
                     Canvas { ctx, size in
-                        let x = laneX(column)
+                        let x = m.laneX(column)
                         let mid = size.height / 2
+                        let wr: CGFloat = m.compact ? 4.5 : m.nodeRadius - 1
                         var line = Path()
-                        line.move(to: CGPoint(x: x, y: mid + nodeRadius))
+                        line.move(to: CGPoint(x: x, y: mid + wr + 1.5))
                         line.addLine(to: CGPoint(x: x, y: size.height))
-                        ctx.stroke(line, with: .color(.secondary.opacity(0.8)), style: StrokeStyle(lineWidth: lineWidth, dash: [3, 3]))
-                        let r = CGRect(x: x - nodeRadius + 1, y: mid - nodeRadius + 1, width: 2 * nodeRadius - 2, height: 2 * nodeRadius - 2)
-                        ctx.stroke(Path(ellipseIn: r), with: .color(.secondary), style: StrokeStyle(lineWidth: 1.6, dash: [2.5, 2]))
+                        ctx.stroke(line, with: .color(color.opacity(0.9)), style: m.dashStyle)
+                        let r = CGRect(x: x - wr, y: mid - wr, width: 2 * wr, height: 2 * wr)
+                        ctx.fill(Path(ellipseIn: r), with: .color(Color(nsColor: .textBackgroundColor)))
+                        ctx.stroke(Path(ellipseIn: r), with: .color(color), style: StrokeStyle(lineWidth: m.compact ? 1.4 : 1.8, lineCap: .round, dash: m.compact ? [2, 2] : [2.5, 2.5]))
                     }
-                    .frame(width: layout.graphWidth, height: rowHeight)
+                    .frame(width: layout.graphWidth, height: m.rowHeight)
                 case .message:
                     HStack(spacing: 10) {
-                        Text("// WIP").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                        Text("// WIP").font(.system(size: m.compact ? 11 : 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(.primary.opacity(0.85))
                         if !status.unstaged.isEmpty { Label("\(status.unstaged.count)", systemImage: "pencil").foregroundStyle(Palette.modified) }
                         if !status.staged.isEmpty { Label("\(status.staged.count)", systemImage: "checkmark.circle").foregroundStyle(Palette.added) }
                         if !status.conflicted.isEmpty { Label("\(status.conflicted.count)", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.removed) }
                     }
-                    .font(.system(size: 11.5))
+                    .font(.system(size: m.compact ? 11 : 11.5))
                     .padding(.horizontal, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 default:
@@ -371,10 +432,27 @@ struct WIPRow: View {
             }
             Spacer().frame(width: 24)
         }
-        .frame(height: rowHeight)
+        .frame(height: m.rowHeight)
+        .background {
+            let start = layout.showGraph ? bandStartX : 0
+            HStack(spacing: 0) {
+                Color.clear.frame(width: start)
+                UnevenRoundedRectangle(
+                    topLeadingRadius: start > 0 ? (m.rowHeight - 4) / 2 : 0,
+                    bottomLeadingRadius: start > 0 ? (m.rowHeight - 4) / 2 : 0
+                )
+                .fill(LinearGradient(
+                    colors: [color.opacity(selected ? 0.30 : 0.14), color.opacity(selected ? 0.14 : 0.04)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ))
+                .padding(.vertical, 2)
+            }
+            .allowsHitTesting(false)
+        }
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1) }
         .contentShape(Rectangle())
-        .rowHighlight(selected: store.selection == .wip)
+        .rowHighlight(selected: selected, tint: color)
         .onTapGesture { store.selectWIP() }
     }
 }
@@ -384,8 +462,25 @@ struct CommitRow: View {
     let row: GraphRow
     let selected: Bool
     let layout: GraphLayout
+    var wipConnector: WIPConnector = .none
     let onSelect: () -> Void
     @State private var refsExpanded = false
+
+    @ViewBuilder
+    private var rowContextMenu: some View {
+        if let idx = row.stashIndex,
+           let stash = store.refs?.stashes.first(where: { $0.index == idx || $0.target == row.id }) {
+            Button("Apply Stash") { store.stashOp("apply", stash) }
+            Button("Pop Stash") { store.stashOp("pop", stash) }
+            Button("Create Branch from Stash…") { store.branchFromStash(stash) }
+            Divider()
+            Button("Copy Stash SHA") { store.copy(row.id) }
+            Divider()
+            Button("Drop Stash…", role: .destructive) { store.stashOp("drop", stash) }
+        } else {
+            CommitMenu(store: store, row: row)
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -394,15 +489,15 @@ struct CommitRow: View {
             }
             Spacer().frame(width: 24)
         }
-        .font(.system(size: 12))
-        .frame(height: rowHeight)
+        .font(.system(size: layout.metrics.compact ? 11.5 : 12))
+        .frame(height: layout.metrics.rowHeight)
         .background {
             ZStack(alignment: .leading) {
                 band
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onSelect)
-                    .contextMenu { CommitMenu(store: store, row: row) }
+                    .contextMenu { rowContextMenu }
             }
         }
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1).allowsHitTesting(false) }
@@ -410,34 +505,40 @@ struct CommitRow: View {
         .zIndex(refsExpanded ? 100 : 0)
     }
 
+    private var hasRowRefs: Bool {
+        !row.refs.isEmpty || store.worktrees.contains { $0.detached && !$0.isCurrent && $0.head == row.id }
+    }
+
     @ViewBuilder
     private func cellView(for col: GraphColumnID) -> some View {
         switch col {
         case .refs:
             HStack(spacing: 0) {
-                if !row.refs.isEmpty {
-                    RefPills(store: store, row: row, expanded: $refsExpanded)
+                if hasRowRefs {
+                    RefPills(store: store, row: row, compact: layout.metrics.compact, expanded: $refsExpanded)
                         .layoutPriority(1)
                     if layout.refsImmediatelyBeforeGraph {
-                        Rectangle().fill(Palette.lane(row.color).opacity(0.75)).frame(height: 1.5).frame(minWidth: 4)
+                        Rectangle().fill(Palette.lane(row.color).opacity(0.75)).frame(height: layout.metrics.compact ? 1.2 : 1.5).frame(minWidth: 4)
                             .allowsHitTesting(false)
                     }
                 }
             }
             .padding(.leading, 8)
             .padding(.trailing, layout.refsImmediatelyBeforeGraph ? 0 : 8)
-            .frame(width: layout.refsWidth, height: rowHeight, alignment: .leading)
+            .frame(width: layout.refsWidth, height: layout.metrics.rowHeight, alignment: .leading)
         case .graph:
             GraphCell(
                 row: row,
                 isHead: row.refs.contains { $0.isCurrent || $0.kind == "head" },
-                showRefConnector: layout.refsImmediatelyBeforeGraph
+                showRefConnector: layout.refsImmediatelyBeforeGraph && hasRowRefs,
+                wipConnector: wipConnector,
+                metrics: layout.metrics
             )
-            .frame(width: layout.graphWidth, height: rowHeight)
+            .frame(width: layout.graphWidth, height: layout.metrics.rowHeight)
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture(perform: onSelect)
-            .contextMenu { CommitMenu(store: store, row: row) }
+            .contextMenu { rowContextMenu }
         case .message:
             Text(row.summary)
                 .lineLimit(1)
@@ -445,7 +546,7 @@ struct CommitRow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
-                .contextMenu { CommitMenu(store: store, row: row) }
+                .contextMenu { rowContextMenu }
         case .author:
             Text(row.author)
                 .lineLimit(1)
@@ -455,7 +556,7 @@ struct CommitRow: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
-                .contextMenu { CommitMenu(store: store, row: row) }
+                .contextMenu { rowContextMenu }
         case .date:
             Text(Fmt.ago(row.time))
                 .lineLimit(1)
@@ -465,7 +566,7 @@ struct CommitRow: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
-                .contextMenu { CommitMenu(store: store, row: row) }
+                .contextMenu { rowContextMenu }
         case .sha:
             Text(row.shortId)
                 .font(.system(size: 11, design: .monospaced))
@@ -475,7 +576,7 @@ struct CommitRow: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
-                .contextMenu { CommitMenu(store: store, row: row) }
+                .contextMenu { rowContextMenu }
         }
     }
 
@@ -483,7 +584,7 @@ struct CommitRow: View {
         var x: CGFloat = 0
         for col in layout.columns {
             if col == .graph {
-                return x + laneX(row.column)
+                return x + layout.metrics.laneX(row.column)
             }
             if let w = layout.width(for: col) {
                 x += w
@@ -498,9 +599,10 @@ struct CommitRow: View {
     private var band: some View {
         let start = layout.showGraph ? bandStartX : 0
         let color = Palette.lane(row.color)
+        let r = (layout.metrics.rowHeight - 4) / 2
         return HStack(spacing: 0) {
             Color.clear.frame(width: start)
-            UnevenRoundedRectangle(topLeadingRadius: start > 0 ? (rowHeight - 4) / 2 : 0, bottomLeadingRadius: start > 0 ? (rowHeight - 4) / 2 : 0)
+            UnevenRoundedRectangle(topLeadingRadius: start > 0 ? r : 0, bottomLeadingRadius: start > 0 ? r : 0)
                 .fill(LinearGradient(
                     colors: [color.opacity(selected ? 0.28 : 0.08), color.opacity(selected ? 0.14 : 0.02)],
                     startPoint: .leading,
@@ -517,38 +619,69 @@ struct GraphPillModel: Hashable {
     var localBranch: BranchInfo? = nil
     var remoteBranch: BranchInfo? = nil
     var tagInfo: TagInfo? = nil
+    var hasLocal = false
+    var hasRemote = false
+    var remoteRefName: String? = nil
     var head = false
     var current = false
+    var worktree: WorktreeInfo? = nil
     var worktreePath: String? = nil
+    var detachedWorktree = false
 
-    var isLocal: Bool { localBranch != nil }
-    var isRemote: Bool { remoteBranch != nil }
+    var isLocal: Bool { hasLocal || localBranch != nil }
+    var isRemote: Bool { hasRemote || remoteBranch != nil }
+    var isRemoteOnly: Bool { isRemote && !isLocal }
     var isTag: Bool { tagInfo != nil }
     var primaryFullName: String? { localBranch?.fullName ?? remoteBranch?.fullName }
+    var displayName: String { isRemoteOnly ? (remoteBranch?.name ?? remoteRefName ?? name) : name }
+    var showWorktreeBadge: Bool {
+        if let wt = worktree { return !wt.isMain || !wt.isCurrent }
+        return worktreePath != nil
+    }
+    var worktreeBadgeLabel: String {
+        if let wt = worktree { return wt.isMain ? "main" : "WT" }
+        return "WT"
+    }
+    var worktreeBadgeColor: Color {
+        if let wt = worktree {
+            if wt.isCurrent { return Palette.added }
+            return wt.isMain ? Palette.renamed : Palette.lane(4)
+        }
+        return Palette.lane(4)
+    }
 }
 
 /// Combines a local branch and its remote counterpart into one pill.
 struct RefPills: View {
     let store: RepoStore
     let row: GraphRow
+    var compact: Bool = false
     private var color: Color { Palette.lane(row.color) }
     @Binding var expanded: Bool
-    private let pillHeight: CGFloat = 19
+    private var pillHeight: CGFloat { compact ? 16 : 20 }
 
     private var pills: [GraphPillModel] {
         var out: [GraphPillModel] = []
         let locals = store.refs?.local ?? []
         let remotes = store.refs?.remote ?? []
         let tags = store.refs?.tags ?? []
+        let worktrees = store.worktrees
 
         for r in row.refs {
             let display = r.kind == "remote" ? String(r.name.split(separator: "/", maxSplits: 1).last ?? Substring(r.name)) : r.name
-            if r.kind != "tag", let i = out.firstIndex(where: { $0.name == display && !$0.isTag }) {
+            if r.kind != "tag", r.kind != "head", let i = out.firstIndex(where: { $0.name == display && !$0.isTag && !$0.head }) {
                 if r.kind == "remote" {
+                    out[i].hasRemote = true
+                    out[i].remoteRefName = r.name
                     out[i].remoteBranch = remotes.first(where: { $0.name == r.name })
                 } else if r.kind == "local" {
+                    out[i].hasLocal = true
                     out[i].localBranch = locals.first(where: { $0.name == r.name })
-                    if out[i].worktreePath == nil { out[i].worktreePath = r.worktreePath }
+                    let wt = worktrees.first(where: { $0.branch == "refs/heads/\(r.name)" })
+                    if out[i].worktree == nil { out[i].worktree = wt }
+                    if out[i].worktreePath == nil {
+                        out[i].worktreePath = r.worktreePath ?? (wt.flatMap { $0.isCurrent ? nil : $0.path })
+                    }
                 }
                 out[i].current = out[i].current || r.isCurrent
                 continue
@@ -556,17 +689,32 @@ struct RefPills: View {
             var p = GraphPillModel(name: display)
             switch r.kind {
             case "local":
+                p.hasLocal = true
                 p.localBranch = locals.first(where: { $0.name == r.name })
-                p.worktreePath = r.worktreePath
+                let wt = worktrees.first(where: { $0.branch == "refs/heads/\(r.name)" })
+                p.worktree = wt
+                p.worktreePath = r.worktreePath ?? (wt.flatMap { $0.isCurrent ? nil : $0.path })
             case "remote":
+                p.hasRemote = true
+                p.remoteRefName = r.name
                 p.remoteBranch = remotes.first(where: { $0.name == r.name })
             case "tag":
                 p.tagInfo = tags.first(where: { $0.name == r.name })
                 p.name = r.name
             default:
                 p.head = true
+                if store.isLinkedWorktree {
+                    p.worktree = worktrees.first(where: { $0.isCurrent })
+                }
             }
             p.current = r.isCurrent
+            out.append(p)
+        }
+        for wt in worktrees where wt.detached && !wt.isCurrent && wt.head == row.id {
+            var p = GraphPillModel(name: wt.name)
+            p.worktree = wt
+            p.worktreePath = wt.path
+            p.detachedWorktree = true
             out.append(p)
         }
         return out
@@ -577,15 +725,23 @@ struct RefPills: View {
     var body: some View {
         let all = pills
         if let first = all.first, all.count > 1 {
+            let hiddenHasWorktree = all.dropFirst().contains { $0.showWorktreeBadge }
             HStack(spacing: 3) {
                 pill(first)
-                Text("+\(all.count - 1)")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 5)
-                    .frame(height: pillHeight)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.28)))
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.75), lineWidth: 1))
+                HStack(spacing: 2) {
+                    if hiddenHasWorktree {
+                        Image(systemName: "rectangle.stack.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(Palette.lane(4))
+                    }
+                    Text("+\(all.count - 1)")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                }
+                .padding(.horizontal, 5)
+                .frame(height: pillHeight)
+                .background(RoundedRectangle(cornerRadius: 4).fill((hiddenHasWorktree ? Palette.lane(4) : color).opacity(0.26)))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke((hiddenHasWorktree ? Palette.lane(4) : color).opacity(0.8), lineWidth: 1))
             }
             .frame(height: pillHeight, alignment: .leading)
             .opacity(expanded ? 0 : 1)
@@ -637,7 +793,9 @@ struct RefPills: View {
     }
 
     private func doubleClick(_ p: GraphPillModel) {
-        if let local = p.localBranch {
+        if p.detachedWorktree, let wt = p.worktreePath {
+            store.openWorktree(wt)
+        } else if let local = p.localBranch {
             if !local.isHead { store.checkout(local) }
         } else if let remote = p.remoteBranch {
             store.checkout(remote)
@@ -646,55 +804,135 @@ struct RefPills: View {
         }
     }
 
-    private func pill(_ p: GraphPillModel, stacked: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: stacked ? 2 : 4)
-        let isPinned = p.primaryFullName != nil && store.pinnedRef == p.primaryFullName
-        return HStack(spacing: 3) {
-            if p.current { Image(systemName: "checkmark").font(.system(size: 8, weight: .heavy)).foregroundStyle(color) }
-            if isPinned { Image(systemName: "pin.fill").font(.system(size: 7.5)).foregroundStyle(color) }
-            if p.worktreePath != nil { Image(systemName: "rectangle.stack.fill").font(.system(size: 8)).foregroundStyle(color) }
-            if p.isTag { Image(systemName: "tag.fill").font(.system(size: 8)).foregroundStyle(color) }
-            if p.head { Image(systemName: "scope").font(.system(size: 8)).foregroundStyle(color) }
-            Text(p.name).lineLimit(1).truncationMode(.middle)
-            if p.isLocal { Image(systemName: "laptopcomputer").font(.system(size: 8)).foregroundStyle(.secondary) }
-            if p.isRemote { Image(systemName: "cloud").font(.system(size: 8)).foregroundStyle(.secondary) }
-        }
-        .font(.system(size: 10.5, weight: p.current ? .bold : .medium))
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 6)
-        .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
-        .frame(height: pillHeight)
-        .background(shape.fill(color.opacity(p.isTag ? 0.12 : (p.current ? 0.30 : 0.18))))
-        .overlay(shape.stroke(color.opacity(p.current ? 1.0 : 0.72), lineWidth: p.current ? 1.3 : 1))
-        .help(pillHelp(p))
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { doubleClick(p) }
-        .onTapGesture { store.selectCommit(row.id) }
-        .draggable(p.localBranch.map { "branch:\($0.name)" } ?? p.remoteBranch.map { "branch:\($0.name)" } ?? "")
-        .dropDestination(for: String.self) { items, _ in
-            guard let targetName = p.localBranch?.name ?? p.remoteBranch?.name,
-                  let first = items.first, first.hasPrefix("branch:") else { return false }
-            let src = String(first.dropFirst("branch:".count))
-            guard src != targetName else { return false }
-            store.handleBranchDrop(source: src, target: targetName)
-            return true
-        }
-        .contextMenu {
-            if let tag = p.tagInfo {
-                TagMenu(store: store, tag: tag)
-            } else {
-                RefPillMenu(store: store, row: row, pill: p)
+    @ViewBuilder
+    private func pillContent(_ p: GraphPillModel, isPinned: Bool) -> some View {
+        HStack(spacing: 3.5) {
+            if p.current {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8.5, weight: .heavy))
+                    .foregroundStyle(color)
+            }
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 8))
+                    .foregroundStyle(color)
+            }
+            if p.isTag {
+                Image(systemName: "tag.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(color)
+            }
+            if p.head {
+                Image(systemName: "scope")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(color)
+            }
+            if p.isLocal || p.isRemote {
+                HStack(spacing: 2) {
+                    if p.isLocal {
+                        Image(systemName: "laptopcomputer")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.88))
+                    }
+                    if p.isRemote {
+                        Image(systemName: "cloud.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Palette.renamed)
+                    }
+                }
+            }
+            Text(p.displayName)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if p.showWorktreeBadge {
+                HStack(spacing: 2) {
+                    Image(systemName: p.worktree?.isMain == true ? "house.fill" : "rectangle.stack.fill")
+                        .font(.system(size: 7.5, weight: .bold))
+                    Text(p.worktreeBadgeLabel)
+                        .font(.system(size: 7.5, weight: .heavy))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(p.worktreeBadgeColor))
             }
         }
     }
 
-    private func pillHelp(_ p: GraphPillModel) -> String {
-        if let wt = p.worktreePath {
-            return "\(p.name) — checked out in worktree \(wt). Double-click to open worktree."
+    private func handleDrop(_ items: [String], on p: GraphPillModel) -> Bool {
+        guard let targetName = p.localBranch?.name ?? p.remoteBranch?.name,
+              let first = items.first, first.hasPrefix("branch:") else { return false }
+        let src = String(first.dropFirst("branch:".count))
+        guard src != targetName else { return false }
+        store.handleBranchDrop(source: src, target: targetName)
+        return true
+    }
+
+    @ViewBuilder
+    private func pillMenu(_ p: GraphPillModel) -> some View {
+        if p.detachedWorktree, let wt = p.worktree {
+            Button("Open Worktree (\(wt.name))") { store.openWorktree(wt.path) }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
+            Divider()
+            Button("Remove Worktree…", role: .destructive) { store.removeWorktree(wt) }
+        } else if let tag = p.tagInfo {
+            TagMenu(store: store, tag: tag)
+        } else {
+            RefPillMenu(store: store, row: row, pill: p)
         }
-        if p.current { return "\(p.name) (checked out)" }
-        if p.isLocal || p.isRemote { return "\(p.name) — double-click to check out" }
-        return p.name
+    }
+
+    private func pill(_ p: GraphPillModel, stacked: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: stacked ? 2 : 4)
+        let isPinned = p.primaryFullName != nil && store.pinnedRef == p.primaryFullName
+        let borderColor: Color = p.showWorktreeBadge && !p.current ? p.worktreeBadgeColor : color
+        let fillOpacity: Double = p.isTag ? 0.12 : (p.current ? 0.30 : (p.isRemoteOnly ? 0.09 : 0.18))
+        let strokeOpacity: Double = p.current ? 1.0 : (p.showWorktreeBadge ? 0.92 : 0.72)
+        let strokeStyle = p.isRemoteOnly
+            ? StrokeStyle(lineWidth: 1, dash: [3.5, 2])
+            : StrokeStyle(lineWidth: p.current ? 1.4 : (p.showWorktreeBadge ? 1.2 : 1))
+        let dragPayload: String = p.localBranch.map { "branch:\($0.name)" } ?? p.remoteBranch.map { "branch:\($0.name)" } ?? ""
+
+        let styled = pillContent(p, isPinned: isPinned)
+            .font(.system(size: compact ? 9.5 : 10.5, weight: p.current ? .bold : .medium))
+            .foregroundStyle(Color.primary.opacity(p.isRemoteOnly ? 0.88 : 1.0))
+            .padding(.horizontal, 5.5)
+            .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+            .frame(height: pillHeight)
+            .background(shape.fill(color.opacity(fillOpacity)))
+            .overlay(shape.stroke(borderColor.opacity(strokeOpacity), style: strokeStyle))
+            .help(pillHelp(p))
+            .contentShape(Rectangle())
+
+        return styled
+            .onTapGesture(count: 2) { doubleClick(p) }
+            .onTapGesture { store.selectCommit(row.id) }
+            .draggable(dragPayload)
+            .dropDestination(for: String.self) { items, _ in handleDrop(items, on: p) }
+            .contextMenu { pillMenu(p) }
+    }
+
+    private func pillHelp(_ p: GraphPillModel) -> String {
+        if p.detachedWorktree, let wt = p.worktree {
+            return "Detached worktree '\(wt.name)' (\(wt.path)). Double-click to open."
+        }
+        var kindParts: [String] = []
+        if p.isLocal { kindParts.append("Local") }
+        if p.isRemote { kindParts.append("Remote") }
+        let kindTag = kindParts.isEmpty ? "" : " [\(kindParts.joined(separator: " + "))]"
+        if let wt = p.worktree, p.showWorktreeBadge {
+            if wt.isCurrent {
+                return "\(p.displayName)\(kindTag) — checked out in this worktree '\(wt.name)' (\(wt.path))."
+            }
+            let whereText = wt.isMain ? "main worktree '\(wt.name)'" : "worktree '\(wt.name)'"
+            return "\(p.displayName)\(kindTag) — checked out in \(whereText) (\(wt.path)). Double-click to open."
+        }
+        if let wtPath = p.worktreePath {
+            return "\(p.displayName)\(kindTag) — checked out in worktree \(wtPath). Double-click to open worktree."
+        }
+        if p.current { return "\(p.displayName)\(kindTag) — checked out" }
+        if p.isLocal || p.isRemote { return "\(p.displayName)\(kindTag) — double-click to check out" }
+        return p.displayName
     }
 }
 
@@ -702,19 +940,22 @@ struct GraphCell: View {
     let row: GraphRow
     var isHead = false
     var showRefConnector = true
+    var wipConnector: WIPConnector = .none
+    var metrics = GraphMetrics(compact: false)
 
     var body: some View {
-        let avatar = Prefs.avatars ? AvatarStore.shared.image(for: row.email) : nil
+        let m = metrics
+        let avatar = (!m.compact && Prefs.avatars) ? AvatarStore.shared.image(for: row.email) : nil
         Canvas { ctx, size in
             let h = size.height
             let mid = h / 2
             let bg = Color(nsColor: .textBackgroundColor)
-            let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+            let style = StrokeStyle(lineWidth: m.lineWidth, lineCap: .round, lineJoin: .round)
 
             func segment(_ e: Edge, _ y0: CGFloat, _ y1: CGFloat) {
                 var p = Path()
-                let a = CGPoint(x: laneX(e.from), y: y0)
-                let b = CGPoint(x: laneX(e.to), y: y1)
+                let a = CGPoint(x: m.laneX(e.from), y: y0)
+                let b = CGPoint(x: m.laneX(e.to), y: y1)
                 p.move(to: a)
                 if abs(a.x - b.x) < 0.5 {
                     p.addLine(to: b)
@@ -723,7 +964,7 @@ struct GraphCell: View {
                     let corner = verticalFirst ? CGPoint(x: a.x, y: b.y) : CGPoint(x: b.x, y: a.y)
                     let legIn = hypot(corner.x - a.x, corner.y - a.y)
                     let legOut = hypot(b.x - corner.x, b.y - corner.y)
-                    let r = min(elbowRadius, legIn / 2, legOut / 2)
+                    let r = min(m.elbowRadius, legIn / 2, legOut / 2)
                     if r >= 1 {
                         p.addArc(tangent1End: corner, tangent2End: b, radius: r)
                     } else {
@@ -731,16 +972,46 @@ struct GraphCell: View {
                     }
                     p.addLine(to: b)
                 }
-                ctx.stroke(p, with: .color(Palette.lane(e.color)), style: style)
+                ctx.stroke(p, with: .color(Palette.lane(e.color)), style: e.isDashed ? m.dashStyle : style)
             }
-            let cx = laneX(row.column)
+            let cx = m.laneX(row.column)
             let color = Palette.lane(row.color)
 
-            if showRefConnector && !row.refs.isEmpty {
+            switch wipConnector {
+            case .none:
+                break
+            case .through(let wCol, let wColor):
+                let wx = m.laneX(wCol)
+                let topHasDash = row.top.contains { $0.from == wCol && $0.to == wCol && $0.isDashed }
+                let botHasDash = row.bottom.contains { $0.from == wCol && $0.to == wCol && $0.isDashed }
+                if !topHasDash {
+                    var wp = Path()
+                    wp.move(to: CGPoint(x: wx, y: 0))
+                    wp.addLine(to: CGPoint(x: wx, y: mid))
+                    ctx.stroke(wp, with: .color(wColor.opacity(0.9)), style: m.dashStyle)
+                }
+                if !botHasDash {
+                    var wp = Path()
+                    wp.move(to: CGPoint(x: wx, y: mid))
+                    wp.addLine(to: CGPoint(x: wx, y: h))
+                    ctx.stroke(wp, with: .color(wColor.opacity(0.9)), style: m.dashStyle)
+                }
+            case .intoHead(let wCol, let wColor):
+                let topHasDash = row.top.contains { $0.from == wCol && $0.to == wCol && $0.isDashed }
+                if !topHasDash {
+                    let wx = m.laneX(wCol)
+                    var wp = Path()
+                    wp.move(to: CGPoint(x: wx, y: 0))
+                    wp.addLine(to: CGPoint(x: wx, y: mid))
+                    ctx.stroke(wp, with: .color(wColor.opacity(0.9)), style: m.dashStyle)
+                }
+            }
+
+            if showRefConnector {
                 var p = Path()
                 p.move(to: CGPoint(x: 0, y: mid))
                 p.addLine(to: CGPoint(x: cx, y: mid))
-                ctx.stroke(p, with: .color(color.opacity(0.75)), lineWidth: 1.5)
+                ctx.stroke(p, with: .color(color.opacity(0.75)), lineWidth: m.compact ? 1.2 : 1.5)
             }
 
             let touches = { (e: Edge) in e.from == row.column || e.to == row.column }
@@ -749,27 +1020,48 @@ struct GraphCell: View {
             for e in row.top where touches(e) { segment(e, 0, mid) }
             for e in row.bottom where touches(e) { segment(e, mid, h) }
 
-            if row.parents.count > 1 {
-                let r = CGRect(x: cx - 5.5, y: mid - 5.5, width: 11, height: 11)
-                ctx.fill(Path(ellipseIn: r.insetBy(dx: -2, dy: -2)), with: .color(bg))
-                ctx.fill(Path(ellipseIn: r), with: .color(color))
-                ctx.fill(Path(ellipseIn: r.insetBy(dx: 3, dy: 3)), with: .color(bg))
+            if row.isStash {
+                let half: CGFloat = m.compact ? 5.5 : 8
+                let box = CGRect(x: cx - half, y: mid - half, width: half * 2, height: half * 2)
+                let boxPath = Path(roundedRect: box, cornerRadius: m.compact ? 2 : 3)
+                ctx.fill(boxPath, with: .color(bg))
+                ctx.fill(boxPath, with: .color(color.opacity(0.16)))
+                ctx.stroke(boxPath, with: .color(color), style: StrokeStyle(lineWidth: m.compact ? 1.2 : 1.6, lineCap: .round, dash: m.compact ? [1.6, 1.8] : [2, 2.2]))
+                ctx.draw(
+                    Text(Image(systemName: "tray"))
+                        .font(.system(size: m.compact ? 6.5 : 8.5, weight: .semibold))
+                        .foregroundColor(color),
+                    at: CGPoint(x: cx, y: mid)
+                )
                 return
             }
-            let r = CGRect(x: cx - nodeRadius, y: mid - nodeRadius, width: nodeRadius * 2, height: nodeRadius * 2)
-            if isHead {
-                ctx.fill(Path(ellipseIn: r.insetBy(dx: -4, dy: -4)), with: .color(color.opacity(0.24)))
+
+            if row.parents.count > 1 {
+                let mr: CGFloat = m.compact ? 4 : 5.5
+                let r = CGRect(x: cx - mr, y: mid - mr, width: mr * 2, height: mr * 2)
+                ctx.fill(Path(ellipseIn: r.insetBy(dx: -1.5, dy: -1.5)), with: .color(bg))
+                ctx.fill(Path(ellipseIn: r), with: .color(color))
+                ctx.fill(Path(ellipseIn: r.insetBy(dx: m.compact ? 1.6 : 3, dy: m.compact ? 1.6 : 3)), with: .color(bg))
+                return
             }
-            ctx.fill(Path(ellipseIn: r.insetBy(dx: -1.5, dy: -1.5)), with: .color(bg))
+            let nr = m.nodeRadius
+            let r = CGRect(x: cx - nr, y: mid - nr, width: nr * 2, height: nr * 2)
+            if isHead {
+                let halo: CGFloat = m.compact ? 2.5 : 4
+                ctx.fill(Path(ellipseIn: r.insetBy(dx: -halo, dy: -halo)), with: .color(color.opacity(0.28)))
+            }
+            ctx.fill(Path(ellipseIn: r.insetBy(dx: m.compact ? -1 : -1.5, dy: m.compact ? -1 : -1.5)), with: .color(bg))
             ctx.fill(Path(ellipseIn: r), with: .color(color))
-            let inner = r.insetBy(dx: 1.8, dy: 1.8)
-            if let avatar {
-                ctx.drawLayer { layer in
-                    layer.clip(to: Path(ellipseIn: inner))
-                    layer.draw(Image(nsImage: avatar), in: inner)
+            if !m.compact {
+                let inner = r.insetBy(dx: 1.8, dy: 1.8)
+                if let avatar {
+                    ctx.drawLayer { layer in
+                        layer.clip(to: Path(ellipseIn: inner))
+                        layer.draw(Image(nsImage: avatar), in: inner)
+                    }
+                } else {
+                    ctx.draw(Text(Fmt.initials(row.author)).font(.system(size: 8.5, weight: .heavy)).foregroundColor(.black.opacity(0.82)), at: CGPoint(x: cx, y: mid))
                 }
-            } else {
-                ctx.draw(Text(Fmt.initials(row.author)).font(.system(size: 8.5, weight: .heavy)).foregroundColor(.black.opacity(0.82)), at: CGPoint(x: cx, y: mid))
             }
         }
     }
@@ -794,6 +1086,7 @@ struct RefPillMenu: View {
             Button("Pull (fast-forward only)") { store.pull("ff-only") }
             Button("Pull (rebase)") { store.pull("rebase") }
             Button("Push \(targetName)") { store.push() }
+            Button("Force Push \(targetName) (with lease)") { store.push(force: true) }
             if let local {
                 let candidates = store.refs?.remote ?? []
                 if !candidates.isEmpty {

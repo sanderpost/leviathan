@@ -17,7 +17,13 @@ struct OpOutput: Decodable {
     var stashError: String? = nil
 }
 
-struct Edge: Decodable, Hashable { let from: Int; let to: Int; let color: Int }
+struct Edge: Decodable, Hashable {
+    let from: Int
+    let to: Int
+    let color: Int
+    var dashed: Bool? = nil
+    var isDashed: Bool { dashed == true }
+}
 
 struct RefLabel: Decodable, Hashable {
     let name: String
@@ -40,6 +46,8 @@ struct GraphRow: Decodable, Identifiable, Hashable {
     let top: [Edge]
     let bottom: [Edge]
     let width: Int
+    var stashIndex: Int? = nil
+    var isStash: Bool { stashIndex != nil }
 }
 
 struct GraphResult: Decodable { let rows: [GraphRow]; let maxWidth: Int; let hasMore: Bool }

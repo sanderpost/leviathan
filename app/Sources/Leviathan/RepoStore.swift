@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 enum Selection: Hashable { case wip, commit(String), compare(from: String, to: String) }
 
@@ -88,7 +89,7 @@ final class RepoStore {
     var rows: [GraphRow] = []
     var maxWidth = 1
     var hasMore = false
-    var limit = 2000
+    var limit = Prefs.initialCommitsInGraph
     var status: StatusInfo?
     var refs: RefsInfo?
     var worktrees: [WorktreeInfo] = []
@@ -135,6 +136,10 @@ final class RepoStore {
     var errorMessage: String?
     var prompt: PromptRequest?
     var confirm: ConfirmRequest?
+    var pushRejectedBranch: String?
+    var pushRejectedReason: String?
+    var pushRejectedStaleLease = false
+    var showForcePushOverride: Bool { pushRejectedBranch != nil && pushRejectedBranch == status?.branch }
     var rebaseRequest: RebaseRequest?
     var dropBranch: DropBranchRequest?
     var showCreatePR = false
@@ -151,7 +156,19 @@ final class RepoStore {
     @ObservationIgnored private var watcher: FSWatcher?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var amendTask: Task<Void, Never>?
+    @ObservationIgnored private var autoFetchTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsObserver: NSObjectProtocol?
+    @ObservationIgnored private var preAmendSummary: String?
+    @ObservationIgnored private var preAmendBody: String?
     @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var loadingMore = false
+
+    private static let submoduleTriggerMethods: Set<String> = [
+        "checkout", "pull", "merge", "rebase", "rebase.interactive",
+        "reset", "op.continue", "op.abort", "cherry_pick", "revert",
+        "stash.pop", "stash.apply",
+    ]
 
     init(info: RepoInfo) {
         path = info.path
@@ -163,7 +180,43 @@ final class RepoStore {
             watchPaths.append(common)
         }
         watcher = FSWatcher(paths: watchPaths) { [weak self] in self?.scheduleRefresh() }
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: Prefs.settingsChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySettingsChange() }
+        }
+        restartAutoFetchTimer()
         Task { await loadForge() }
+    }
+
+    deinit {
+        autoFetchTask?.cancel()
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+    }
+
+    private func applySettingsChange() {
+        restartAutoFetchTimer()
+        let desired = Prefs.initialCommitsInGraph
+        if limit < desired { limit = desired }
+        Task { await refresh() }
+    }
+
+    private func restartAutoFetchTimer() {
+        autoFetchTask?.cancel()
+        let minutes = Prefs.autoFetchInterval
+        guard minutes > 0 else { return }
+        autoFetchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(minutes * 60))
+                guard let self, !Task.isCancelled else { return }
+                guard !self.busy, !(self.refs?.remotes.isEmpty ?? true) else { continue }
+                let _: OpOutput? = try? await Core.call("fetch", self.p(["prune": Prefs.autoPrune]))
+                guard !Task.isCancelled else { return }
+                await self.refresh()
+            }
+        }
     }
 
     private func p(_ extra: [String: Any] = [:]) -> [String: Any] {
@@ -184,7 +237,8 @@ final class RepoStore {
         refreshing = true
         defer { refreshing = false }
         do {
-            var graphParams: [String: Any] = ["limit": limit]
+            let effectiveLimit = Prefs.showAllCommitsInGraph ? 0 : limit
+            var graphParams: [String: Any] = ["limit": effectiveLimit]
             if !soloRefs.isEmpty { graphParams["include_refs"] = Array(soloRefs) }
             if !hiddenRefs.isEmpty { graphParams["exclude_refs"] = Array(hiddenRefs) }
             if let pinned = pinnedRef { graphParams["pin_ref"] = pinned }
@@ -204,6 +258,9 @@ final class RepoStore {
             hasMore = graph.hasMore
             status = st
             refs = rf
+            if let rejected = pushRejectedBranch, st.branch != rejected {
+                clearPushRejected()
+            }
             if st.state != "clean", commitSummary.isEmpty, let msg = st.preparedMessage {
                 let lines = msg.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 commitSummary = String(lines.first ?? "")
@@ -239,8 +296,13 @@ final class RepoStore {
     }
 
     func loadMore() {
-        limit += 2000
-        Task { await refresh() }
+        guard !loadingMore, hasMore, !Prefs.showAllCommitsInGraph else { return }
+        loadingMore = true
+        limit += Prefs.initialCommitsInGraph
+        Task {
+            defer { loadingMore = false }
+            await refresh()
+        }
     }
 
     func loadDetail(_ id: String) async {
@@ -461,6 +523,9 @@ final class RepoStore {
         defer { busy = false }
         do {
             let out: OpOutput = try await Core.call(method, p(params))
+            if Prefs.autoUpdateSubmodules, !submodules.isEmpty, Self.submoduleTriggerMethods.contains(method) {
+                let _: OpOutput? = try? await Core.call("submodule.update", p())
+            }
             let text = out.output.trimmingCharacters(in: .whitespacesAndNewlines)
             let tail = text.split(separator: "\n").suffix(2).joined(separator: "\n")
             showToast(success ?? (tail.isEmpty ? "\(label) complete" : tail))
@@ -531,6 +596,23 @@ final class RepoStore {
 
     func stage(_ f: FileEntry) { act("stage", ["files": [f.path] + (f.oldPath.map { [$0] } ?? [])], label: "Stage", success: "Staged \(f.path.fileName)") }
     func unstage(_ f: FileEntry) { act("unstage", ["files": [f.path] + (f.oldPath.map { [$0] } ?? [])], label: "Unstage", success: "Unstaged \(f.path.fileName)") }
+    func stageFiles(_ files: [FileEntry], folderName: String) {
+        let paths = files.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
+        guard !paths.isEmpty else { return }
+        act("stage", ["files": paths], label: "Stage \(folderName)", success: "Staged \(files.count) file\(files.count == 1 ? "" : "s") in \(folderName)")
+    }
+    func unstageFiles(_ files: [FileEntry], folderName: String) {
+        let paths = files.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
+        guard !paths.isEmpty else { return }
+        act("unstage", ["files": paths], label: "Unstage \(folderName)", success: "Unstaged \(files.count) file\(files.count == 1 ? "" : "s") in \(folderName)")
+    }
+    func discardFiles(_ files: [FileEntry], folderName: String) {
+        let paths = files.map(\.path)
+        guard !paths.isEmpty else { return }
+        ask("Discard changes in \(folderName)?", "\(paths.count) file(s) will be reset and untracked files deleted. You can undo this.", confirm: "Discard") {
+            self.act("discard", ["files": paths], label: "Discard \(folderName)", success: "Discarded changes in \(folderName)", undo: self.restoreBackup)
+        }
+    }
     func stageAll() { act("stage.all", label: "Stage all", success: "Staged all changes") }
     func unstageAll() { act("unstage.all", label: "Unstage all", success: "Unstaged all changes") }
     func discard(_ f: FileEntry) {
@@ -539,9 +621,10 @@ final class RepoStore {
         }
     }
     func discardAll() {
-        guard let files = status?.unstaged.map(\.path), !files.isEmpty else { return }
-        ask("Discard all unstaged changes?", "\(files.count) file(s) will be reset and untracked files deleted. You can undo this.", confirm: "Discard All") {
-            self.act("discard", ["files": files], label: "Discard all", success: "Discarded all unstaged changes", undo: self.restoreBackup)
+        guard let st = status, st.isDirty else { return }
+        let count = st.changeCount
+        ask("Discard all changes?", "\(count) changed file\(count == 1 ? "" : "s") (staged, unstaged, and untracked) will be reset to HEAD. You can undo this.", confirm: "Discard All") {
+            self.act("discard.all", label: "Discard all", success: "Discarded all changes", undo: self.restoreBackup)
         }
     }
     func hunk(_ action: String, file: String, index: Int) {
@@ -580,6 +663,8 @@ final class RepoStore {
                 }
                 return steps
             }) {
+            self.preAmendSummary = nil
+            self.preAmendBody = nil
             self.commitSummary = ""
             self.commitBody = ""
             self.amend = false
@@ -589,12 +674,23 @@ final class RepoStore {
     }
 
     func prefillAmend() {
-        guard amend, commitSummary.isEmpty, let head = status?.headId else { return }
-        Task {
-            if let d: CommitDetail = try? await Core.call("commit.detail", p(["id": head])) {
-                commitSummary = d.summary
-                commitBody = d.body
+        amendTask?.cancel()
+        if amend {
+            preAmendSummary = commitSummary
+            preAmendBody = commitBody
+            guard let head = status?.headId else { return }
+            amendTask = Task {
+                if let d: CommitDetail = try? await Core.call("commit.detail", p(["id": head])),
+                   !Task.isCancelled, self.amend {
+                    commitSummary = d.summary
+                    commitBody = d.body
+                }
             }
+        } else if let savedSummary = preAmendSummary {
+            commitSummary = savedSummary
+            commitBody = preAmendBody ?? ""
+            preAmendSummary = nil
+            preAmendBody = nil
         }
     }
 
@@ -753,7 +849,7 @@ final class RepoStore {
         case "no-ff": "Merged \(target) into \(cur) (merge commit)"
         default: "Merged \(target) into \(cur)"
         }
-        act("merge", ["target": target, "mode": mode], label: "Merge", success: success, undo: mode == "squash" ? nil : restoreHead(headID))
+        act("merge", ["target": target, "mode": mode, "delete_orig": Prefs.deleteOrigAfterMerge], label: "Merge", success: success, undo: mode == "squash" ? nil : restoreHead(headID))
     }
     func rebase(onto: String) {
         let cur = status?.branch ?? "HEAD"
@@ -815,14 +911,54 @@ final class RepoStore {
             }
         }
     }
+    private struct TagRemotesResult: Decodable { let remotes: [String] }
+
     func deleteTag(_ t: TagInfo) {
-        ask("Delete tag \(t.name)?", "This only deletes the local tag. You can undo this.", confirm: "Delete") {
-            self.act("tag.delete", ["name": t.name], label: "Delete tag", success: "Deleted tag \(t.name)") { _ in
+        ask("Delete tag \(t.name) locally?", "Deletes the local tag. You can undo this.", confirm: "Delete") {
+            let hasRemotes = !(self.refs?.remotes.isEmpty ?? true)
+            self.act("tag.delete", ["name": t.name], label: "Delete tag", success: "Deleted tag \(t.name)", undo: { _ in
                 [Step("ref.set", ["name": "refs/tags/\(t.name)", "target": t.oid])]
+            }) {
+                guard hasRemotes else { return }
+                Task {
+                    guard let res: TagRemotesResult = try? await Core.call("tag.remotes", self.p(["name": t.name])),
+                          !res.remotes.isEmpty else { return }
+                    let list = res.remotes.joined(separator: ", ")
+                    let confirmLabel = res.remotes.count == 1 ? "Delete from \(res.remotes[0])" : "Delete from All Remotes"
+                    self.ask(
+                        "Also delete '\(t.name)' from \(res.remotes.count == 1 ? res.remotes[0] : "remotes")?",
+                        "The tag '\(t.name)' was deleted locally and also exists on \(list). Would you like to delete it from the remote as well?",
+                        confirm: confirmLabel
+                    ) {
+                        self.deleteRemoteTag(t, remotes: res.remotes, confirm: false)
+                    }
+                }
             }
         }
     }
-    func pushTag(_ t: TagInfo) { act("tag.push", ["name": t.name], label: "Push tag", success: "Pushed tag \(t.name)") }
+
+    func deleteRemoteTag(_ t: TagInfo, remotes: [String], confirm: Bool = true) {
+        guard !remotes.isEmpty else { return }
+        let runDelete: () -> Void = {
+            Task {
+                for r in remotes {
+                    await self.run("tag.delete_remote", ["name": t.name, "remote": r], label: "Delete remote tag", success: "Deleted tag \(t.name) from \(r)")
+                }
+            }
+        }
+        if confirm {
+            let label = remotes.count == 1 ? remotes[0] : "all remotes (\(remotes.joined(separator: ", ")))"
+            ask("Delete tag \(t.name) from \(label)?", "This deletes the tag on \(label) for everyone. Your local tag will not be removed.", confirm: "Delete from Remote", action: runDelete)
+        } else {
+            runDelete()
+        }
+    }
+
+    func pushTag(_ t: TagInfo, remote: String? = nil) {
+        var params: [String: Any] = ["name": t.name]
+        if let remote { params["remote"] = remote }
+        act("tag.push", params, label: "Push tag", success: "Pushed tag \(t.name)")
+    }
 
     // MARK: Stash
 
@@ -868,18 +1004,85 @@ final class RepoStore {
     // MARK: Remote
 
     func fetch(remote: String? = nil) {
-        var params: [String: Any] = [:]
+        var params: [String: Any] = ["prune": Prefs.autoPrune]
         if let remote { params["remote"] = remote }
         act("fetch", params, label: "Fetch", success: remote.map { "Fetched \($0)" } ?? "Fetched all remotes", then: { Task { await self.loadPRs() } })
     }
-    func pull(_ mode: String = "merge") { act("pull", ["mode": mode], label: "Pull", undo: restoreHead(headID)) }
-    func push(force: Bool = false) {
-        if force {
-            ask("Force push \(status?.branch ?? "")?", "Uses --force-with-lease. Remote commits not in your branch will be overwritten. This can't be undone from here.", confirm: "Force Push") {
-                self.act("push", ["force": true], label: "Push", success: "Force pushed")
+    func clearPushRejected() {
+        withAnimation(.snappy(duration: 0.22)) {
+            pushRejectedBranch = nil
+            pushRejectedReason = nil
+            pushRejectedStaleLease = false
+        }
+    }
+
+    private static func isPushRejected(_ message: String) -> Bool {
+        let m = message.lowercased()
+        if m.contains("protected branch")
+            || m.contains("permission denied")
+            || m.contains("authentication failed")
+            || m.contains("could not read from remote") {
+            return false
+        }
+        return m.contains("non-fast-forward")
+            || m.contains("fetch first")
+            || m.contains("stale info")
+            || m.contains("updates were rejected")
+            || m.contains("tip of your current branch is behind")
+            || m.contains("remote contains work")
+            || m.contains("[rejected]")
+    }
+
+    func pull(_ mode: String = "merge") {
+        act("pull", ["mode": mode], label: "Pull", undo: restoreHead(headID)) {
+            self.clearPushRejected()
+        }
+    }
+
+    func push(force: Bool = false, skipLease: Bool = false, skipConfirm: Bool = false) {
+        if force && !skipConfirm {
+            let flag = skipLease ? "--force" : "--force-with-lease"
+            ask(
+                "Force push \(status?.branch ?? "")?",
+                "Uses \(flag). Remote commits not in your branch will be overwritten. This can't be undone from here.",
+                confirm: "Force Push"
+            ) {
+                self.executePush(force: true, skipLease: skipLease)
             }
         } else {
-            act("push", label: "Push", success: "Pushed \(status?.branch ?? "")")
+            executePush(force: force, skipLease: skipLease)
+        }
+    }
+
+    private func executePush(force: Bool, skipLease: Bool) {
+        let branch = status?.branch ?? ""
+        Task {
+            busy = true
+            busyLabel = force ? "Force Push" : "Push"
+            defer { busy = false }
+            do {
+                let _: OpOutput = try await Core.call("push", p(["force": force, "skip_lease": skipLease]))
+                clearPushRejected()
+                showToast(force ? "Force pushed \(branch)" : (branch.isEmpty ? "Pushed" : "Pushed \(branch)"))
+                await refresh()
+            } catch {
+                let msg = error.localizedDescription
+                if Self.isPushRejected(msg) {
+                    let staleLease = force && !skipLease && msg.lowercased().contains("stale info")
+                    let rejectedBranch = branch.isEmpty ? (status?.branch ?? "") : branch
+                    withAnimation(.snappy(duration: 0.22)) {
+                        pushRejectedBranch = rejectedBranch.isEmpty ? nil : rejectedBranch
+                        pushRejectedReason = msg
+                        pushRejectedStaleLease = staleLease
+                    }
+                    showToast(staleLease
+                        ? "Force push lease stale — fetch or click Force Push (--force)"
+                        : "Push rejected — click Force Push in the toolbar to override")
+                } else {
+                    errorMessage = msg
+                }
+                await refresh()
+            }
         }
     }
     func addRemote() {
@@ -1077,13 +1280,13 @@ final class RepoStore {
 
     // MARK: In-progress operations & conflicts
 
-    func continueOp() { act("op.continue", label: "Continue", success: "Continued \(status?.state ?? "")") }
+    func continueOp() { act("op.continue", ["delete_orig": Prefs.deleteOrigAfterMerge], label: "Continue", success: "Continued \(status?.state ?? "")") }
     func abortOp() {
         ask("Abort \(status?.state ?? "operation")?", "Your branch returns to its state before the operation.", confirm: "Abort") {
             self.act("op.abort", label: "Abort", success: "Aborted")
         }
     }
-    func take(_ side: String, _ f: FileEntry) { act("conflict.take", ["file": f.path, "side": side], label: "Resolve", success: "Resolved \(f.path.fileName) using \(side)") }
+    func take(_ side: String, _ f: FileEntry) { act("conflict.take", ["file": f.path, "side": side, "delete_orig": Prefs.deleteOrigAfterMerge], label: "Resolve", success: "Resolved \(f.path.fileName) using \(side)") }
     func markResolved(_ f: FileEntry) { act("stage", ["files": [f.path]], label: "Resolve", success: "Marked \(f.path.fileName) resolved") }
 
     func loadConflict(_ file: String) async throws -> ConflictFile {
@@ -1091,7 +1294,7 @@ final class RepoStore {
     }
 
     func saveMerge(_ file: String, content: String, resolve: Bool) async -> Bool {
-        let ok = await run("conflict.save", ["file": file, "content": content, "stage": resolve], label: "Save", success: resolve ? "Resolved \(file.fileName)" : "Saved \(file.fileName)") != nil
+        let ok = await run("conflict.save", ["file": file, "content": content, "stage": resolve, "delete_orig": Prefs.deleteOrigAfterMerge], label: "Save", success: resolve ? "Resolved \(file.fileName)" : "Saved \(file.fileName)") != nil
         if ok, resolve { center = .graph; selection = .wip }
         return ok
     }

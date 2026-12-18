@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        Prefs.theme.apply()
         NSApp.activate(ignoringOtherApps: true)
         // Developer aid: LEVIATHAN_SNAPSHOT=/path/out.png renders the window to a PNG after launch.
         if let out = ProcessInfo.processInfo.environment["LEVIATHAN_SNAPSHOT"] {

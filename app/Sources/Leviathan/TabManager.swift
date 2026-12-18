@@ -38,16 +38,18 @@ final class TabManager {
     var activeStore: RepoStore? { activeTab?.store }
 
     func restoreSavedTabs(launchArg: String?) async {
-        let saved = UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? []
-        let savedIndex = UserDefaults.standard.integer(forKey: Self.activeKey)
-
         var openedAny = false
-        for path in saved where FileManager.default.fileExists(atPath: path) {
-            await openRepo(path, inNewTab: openedAny, persist: false)
-            openedAny = true
-        }
-        if openedAny, savedIndex >= 0, savedIndex < tabs.count {
-            activeID = tabs[savedIndex].id
+        if Prefs.rememberTabs {
+            let saved = UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? []
+            let savedIndex = UserDefaults.standard.integer(forKey: Self.activeKey)
+
+            for path in saved where FileManager.default.fileExists(atPath: path) {
+                await openRepo(path, inNewTab: openedAny, persist: false)
+                openedAny = true
+            }
+            if openedAny, savedIndex >= 0, savedIndex < tabs.count {
+                activeID = tabs[savedIndex].id
+            }
         }
         if let arg = launchArg {
             await openRepo(arg, inNewTab: openedAny, persist: false)
@@ -56,6 +58,11 @@ final class TabManager {
     }
 
     func saveTabs() {
+        guard Prefs.rememberTabs else {
+            UserDefaults.standard.removeObject(forKey: Self.tabsKey)
+            UserDefaults.standard.removeObject(forKey: Self.activeKey)
+            return
+        }
         let paths = tabs.compactMap(\.path)
         UserDefaults.standard.set(paths, forKey: Self.tabsKey)
         let activeIdx = tabs.firstIndex { $0.id == activeID } ?? 0

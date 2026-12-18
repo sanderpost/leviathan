@@ -195,7 +195,7 @@ struct SidebarView: View {
                     ) {
                         EmptyView()
                     } content: {
-                        ForEach(tags.reversed()) { t in
+                        ForEach(tags) { t in
                             TagRow(tag: t, store: store)
                         }
                     }
@@ -341,11 +341,38 @@ struct TagMenu: View {
     let tag: TagInfo
 
     var body: some View {
+        let remotes = store.refs?.remotes ?? []
         Button("Check Out") { store.checkoutCommit(tag.target) }
-        Button("Push Tag") { store.pushTag(tag) }
+        Button("Create Branch Here…") { store.newBranch(from: tag.target) }
+        if remotes.count > 1 {
+            Menu("Push Tag to Remote") {
+                ForEach(remotes) { r in
+                    Button("Push to \(r.name)") { store.pushTag(tag, remote: r.name) }
+                }
+            }
+        } else {
+            Button("Push Tag") { store.pushTag(tag, remote: remotes.first?.name) }
+        }
         Button("Copy Name") { store.copy(tag.name) }
         Divider()
-        Button("Delete Tag…", role: .destructive) { store.deleteTag(tag) }
+        Button("Delete Tag Locally…", role: .destructive) { store.deleteTag(tag) }
+        if remotes.count == 1, let r = remotes.first {
+            Button("Delete Tag from \(r.name)…", role: .destructive) {
+                store.deleteRemoteTag(tag, remotes: [r.name])
+            }
+        } else if remotes.count > 1 {
+            Menu("Delete Tag from Remote") {
+                ForEach(remotes) { r in
+                    Button("Delete from \(r.name)…", role: .destructive) {
+                        store.deleteRemoteTag(tag, remotes: [r.name])
+                    }
+                }
+                Divider()
+                Button("Delete from All Remotes…", role: .destructive) {
+                    store.deleteRemoteTag(tag, remotes: remotes.map(\.name))
+                }
+            }
+        }
     }
 }
 
@@ -397,7 +424,7 @@ private struct StashRow: View {
         .frame(height: 22)
         .contentShape(Rectangle())
         .rowHighlight()
-        .onTapGesture { store.selectCommit(stash.target) }
+        .onTapGesture { store.jumpToCommit(stash.target) }
         .help("stash@{\(stash.index)}: \(stash.message)")
         .contextMenu {
             Button("Apply") { store.stashOp("apply", stash) }

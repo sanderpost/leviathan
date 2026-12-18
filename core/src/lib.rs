@@ -80,10 +80,10 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
     match method {
         "version" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         "repo.open" => ops::open_repo(&s(p, "path")?),
-        "repo.init" => ops::init_repo(&s(p, "path")?),
+        "repo.init" => ops::init_repo(&s(p, "path")?, os(p, "default_branch").as_deref()),
         "repo.clone" => ops::clone(&s(p, "url")?, &s(p, "dest")?),
 
-        "graph" => graph::graph(&open(p)?, u(p, "limit", 2000), &olist(p, "include_refs"), &olist(p, "exclude_refs"), os(p, "pin_ref").as_deref()),
+        "graph" => graph::graph(&mut open(p)?, u(p, "limit", 2000), &olist(p, "include_refs"), &olist(p, "exclude_refs"), os(p, "pin_ref").as_deref()),
         "status" => status::status(&open(p)?),
         "refs" => refs::refs(&mut open(p)?),
         "commit.detail" => diff::commit_detail(&open(p)?, &s(p, "id")?),
@@ -97,6 +97,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "stage.all" => status::stage_all(&open(p)?).map(|_| done()),
         "unstage.all" => status::unstage_all(&open(p)?).map(|_| done()),
         "discard" => status::discard(&open(p)?, &list(p, "files")?).map(|id| with_backup(Some(id))),
+        "discard.all" => status::discard_all(&open(p)?).map(|id| with_backup(Some(id))),
         "hunk.stage" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Stage).map(|_| done()),
         "hunk.unstage" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Unstage).map(|_| done()),
         "hunk.discard" => diff::apply_hunk(&open(p)?, &s(p, "file")?, u(p, "hunk", 0), HunkAction::Discard).map(with_backup),
@@ -115,15 +116,33 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "patch.create" => ops::create_patch(&wd(p)?, &s(p, "id")?, &s(p, "dest")?),
         "patch.apply" => ops::apply_patch(&wd(p)?, &s(p, "file")?),
         "commit.drop" => ops::drop_commit(&open(p)?, &s(p, "id")?),
-        "merge" => ops::merge(&wd(p)?, &s(p, "target")?, &os(p, "mode").unwrap_or_else(|| "default".into())),
+        "merge" => {
+            let res = ops::merge(&wd(p)?, &s(p, "target")?, &os(p, "mode").unwrap_or_else(|| "default".into()))?;
+            if b(p, "delete_orig") {
+                if let Ok(r) = open(p) { ops::delete_orig_files(&r, None); }
+            }
+            Ok(res)
+        }
         "rebase" => cli_out(p, &["rebase", &s(p, "onto")?]),
         "cherry_pick" => ops::cherry_pick(&wd(p)?, &s(p, "id")?, b(p, "no_commit")),
         "revert" => ops::revert(&wd(p)?, &s(p, "id")?, b(p, "no_commit")),
         "reset" => ops::reset(&wd(p)?, &s(p, "target")?, &s(p, "mode").unwrap_or_else(|_| "mixed".into())),
-        "op.continue" => ops::continue_or_abort(&open(p)?, false),
+        "op.continue" => {
+            let repo = open(p)?;
+            let res = ops::continue_or_abort(&repo, false)?;
+            if b(p, "delete_orig") { ops::delete_orig_files(&repo, None); }
+            Ok(res)
+        }
         "op.abort" => ops::continue_or_abort(&open(p)?, true),
         "merge.resume" => ops::merge_resume(&open(p)?, &s(p, "target")?, os(p, "message").as_deref()),
-        "conflict.take" => ops::conflict_take(&wd(p)?, &s(p, "file")?, &s(p, "side")?),
+        "conflict.take" => {
+            let file = s(p, "file")?;
+            let res = ops::conflict_take(&wd(p)?, &file, &s(p, "side")?)?;
+            if b(p, "delete_orig") {
+                if let Ok(r) = open(p) { ops::delete_orig_files(&r, Some(&file)); }
+            }
+            Ok(res)
+        }
 
         "stash.save" => ops::stash_save(&wd(p)?, &s(p, "message").unwrap_or_default(), b(p, "untracked")),
         "stash.apply" => ops::stash_op(&wd(p)?, "apply", u(p, "index", 0)),
@@ -133,11 +152,13 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
 
         "tag.create" => ops::tag_create(&wd(p)?, &s(p, "name")?, &s(p, "target")?, os(p, "message").as_deref()),
         "tag.delete" => cli_out(p, &["tag", "-d", &s(p, "name")?]),
+        "tag.remotes" => ops::tag_remotes(&open(p)?, &s(p, "name")?),
+        "tag.delete_remote" => ops::tag_delete_remote(&wd(p)?, &s(p, "name")?, &os(p, "remote").unwrap_or_else(|| "origin".into())),
         "tag.push" => cli_out(p, &["push", &os(p, "remote").unwrap_or_else(|| "origin".into()), &format!("refs/tags/{}", s(p, "name")?)]),
 
-        "fetch" => ops::fetch(&wd(p)?, os(p, "remote").as_deref()),
+        "fetch" => ops::fetch(&wd(p)?, os(p, "remote").as_deref(), ob(p, "prune").unwrap_or(true)),
         "pull" => ops::pull(&open(p)?, &os(p, "mode").unwrap_or_else(|| "merge".into())),
-        "push" => ops::push(&open(p)?, b(p, "force")),
+        "push" => ops::push(&open(p)?, b(p, "force"), b(p, "skip_lease")),
         "remote.add" => cli_out(p, &["remote", "add", &s(p, "name")?, &s(p, "url")?]),
         "remote.set_url" => ops::remote_set_url(&wd(p)?, &s(p, "name")?, &s(p, "url")?),
         "remote.remove" => cli_out(p, &["remote", "remove", &s(p, "name")?]),
@@ -168,7 +189,13 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         }
 
         "conflict.get" => conflict::get(&open(p)?, &s(p, "file")?),
-        "conflict.save" => conflict::save(&open(p)?, &s(p, "file")?, &s(p, "content")?, b(p, "stage")),
+        "conflict.save" => {
+            let repo = open(p)?;
+            let file = s(p, "file")?;
+            let res = conflict::save(&repo, &file, &s(p, "content")?, b(p, "stage"))?;
+            if b(p, "delete_orig") { ops::delete_orig_files(&repo, Some(&file)); }
+            Ok(res)
+        }
 
         "submodules" => extras::submodules(&open(p)?),
         "submodule.update" => extras::submodule_update(&wd(p)?, os(p, "sub").as_deref()),

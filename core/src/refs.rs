@@ -61,8 +61,10 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
         }));
     }
 
-    let mut tags = Vec::new();
-    for name in repo.tag_names(None)?.iter().flatten() {
+    let mut tag_names: Vec<String> = repo.tag_names(None)?.iter().flatten().map(String::from).collect();
+    tag_names.sort_by(|a, b| compare_tag_names(a, b));
+    let mut tags = Vec::with_capacity(tag_names.len());
+    for name in &tag_names {
         let target = repo
             .revparse_single(&format!("refs/tags/{name}"))
             .ok()
@@ -87,4 +89,125 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
         "remotes": remotes,
         "detached": repo.head_detached().unwrap_or(false),
     }))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedSemver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<String>,
+}
+
+fn parse_semver(tag: &str) -> Option<ParsedSemver> {
+    let s = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    // Strip optional build metadata (+...).
+    let s = s.split_once('+').map(|(a, _)| a).unwrap_or(s);
+    let (core, pre_str) = match s.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        Some(_) => return None,
+        None => (s, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let major = parts[0].parse::<u64>().ok()?;
+    let minor = parts[1].parse::<u64>().ok()?;
+    let patch = if parts.len() == 3 { parts[2].parse::<u64>().ok()? } else { 0 };
+    let pre = match pre_str {
+        Some(p) => p.split('.').map(String::from).collect(),
+        None => Vec::new(),
+    };
+    Some(ParsedSemver { major, minor, patch, pre })
+}
+
+fn compare_semver_asc(a: &ParsedSemver, b: &ParsedSemver) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    a.major
+        .cmp(&b.major)
+        .then(a.minor.cmp(&b.minor))
+        .then(a.patch.cmp(&b.patch))
+        .then_with(|| match (a.pre.is_empty(), b.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                for (x, y) in a.pre.iter().zip(b.pre.iter()) {
+                    let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                        (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        (Err(_), Err(_)) => x.cmp(y),
+                    };
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a.pre.len().cmp(&b.pre.len())
+            }
+        })
+}
+
+/// GitKraken-style tag ordering (`compareSemverOrAlpha`):
+/// non-semver tags first sorted A->Z (case-insensitive), followed by semver tags
+/// sorted newest/highest first (`rcompare`).
+pub fn compare_tag_names(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (parse_semver(a), parse_semver(b)) {
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(sa), Some(sb)) => compare_semver_asc(&sb, &sa)
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+            .then_with(|| a.cmp(b)),
+        (None, None) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_tags_non_semver_alpha_then_semver_descending() {
+        let mut tags = vec![
+            "2.8.0",
+            "2.25.2-alpha.1",
+            "2.25.2",
+            "sonarqube",
+            "2.9.3",
+            "2.32.0-alpha.1",
+            "2.32.0-alpha.10",
+            "2.32.0-alpha.7",
+            "klaas",
+            "2.30.5",
+            "nats",
+            "2.31.1",
+        ];
+        tags.sort_by(|a, b| compare_tag_names(a, b));
+        assert_eq!(
+            tags,
+            vec![
+                "klaas",
+                "nats",
+                "sonarqube",
+                "2.32.0-alpha.10",
+                "2.32.0-alpha.7",
+                "2.32.0-alpha.1",
+                "2.31.1",
+                "2.30.5",
+                "2.25.2",
+                "2.25.2-alpha.1",
+                "2.9.3",
+                "2.8.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn sorts_v_prefixed_tags_descending() {
+        let mut tags = vec!["v0.1.0", "v0.10.0", "v0.3.3", "v0.2.0", "v0.3.0"];
+        tags.sort_by(|a, b| compare_tag_names(a, b));
+        assert_eq!(tags, vec!["v0.10.0", "v0.3.3", "v0.3.0", "v0.2.0", "v0.1.0"]);
+    }
 }

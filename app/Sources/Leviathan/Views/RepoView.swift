@@ -46,7 +46,7 @@ struct RepoView: View {
         .sheet(isPresented: $store.showCreatePR) { CreatePRSheet(store: store) }
         .sheet(isPresented: $store.showCreateWorktree) { CreateWorktreeSheet(store: store, prefillRef: store.createWorktreePrefillRef) }
         .confirmationDialog(
-            store.dropBranch.map { "Drop \($0.source) onto \($0.target)" } ?? "",
+            dropBranchTitle,
             isPresented: Binding(get: { store.dropBranch != nil }, set: { if !$0 { store.dropBranch = nil } }),
             presenting: store.dropBranch
         ) { req in
@@ -73,6 +73,11 @@ struct RepoView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.scheduleRefresh() }
     }
 
+    private var dropBranchTitle: String {
+        guard let d = store.dropBranch else { return "" }
+        return "Drop \(d.source) onto \(d.target)"
+    }
+
     private var subtitle: String {
         guard let st = store.status else { return "" }
         let base = st.branch ?? "detached HEAD"
@@ -89,21 +94,13 @@ struct RepoView: View {
             Button(action: close) { Label("Repositories", systemImage: "square.grid.2x2") }
                 .help("Back to repositories")
         }
-        ToolbarItemGroup(placement: .navigation) {
+        ToolbarItemGroup(placement: .principal) {
             Button { store.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
                 .help(store.undoStack.last.map { "Undo \($0.label) (⌥⌘Z)" } ?? "Nothing to undo")
                 .disabled(!store.canUndo)
             Button { store.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
                 .help(store.redoStack.last.map { "Redo \($0.label) (⇧⌥⌘Z)" } ?? "Nothing to redo")
                 .disabled(!store.canRedo)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if store.busy {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
-                }
-            }
             Button { store.fetch() } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
                 .help("Fetch all remotes")
             Menu {
@@ -117,10 +114,37 @@ struct RepoView: View {
             Menu {
                 Button("Push") { store.push() }
                 Button("Force Push (with lease)") { store.push(force: true) }
+                Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
             } label: {
                 Label(store.status.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up.circle")
             } primaryAction: { store.push() }
                 .help("Push")
+            if store.showForcePushOverride {
+                Button {
+                    if store.pushRejectedStaleLease {
+                        store.push(force: true, skipLease: true)
+                    } else {
+                        store.push(force: true, skipConfirm: true)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(store.pushRejectedStaleLease ? "Force Push (--force)" : "Force Push")
+                            .fontWeight(.semibold)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(store.pushRejectedStaleLease ? Palette.removed : Palette.modified)
+                .help(store.pushRejectedReason ?? "Push was rejected — click to force push (--force-with-lease)")
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .contextMenu {
+                    Button("Force Push (with lease)") { store.push(force: true, skipConfirm: true) }
+                    Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
+                    Divider()
+                    Button("Pull Instead") { store.pull() }
+                    Button("Dismiss") { store.clearPushRejected() }
+                }
+            }
             Button { store.newBranch() } label: { Label("Branch", systemImage: "arrow.triangle.branch") }
                 .help("Create a branch at HEAD")
             Menu {
@@ -138,6 +162,14 @@ struct RepoView: View {
                 Button { store.showCreatePR = true } label: { Label(forge.noun, systemImage: "arrow.triangle.pull") }
                     .help(forge.authenticated == true ? "Create a \(forge.noun.lowercased()) for \(store.status?.branch ?? "this branch")" : "Sign in with \(forge.cli ?? "gh") auth login to create \(forge.noun.lowercased())s")
                     .disabled(forge.authenticated != true || store.status?.branch == nil)
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            if store.busy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
     }

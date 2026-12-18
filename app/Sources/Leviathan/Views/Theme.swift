@@ -11,7 +11,20 @@ enum Palette {
         Color(red: 0.30, green: 0.52, blue: 0.98),
         Color(red: 0.92, green: 0.30, blue: 0.30),
     ]
-    static func lane(_ i: Int) -> Color { lanes[((i % lanes.count) + lanes.count) % lanes.count] }
+    static let highContrastLanes: [Color] = [
+        Color(red: 0.00, green: 0.85, blue: 1.00),
+        Color(red: 1.00, green: 0.28, blue: 0.68),
+        Color(red: 1.00, green: 0.80, blue: 0.05),
+        Color(red: 0.25, green: 0.90, blue: 0.38),
+        Color(red: 0.72, green: 0.50, blue: 1.00),
+        Color(red: 1.00, green: 0.56, blue: 0.14),
+        Color(red: 0.28, green: 0.60, blue: 1.00),
+        Color(red: 1.00, green: 0.30, blue: 0.30),
+    ]
+    static func lane(_ i: Int) -> Color {
+        let palette = Prefs.theme.isHighContrast ? highContrastLanes : lanes
+        return palette[((i % palette.count) + palette.count) % palette.count]
+    }
 
     static let added = Color(red: 0.30, green: 0.75, blue: 0.40)
     static let removed = Color(red: 0.90, green: 0.33, blue: 0.33)

@@ -194,3 +194,57 @@ pub fn discard(repo: &Repository, files: &[String]) -> Result<String> {
     }
     Ok(backup)
 }
+
+/// Resets all local changes — staged, unstaged, conflicted, and untracked — back
+/// to HEAD. Takes a working-tree backup first and returns its id for undo.
+pub fn discard_all(repo: &Repository) -> Result<String> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true)
+        .include_ignored(false);
+
+    let mut backup_files = Vec::new();
+    {
+        let statuses = repo.statuses(Some(&mut opts))?;
+        for e in statuses.iter() {
+            if let Some(p) = e.path() {
+                backup_files.push(p.to_string());
+            }
+        }
+    }
+    let backup = crate::backup::save(repo, &backup_files)?;
+
+    // Unstage everything first so staged additions become untracked and staged
+    // edits/deletions/renames become working-tree changes against HEAD.
+    unstage_all(repo)?;
+
+    let workdir = repo.workdir().ok_or_else(|| crate::error::Error::msg("bare repository"))?.to_path_buf();
+    let mut tracked = Vec::new();
+    {
+        let statuses = repo.statuses(Some(&mut opts))?;
+        for e in statuses.iter() {
+            let Some(p) = e.path() else { continue };
+            let s = e.status();
+            if s.is_wt_new() {
+                let full = workdir.join(p);
+                if full.is_dir() {
+                    std::fs::remove_dir_all(&full)?;
+                } else if full.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&full)?;
+                }
+            } else {
+                tracked.push(p.to_string());
+            }
+        }
+    }
+    if !tracked.is_empty() {
+        let mut cb = git2::build::CheckoutBuilder::new();
+        cb.force().disable_pathspec_match(true);
+        for f in &tracked {
+            cb.path(f);
+        }
+        repo.checkout_index(None, Some(&mut cb))?;
+    }
+    Ok(backup)
+}

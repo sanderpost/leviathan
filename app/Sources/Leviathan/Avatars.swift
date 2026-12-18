@@ -3,9 +3,70 @@ import CryptoKit
 import Observation
 import SwiftUI
 
+enum AppTheme: String, CaseIterable, Identifiable {
+    case dark = "dark"
+    case darkHighContrast = "dark_hc"
+    case light = "light"
+    case lightHighContrast = "light_hc"
+    case system = "system"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: "Dark"
+        case .darkHighContrast: "Dark - High Contrast"
+        case .light: "Light"
+        case .lightHighContrast: "Light - High Contrast"
+        case .system: "Sync with system"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .dark: NSAppearance(named: .darkAqua)
+        case .darkHighContrast: NSAppearance(named: .accessibilityHighContrastDarkAqua)
+        case .light: NSAppearance(named: .aqua)
+        case .lightHighContrast: NSAppearance(named: .accessibilityHighContrastAqua)
+        case .system: nil
+        }
+    }
+
+    var isHighContrast: Bool {
+        self == .darkHighContrast || self == .lightHighContrast
+    }
+
+    @MainActor
+    func apply() {
+        NSApp.appearance = nsAppearance
+    }
+}
+
 enum Prefs {
+    static let settingsChangedNotification = Notification.Name("LeviathanSettingsChanged")
+
+    static var theme: AppTheme {
+        AppTheme(rawValue: UserDefaults.standard.string(forKey: "appTheme") ?? "") ?? .system
+    }
     static var avatars: Bool { UserDefaults.standard.object(forKey: "avatarsEnabled") as? Bool ?? true }
     static var highlight: Bool { UserDefaults.standard.object(forKey: "syntaxHighlighting") as? Bool ?? true }
+
+    /// Auto-fetch interval in minutes (0 = disabled, max 60).
+    static var autoFetchInterval: Int {
+        let raw = UserDefaults.standard.object(forKey: "autoFetchInterval") as? Int ?? 1
+        return min(max(raw, 0), 60)
+    }
+    static var autoPrune: Bool { UserDefaults.standard.object(forKey: "autoPrune") as? Bool ?? true }
+    static var autoUpdateSubmodules: Bool { UserDefaults.standard.object(forKey: "autoUpdateSubmodules") as? Bool ?? true }
+    static var defaultBranchName: String { UserDefaults.standard.string(forKey: "defaultBranchName") ?? "" }
+    static var deleteOrigAfterMerge: Bool { UserDefaults.standard.object(forKey: "deleteOrigAfterMerge") as? Bool ?? false }
+    static var showAllCommitsInGraph: Bool { UserDefaults.standard.object(forKey: "showAllCommitsInGraph") as? Bool ?? false }
+    static var initialCommitsInGraph: Int {
+        let raw = UserDefaults.standard.object(forKey: "initialCommitsInGraph") as? Int ?? 2000
+        return max(raw, 500)
+    }
+    static var lazyLoadCommitsInGraph: Bool { UserDefaults.standard.object(forKey: "lazyLoadCommitsInGraph") as? Bool ?? true }
+    static var rememberTabs: Bool { UserDefaults.standard.object(forKey: "rememberTabs") as? Bool ?? true }
 }
 
 /// Author avatars from GitHub (for noreply addresses) or Gravatar, cached on disk.

@@ -351,3 +351,205 @@ fn checkout_auto_stash_unstash_and_delete_both_and_patch_and_drop_and_pin() {
     assert!(refs["local"].as_array().unwrap().iter().all(|b| b["name"] != "branch-a"));
     assert!(refs["remote"].as_array().unwrap().iter().all(|b| b["name"] != "origin/branch-a"));
 }
+
+#[test]
+fn push_rejected_and_force_push_modes() {
+    let r = Repo::new();
+    let bare = r.tmp.path().join("origin.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    r.call("remote.add", json!({ "name": "origin", "url": bare.to_str().unwrap() }));
+
+    r.commit("a.txt", "v1\n", "c1");
+    r.call("push", json!({}));
+
+    // Amend locally so local and remote diverge (non-fast-forward).
+    fs::write(r.dir.join("a.txt"), "v1-amended\n").unwrap();
+    git(&r.dir, &["add", "-A"]);
+    git(&r.dir, &["commit", "-q", "--amend", "-m", "c1 amended"]);
+
+    let err = r.try_call("push", json!({})).unwrap_err().to_lowercase();
+    assert!(
+        err.contains("non-fast-forward") || err.contains("rejected"),
+        "expected rejected push error, got: {err}"
+    );
+
+    // Force push with lease succeeds when remote hasn't moved since fetch.
+    r.call("push", json!({ "force": true }));
+
+    // Simulate another clone pushing to remote so --force-with-lease is stale.
+    let other = r.tmp.path().join("other");
+    git(r.tmp.path(), &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()]);
+    for (k, v) in [("user.name", "O"), ("user.email", "o@example.com"), ("commit.gpgsign", "false")] {
+        git(&other, &["config", k, v]);
+    }
+    fs::write(other.join("b.txt"), "from other\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "other commit"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+
+    r.commit("c.txt", "local diverge\n", "local diverge");
+    let stale_err = r.try_call("push", json!({ "force": true })).unwrap_err().to_lowercase();
+    assert!(
+        stale_err.contains("stale info") || stale_err.contains("rejected"),
+        "expected stale lease error, got: {stale_err}"
+    );
+
+    // Unconditional force push (skip_lease) succeeds.
+    r.call("push", json!({ "force": true, "skip_lease": true }));
+}
+
+#[test]
+fn graph_ranks_worktree_branches_ahead_of_plain_local_branches() {
+    let r = Repo::new();
+    let c1 = r.commit("a.txt", "base\n", "base");
+    git(&r.dir, &["branch", "aaa-plain"]);
+    git(&r.dir, &["branch", "zzz-in-wt"]);
+    let wt = r.tmp.path().join("wt-zzz");
+    r.call("worktree.add", json!({ "dest": wt.to_str().unwrap(), "target": "zzz-in-wt" }));
+    // Move main forward so aaa-plain and zzz-in-wt share c1 without main being HEAD there.
+    r.commit("b.txt", "next\n", "next");
+
+    let graph = r.call("graph", json!({ "limit": 20 }));
+    let c1_row = graph["rows"].as_array().unwrap().iter().find(|row| row["id"] == c1).unwrap();
+    let refs = c1_row["refs"].as_array().unwrap();
+    assert_eq!(refs[0]["name"], "zzz-in-wt");
+    assert!(refs[0]["worktree_path"].as_str().is_some());
+    assert_eq!(refs[1]["name"], "aaa-plain");
+}
+
+#[test]
+fn graph_places_stashes_in_chronological_order_with_dashed_edges() {
+    let r = Repo::new();
+    let c1 = r.commit("a.txt", "base\n", "base commit");
+    // Create a stash on main (c1) with untracked file too so W has 3 git parents.
+    fs::write(r.dir.join("a.txt"), "wip edit\n").unwrap();
+    fs::write(r.dir.join("untracked.txt"), "new\n").unwrap();
+    r.call("stash.save", json!({ "message": "WIP on main", "untracked": true }));
+
+    let graph = r.call("graph", json!({ "limit": 50 }));
+    let rows = graph["rows"].as_array().unwrap();
+    // Only the stash row + base commit (no internal index/untracked helper commits!).
+    assert_eq!(rows.len(), 2, "expected 2 rows (stash + base), got: {}", rows.len());
+    assert_eq!(rows[0]["stash_index"], 0);
+    assert_eq!(rows[0]["column"], 0);
+    assert_eq!(rows[0]["color"], rows[1]["color"]);
+    assert_eq!(rows[0]["parents"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["parents"][0], c1);
+    assert_eq!(rows[0]["bottom"][0]["dashed"], true);
+    assert_eq!(rows[1]["id"], c1);
+    assert_eq!(rows[1]["top"][0]["dashed"], true);
+}
+
+#[test]
+fn discard_all_resets_staged_unstaged_and_untracked_with_backup() {
+    let r = Repo::new();
+    r.commit("tracked.txt", "original\n", "init");
+
+    // Mix of staged edit, staged new file, unstaged edit, and untracked file.
+    fs::write(r.dir.join("tracked.txt"), "staged edit\n").unwrap();
+    fs::write(r.dir.join("staged_new.txt"), "brand new\n").unwrap();
+    git(&r.dir, &["add", "tracked.txt", "staged_new.txt"]);
+    fs::write(r.dir.join("tracked.txt"), "unstaged edit on top\n").unwrap();
+    fs::write(r.dir.join("untracked.txt"), "temp\n").unwrap();
+
+    let res = r.call("discard.all", json!({}));
+    let backup = res["backup"].as_str().unwrap();
+
+    let st = r.call("status", json!({}));
+    assert!(st["staged"].as_array().unwrap().is_empty());
+    assert!(st["unstaged"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(r.dir.join("tracked.txt")).unwrap(), "original\n");
+    assert!(!r.dir.join("staged_new.txt").exists());
+    assert!(!r.dir.join("untracked.txt").exists());
+
+    // Undo restores the backed-up working-tree files.
+    r.call("backup.restore", json!({ "backup": backup }));
+    assert_eq!(fs::read_to_string(r.dir.join("tracked.txt")).unwrap(), "unstaged edit on top\n");
+    assert!(r.dir.join("staged_new.txt").exists());
+    assert!(r.dir.join("untracked.txt").exists());
+}
+
+#[test]
+fn tag_sorting_and_remote_tag_detection_and_deletion() {
+    let r = Repo::new();
+    let bare = r.tmp.path().join("origin.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    r.call("remote.add", json!({ "name": "origin", "url": bare.to_str().unwrap() }));
+
+    let c1 = r.commit("a.txt", "v1\n", "c1");
+    for name in ["2.8.0", "sonarqube", "2.29.0", "klaas", "2.32.0-alpha.1", "2.32.0-alpha.7", "2.9.0", "nats"] {
+        r.call("tag.create", json!({ "name": name, "target": c1 }));
+    }
+    let refs = r.call("refs", json!({}));
+    let names: Vec<&str> = refs["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["klaas", "nats", "sonarqube", "2.32.0-alpha.7", "2.32.0-alpha.1", "2.29.0", "2.9.0", "2.8.0"]
+    );
+
+    // Local-only tag is not on origin.
+    let none = r.call("tag.remotes", json!({ "name": "2.29.0" }));
+    assert!(none["remotes"].as_array().unwrap().is_empty());
+
+    // Push tag to origin, detect it via tag.remotes, then delete only from remote (local remains!).
+    r.call("tag.push", json!({ "name": "2.29.0" }));
+    let found = r.call("tag.remotes", json!({ "name": "2.29.0" }));
+    assert_eq!(found["remotes"], json!(["origin"]));
+
+    r.call("tag.delete_remote", json!({ "name": "2.29.0", "remote": "origin" }));
+    let after_remote = r.call("tag.remotes", json!({ "name": "2.29.0" }));
+    assert!(after_remote["remotes"].as_array().unwrap().is_empty());
+    let refs_after = r.call("refs", json!({}));
+    assert!(refs_after["tags"].as_array().unwrap().iter().any(|t| t["name"] == "2.29.0"));
+}
+
+#[test]
+fn settings_init_branch_fetch_prune_graph_show_all_and_delete_orig() {
+    let tmp = tempfile::tempdir().unwrap();
+    let custom_repo = tmp.path().join("custom");
+    dispatch("repo.init", &json!({ "path": custom_repo.to_str().unwrap(), "default_branch": "trunk" })).unwrap();
+    let head_ref = git(&custom_repo, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(head_ref, "trunk");
+
+    // Test graph limit=0 (Show All Commits) vs limited.
+    let r = Repo::new();
+    for i in 0..4 {
+        r.commit("f.txt", &format!("v{i}\n"), &format!("c{i}"));
+    }
+    let limited = r.call("graph", json!({ "limit": 2 }));
+    assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(limited["has_more"], true);
+    let all = r.call("graph", json!({ "limit": 0 }));
+    assert_eq!(all["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(all["has_more"], false);
+
+    // Test fetch with prune=false keeps deleted remote branch, prune=true removes it.
+    let bare = r.tmp.path().join("origin.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    r.call("remote.add", json!({ "name": "origin", "url": bare.to_str().unwrap() }));
+    git(&r.dir, &["push", "-q", "origin", "main"]);
+    git(&r.dir, &["branch", "temp-br"]);
+    git(&r.dir, &["push", "-q", "origin", "temp-br"]);
+    git(&r.dir, &["fetch", "-q", "origin"]);
+    // Delete temp-br directly on the bare remote.
+    git(&bare, &["branch", "-D", "temp-br"]);
+    r.call("fetch", json!({ "prune": false }));
+    let refs_no_prune = r.call("refs", json!({}));
+    assert!(refs_no_prune["remote"].as_array().unwrap().iter().any(|b| b["name"] == "origin/temp-br"));
+    r.call("fetch", json!({ "prune": true }));
+    let refs_pruned = r.call("refs", json!({}));
+    assert!(refs_pruned["remote"].as_array().unwrap().iter().all(|b| b["name"] != "origin/temp-br"));
+
+    // Test delete_orig cleans up untracked .orig files after merge.
+    git(&r.dir, &["checkout", "-qb", "side"]);
+    r.commit("side.txt", "side\n", "side commit");
+    git(&r.dir, &["checkout", "-q", "main"]);
+    fs::write(r.dir.join("side.txt.orig"), "backup\n").unwrap();
+    r.call("merge", json!({ "target": "side", "mode": "no-ff", "delete_orig": true }));
+    assert!(!r.dir.join("side.txt.orig").exists());
+}

@@ -14,6 +14,8 @@ pub struct Edge {
     pub from: usize,
     pub to: usize,
     pub color: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashed: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -41,6 +43,8 @@ pub struct GraphRow {
     pub top: Vec<Edge>,
     pub bottom: Vec<Edge>,
     pub width: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash_index: Option<usize>,
 }
 
 pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
@@ -72,18 +76,19 @@ pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
         map.entry(oid).or_default().push(RefLabel { name: short, kind: kind.into(), is_current, worktree_path });
     }
     for v in map.values_mut() {
-        let rank = |l: &RefLabel| match (l.is_current, l.kind.as_str()) {
-            (true, _) => 0,
-            (_, "local") => 1,
-            (_, "remote") => 2,
-            _ => 3,
+        let rank = |l: &RefLabel| match (l.is_current, l.kind.as_str(), l.worktree_path.is_some()) {
+            (true, _, _) => 0,
+            (_, "local", true) => 1,
+            (_, "local", false) => 2,
+            (_, "remote", _) => 3,
+            _ => 4,
         };
         v.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.name.cmp(&b.name)));
     }
     Ok(map)
 }
 
-fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>, min_slot: usize) -> usize {
+fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>, dashed: &mut Vec<bool>, min_slot: usize) -> usize {
     if lanes.len() > min_slot {
         if let Some(rel) = lanes[min_slot..].iter().position(|l| l.is_none()) {
             return min_slot + rel;
@@ -92,12 +97,14 @@ fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>, min_slot: us
     while lanes.len() <= min_slot {
         lanes.push(None);
         colors.push(0);
+        dashed.push(false);
     }
     if lanes[min_slot].is_none() {
         min_slot
     } else {
         lanes.push(None);
         colors.push(0);
+        dashed.push(false);
         lanes.len() - 1
     }
 }
@@ -113,8 +120,21 @@ pub fn layout_with_primary(
     commits: &[(Oid, Vec<Oid>)],
     primary_chain: &std::collections::HashSet<Oid>,
 ) -> Vec<(usize, usize, Vec<Edge>, Vec<Edge>)> {
+    layout_with_primary_and_stashes(commits, primary_chain, None, &std::collections::HashSet::new())
+}
+
+/// Lays out commits (including stash commits with their single base parent) into lanes.
+/// Edges originating from a stash node are marked `dashed: true` until they reach their
+/// base commit, matching GitKraken's stash-in-graph rendering.
+pub fn layout_with_primary_and_stashes(
+    commits: &[(Oid, Vec<Oid>)],
+    primary_chain: &std::collections::HashSet<Oid>,
+    primary_tip: Option<Oid>,
+    stashes: &std::collections::HashSet<Oid>,
+) -> Vec<(usize, usize, Vec<Edge>, Vec<Edge>)> {
     let mut lanes: Vec<Option<Oid>> = Vec::new();
     let mut colors: Vec<usize> = Vec::new();
+    let mut dashed: Vec<bool> = Vec::new();
     let mut next_color = 0usize;
     let mut out = Vec::with_capacity(commits.len());
     let mut remaining_primary = commits.iter().filter(|(o, _)| primary_chain.contains(o)).count();
@@ -122,6 +142,7 @@ pub fn layout_with_primary(
 
     for (oid, parents) in commits {
         let oid = *oid;
+        let is_stash = stashes.contains(&oid);
         let is_primary = primary_chain.contains(&oid);
         if is_primary && remaining_primary > 0 {
             remaining_primary -= 1;
@@ -137,6 +158,7 @@ pub fn layout_with_primary(
                 if lanes.is_empty() {
                     lanes.push(None);
                     colors.push(0);
+                    dashed.push(false);
                 }
                 if lanes[0].is_none() {
                     lanes[0] = Some(oid);
@@ -146,26 +168,60 @@ pub fn layout_with_primary(
                         c
                     });
                     colors[0] = c;
+                    dashed[0] = false;
                     (0, true)
                 } else if let Some(i) = lanes.iter().position(|l| *l == Some(oid)) {
                     (i, false)
                 } else {
-                    let i = free_slot(&mut lanes, &mut colors, 0);
+                    let i = free_slot(&mut lanes, &mut colors, &mut dashed, 0);
                     lanes[i] = Some(oid);
                     colors[i] = next_color;
                     next_color += 1;
+                    dashed[i] = false;
                     (i, true)
                 }
             }
+        } else if is_stash
+            && primary_tip.is_some()
+            && parents.first().copied() == primary_tip
+            && lanes.first().copied().flatten().is_none()
+        {
+            if lanes.is_empty() {
+                lanes.push(None);
+                colors.push(0);
+                dashed.push(false);
+            }
+            lanes[0] = Some(oid);
+            let c = *primary_color.get_or_insert_with(|| {
+                let c = next_color;
+                next_color += 1;
+                c
+            });
+            colors[0] = c;
+            dashed[0] = false;
+            (0, true)
         } else {
             match lanes.iter().position(|l| *l == Some(oid)) {
                 Some(i) => (i, false),
                 None => {
                     let min_slot = if reserve_zero { 1 } else { 0 };
-                    let i = free_slot(&mut lanes, &mut colors, min_slot);
+                    let i = free_slot(&mut lanes, &mut colors, &mut dashed, min_slot);
                     lanes[i] = Some(oid);
-                    colors[i] = next_color;
-                    next_color += 1;
+                    // Stashes on an already-active branch inherit that branch's lane color.
+                    let inherited = if is_stash {
+                        parents
+                            .first()
+                            .and_then(|p| lanes.iter().position(|l| *l == Some(*p)))
+                            .map(|j| colors[j])
+                    } else {
+                        None
+                    };
+                    colors[i] = inherited.unwrap_or_else(|| {
+                        let c = next_color;
+                        next_color += 1;
+                        c
+                    });
+                    dashed[i] = false;
                     (i, true)
                 }
             }
@@ -177,16 +233,17 @@ pub fn layout_with_primary(
             if let Some(x) = l {
                 if *x == oid {
                     if !(i == col && fresh) {
-                        top.push(Edge { from: i, to: col, color: colors[i] });
+                        top.push(Edge { from: i, to: col, color: colors[i], dashed: dashed[i] });
                     }
                 } else {
-                    top.push(Edge { from: i, to: i, color: colors[i] });
+                    top.push(Edge { from: i, to: i, color: colors[i], dashed: dashed[i] });
                 }
             }
         }
         for i in 0..lanes.len() {
             if i != col && lanes[i] == Some(oid) {
                 lanes[i] = None;
+                dashed[i] = false;
             }
         }
 
@@ -195,34 +252,38 @@ pub fn layout_with_primary(
         let mut occupied: Vec<usize> = Vec::new();
         if parents.is_empty() {
             lanes[col] = None;
+            dashed[col] = false;
         } else {
             lanes[col] = Some(parents[0]);
-            bottom.push(Edge { from: col, to: col, color });
+            dashed[col] = is_stash;
+            bottom.push(Edge { from: col, to: col, color, dashed: is_stash });
             for p in &parents[1..] {
                 if let Some(j) = lanes.iter().position(|l| *l == Some(*p)) {
                     if j != col && !occupied.contains(&j) {
                         occupied.push(j);
-                        bottom.push(Edge { from: col, to: j, color: colors[j] });
+                        bottom.push(Edge { from: col, to: j, color: colors[j], dashed: false });
                     }
                 } else {
                     let min_slot = if reserve_zero && !primary_chain.contains(p) { 1 } else { 0 };
-                    let j = free_slot(&mut lanes, &mut colors, min_slot);
+                    let j = free_slot(&mut lanes, &mut colors, &mut dashed, min_slot);
                     lanes[j] = Some(*p);
                     colors[j] = next_color;
                     next_color += 1;
+                    dashed[j] = false;
                     occupied.push(j);
-                    bottom.push(Edge { from: col, to: j, color: colors[j] });
+                    bottom.push(Edge { from: col, to: j, color: colors[j], dashed: false });
                 }
             }
         }
         for (i, l) in lanes.iter().enumerate() {
             if l.is_some() && i != col && !occupied.contains(&i) {
-                bottom.push(Edge { from: i, to: i, color: colors[i] });
+                bottom.push(Edge { from: i, to: i, color: colors[i], dashed: dashed[i] });
             }
         }
         while lanes.last().map_or(false, |l| l.is_none()) {
             lanes.pop();
             colors.pop();
+            dashed.pop();
         }
         out.push((col, color, top, bottom));
     }
@@ -269,12 +330,18 @@ pub fn group_branches(commits: &[(Oid, Vec<Oid>)], first_tip: Option<Oid>) -> Ve
 }
 
 pub fn graph(
-    repo: &Repository,
+    repo: &mut Repository,
     limit: usize,
     include_refs: &[String],
     exclude_refs: &[String],
     pin_ref: Option<&str>,
 ) -> Result<Value> {
+    let mut stash_entries: Vec<(usize, String, Oid)> = Vec::new();
+    let _ = repo.stash_foreach(|index, message, oid| {
+        stash_entries.push((index, message.to_string(), *oid));
+        true
+    });
+
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
     if !include_refs.is_empty() {
@@ -318,7 +385,7 @@ pub fn graph(
     let mut has_more = false;
     for oid in walk {
         let oid = match oid { Ok(o) => o, Err(_) => continue };
-        if commits.len() >= limit {
+        if limit > 0 && commits.len() >= limit {
             has_more = true;
             break;
         }
@@ -326,10 +393,39 @@ pub fn graph(
         commits.push(c);
     }
 
+    // Splice stashes into the chronological `--date-order` list strictly above their
+    // base commit (`parent_id(0)`), treating each stash as a single-parent node so
+    // git's internal index/untracked helper commits never pollute the graph.
+    let mut stash_meta: HashMap<Oid, (usize, String, Oid)> = HashMap::new();
+    let mut stash_oids: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    for (idx, msg, oid) in stash_entries.into_iter().rev() {
+        let Ok(c) = repo.find_commit(oid) else { continue };
+        let Ok(base) = c.parent_id(0) else { continue };
+        let Some(base_pos) = commits.iter().position(|x| x.id() == base) else { continue };
+        let st_time = c.time().seconds();
+        let insert_pos = commits[..base_pos]
+            .iter()
+            .position(|x| x.time().seconds() <= st_time)
+            .unwrap_or(base_pos);
+        commits.insert(insert_pos, c);
+        stash_oids.insert(oid);
+        stash_meta.insert(oid, (idx, msg, base));
+    }
+
     // Keep commits in exact topological date-order (Sort::TOPOLOGICAL | Sort::TIME, matching
     // GitKraken's `rev-list --date-order`) so newer commits always appear higher in the graph,
     // while anchoring the pinned branch (or HEAD) first-parent chain in lane 0.
-    let shape: Vec<(Oid, Vec<Oid>)> = commits.iter().map(|c| (c.id(), c.parent_ids().collect())).collect();
+    let shape: Vec<(Oid, Vec<Oid>)> = commits
+        .iter()
+        .map(|c| {
+            let id = c.id();
+            if let Some((_, _, base)) = stash_meta.get(&id) {
+                (id, vec![*base])
+            } else {
+                (id, c.parent_ids().collect())
+            }
+        })
+        .collect();
     let head = repo.head().ok().and_then(|h| h.target());
     let pinned = pin_ref
         .and_then(|r| repo.revparse_single(r).ok())
@@ -345,7 +441,7 @@ pub fn graph(
         }
         cur = parent_map.get(&oid).copied().flatten();
     }
-    let laid = layout_with_primary(&shape, &primary_chain);
+    let laid = layout_with_primary_and_stashes(&shape, &primary_chain, primary_tip, &stash_oids);
     let refs = ref_labels(repo)?;
 
     let mut max_width = 1;
@@ -362,20 +458,28 @@ pub fn graph(
         max_width = max_width.max(width);
         let id = c.id().to_string();
         let author = c.author();
+        let stash = stash_meta.get(&c.id());
+        let summary = stash
+            .map(|(_, m, _)| m.clone())
+            .unwrap_or_else(|| c.summary().unwrap_or("").to_string());
+        let parents = stash
+            .map(|(_, _, base)| vec![base.to_string()])
+            .unwrap_or_else(|| c.parent_ids().map(|p| p.to_string()).collect());
         rows.push(GraphRow {
             short_id: id[..7.min(id.len())].to_string(),
             id,
-            summary: c.summary().unwrap_or("").to_string(),
+            summary,
             author: author.name().unwrap_or("").to_string(),
             email: author.email().unwrap_or("").to_string(),
             time: c.time().seconds(),
-            parents: c.parent_ids().map(|p| p.to_string()).collect(),
-            refs: refs.get(&c.id()).cloned().unwrap_or_default(),
+            parents,
+            refs: if stash.is_some() { Vec::new() } else { refs.get(&c.id()).cloned().unwrap_or_default() },
             column: col,
             color,
             top,
             bottom,
             width,
+            stash_index: stash.map(|(i, _, _)| *i),
         });
     }
     Ok(json!({ "rows": rows, "max_width": max_width, "has_more": has_more }))
@@ -409,13 +513,13 @@ mod tests {
         ];
         let l = layout(&c);
         assert_eq!(l[0].0, 0);
-        assert_eq!(l[0].3, vec![Edge { from: 0, to: 0, color: 0 }, Edge { from: 0, to: 1, color: 1 }]);
+        assert_eq!(l[0].3, vec![Edge { from: 0, to: 0, color: 0, dashed: false }, Edge { from: 0, to: 1, color: 1, dashed: false }]);
         assert_eq!(l[1].0, 0);
         assert_eq!(l[2].0, 1);
         // commit 2 keeps its lane; the corner into lane 0 is at the branch point (commit 1)
-        assert_eq!(l[2].3, vec![Edge { from: 1, to: 1, color: 1 }, Edge { from: 0, to: 0, color: 0 }]);
+        assert_eq!(l[2].3, vec![Edge { from: 1, to: 1, color: 1, dashed: false }, Edge { from: 0, to: 0, color: 0, dashed: false }]);
         assert_eq!(l[3].0, 0);
-        assert_eq!(l[3].2, vec![Edge { from: 0, to: 0, color: 0 }, Edge { from: 1, to: 0, color: 1 }]);
+        assert_eq!(l[3].2, vec![Edge { from: 0, to: 0, color: 0, dashed: false }, Edge { from: 1, to: 0, color: 1, dashed: false }]);
     }
 
     #[test]
@@ -433,7 +537,7 @@ mod tests {
         assert_eq!(l[2].0, 1, "feature commit stays in that lane");
         assert!(l[2].3.iter().any(|e| e.from == 1 && e.to == 1));
         assert_eq!(l[3].0, 0);
-        assert_eq!(l[3].2, vec![Edge { from: 0, to: 0, color: 0 }, Edge { from: 1, to: 0, color: 1 }]);
+        assert_eq!(l[3].2, vec![Edge { from: 0, to: 0, color: 0, dashed: false }, Edge { from: 1, to: 0, color: 1, dashed: false }]);
     }
 
     #[test]
@@ -547,5 +651,33 @@ mod tests {
             above.dedup();
             assert_eq!(below, above);
         }
+    }
+
+    #[test]
+    fn stash_on_primary_tip_runs_dashed_in_lane_zero() {
+        // Stash (9) based on primary tip (4 -> 1), with newer side branch (6 -> 4) in between.
+        let c = vec![
+            (oid(9), vec![oid(4)]),
+            (oid(6), vec![oid(4)]),
+            (oid(4), vec![oid(1)]),
+            (oid(1), vec![]),
+        ];
+        let primary: std::collections::HashSet<Oid> = [oid(4), oid(1)].into_iter().collect();
+        let stashes: std::collections::HashSet<Oid> = [oid(9)].into_iter().collect();
+        let l = layout_with_primary_and_stashes(&c, &primary, Some(oid(4)), &stashes);
+        // Stash sits in lane 0 with same color as primary tip and dashed outgoing edge.
+        assert_eq!(l[0].0, 0);
+        assert_eq!(l[0].1, l[2].1);
+        assert!(l[0].2.is_empty());
+        assert_eq!(l[0].3, vec![Edge { from: 0, to: 0, color: l[0].1, dashed: true }]);
+        // Side branch takes lane 1 while lane 0 passes through dashed.
+        assert_eq!(l[1].0, 1);
+        assert!(l[1].2.iter().any(|e| e.from == 0 && e.to == 0 && e.dashed));
+        assert!(l[1].3.iter().any(|e| e.from == 0 && e.to == 0 && e.dashed));
+        // Primary tip receives dashed edge from stash + solid elbow from side branch, and emits solid edge below.
+        assert_eq!(l[2].0, 0);
+        assert!(l[2].2.iter().any(|e| e.from == 0 && e.to == 0 && e.dashed));
+        assert!(l[2].2.iter().any(|e| e.from == 1 && e.to == 0 && !e.dashed));
+        assert!(l[2].3.iter().all(|e| !e.dashed));
     }
 }

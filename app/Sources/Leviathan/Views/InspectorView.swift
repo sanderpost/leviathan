@@ -18,88 +18,245 @@ struct InspectorView: View {
 
 // MARK: - Working tree / commit composer
 
+private enum WIPFileViewMode: String {
+    case path, tree
+}
+
+private struct WIPTreeNode: Identifiable {
+    let id: String
+    let name: String
+    let fullPath: String
+    var folders: [WIPTreeNode]
+    var files: [FileEntry]
+
+    var allFiles: [FileEntry] {
+        files + folders.flatMap(\.allFiles)
+    }
+
+    var allFolderIDs: [String] {
+        [id] + folders.flatMap(\.allFolderIDs)
+    }
+
+    static func build(from entries: [FileEntry], descending: Bool) -> [WIPTreeNode] {
+        final class Builder {
+            let name: String
+            let fullPath: String
+            var folders: [String: Builder] = [:]
+            var files: [FileEntry] = []
+            init(name: String, fullPath: String) { self.name = name; self.fullPath = fullPath }
+            func freeze(descending: Bool) -> WIPTreeNode {
+                let cmp: (String, String) -> Bool = descending
+                    ? { $0.localizedCaseInsensitiveCompare($1) == .orderedDescending }
+                    : { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+                let sortedFolders = folders.values
+                    .sorted { cmp($0.name, $1.name) }
+                    .map { $0.freeze(descending: descending) }
+                let sortedFiles = files.sorted { cmp($0.path.fileName, $1.path.fileName) }
+                return WIPTreeNode(id: fullPath, name: name, fullPath: fullPath, folders: sortedFolders, files: sortedFiles)
+            }
+        }
+
+        let root = Builder(name: "", fullPath: "")
+        for f in entries {
+            let parts = f.path.split(separator: "/").map(String.init)
+            if parts.count <= 1 {
+                root.files.append(f)
+            } else {
+                var cur = root
+                var acc = ""
+                for dir in parts.dropLast() {
+                    acc = acc.isEmpty ? dir : "\(acc)/\(dir)"
+                    if let existing = cur.folders[dir] {
+                        cur = existing
+                    } else {
+                        let next = Builder(name: dir, fullPath: acc)
+                        cur.folders[dir] = next
+                        cur = next
+                    }
+                }
+                cur.files.append(f)
+            }
+        }
+        return [root.freeze(descending: descending)]
+    }
+}
+
 struct WorkingTreePanel: View {
     @Bindable var store: RepoStore
+    @AppStorage("wip.viewMode") private var viewModeRaw = WIPFileViewMode.tree.rawValue
+    @AppStorage("wip.sortDescending") private var sortDescending = false
+    @State private var unstagedExpanded = true
+    @State private var stagedExpanded = true
+    @State private var collapsedUnstaged: Set<String> = []
+    @State private var collapsedStaged: Set<String> = []
+
+    private var viewMode: WIPFileViewMode {
+        WIPFileViewMode(rawValue: viewModeRaw) ?? .tree
+    }
+
+    private func sorted(_ files: [FileEntry]) -> [FileEntry] {
+        files.sorted { a, b in
+            let ord = a.path.localizedCaseInsensitiveCompare(b.path)
+            return sortDescending ? ord == .orderedDescending : ord == .orderedAscending
+        }
+    }
 
     var body: some View {
         let st = store.status
+        let unstaged = sorted(st?.unstaged ?? [])
+        let staged = sorted(st?.staged ?? [])
+        let conflicted = sorted(st?.conflicted ?? [])
+        let branchColor = store.headRow.map { Palette.lane($0.color) } ?? Palette.lane(0)
+
         VStack(spacing: 0) {
-            HStack {
-                Text("\(st?.changeCount ?? 0) file change\(st?.changeCount == 1 ? "" : "s") on")
-                Text(st?.branch ?? "detached HEAD").fontWeight(.semibold)
-                Spacer()
-            }
-            .font(.callout)
-            .padding(12)
-            Divider()
-
-            ScrollView {
-                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    if let c = st?.conflicted, !c.isEmpty {
-                        Section {
-                            ForEach(c.keyed("conflict")) { k in let f = k.file;
-                                FileRow(file: f, selected: store.diffSource == .unstaged(f.path) && store.center == .diff) { store.openDiff(.unstaged(f.path)) }
-                                    .contextMenu {
-                                        Button("Use Ours (current branch)") { store.take("ours", f) }
-                                        Button("Use Theirs (incoming)") { store.take("theirs", f) }
-                                        Button("Open Merge Editor") { store.openMerge(f.path) }
-                                        Button("Mark Resolved (stage)") { store.markResolved(f) }
-                                        Divider()
-                                        Button("Open File") { store.openFile(f.path) }
-                                    }
-                                    .overlay(alignment: .trailing) {
-                                        HStack(spacing: 4) {
-                                            Button("Ours") { store.take("ours", f) }
-                                            Button("Theirs") { store.take("theirs", f) }
-                                            Button("Resolved") { store.markResolved(f) }
-                                        }
-                                        .controlSize(.mini)
-                                        .padding(.trailing, 8)
-                                    }
-                            }
-                        } header: {
-                            SectionHeader(title: "Conflicts", count: c.count) { EmptyView() }
-                        }
+            // Top summary header: discard-all trash + "N file changes on [branch]"
+            ZStack {
+                HStack(spacing: 5) {
+                    Text("\(st?.changeCount ?? 0) file change\(st?.changeCount == 1 ? "" : "s") on")
+                        .foregroundStyle(.secondary)
+                    Text(st?.branch ?? "detached HEAD")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(branchColor.opacity(0.24)))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(branchColor.opacity(0.6), lineWidth: 0.8))
+                }
+                HStack {
+                    let hasChanges = st?.isDirty == true
+                    Button { store.discardAll() } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(hasChanges ? Palette.removed : Color.secondary.opacity(0.45))
+                            .frame(width: 24, height: 22)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(hasChanges ? Palette.removed.opacity(0.10) : Color.clear))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(hasChanges ? Palette.removed.opacity(0.65) : Color.primary.opacity(0.12), lineWidth: 1))
                     }
-
-                    Section {
-                        ForEach((st?.unstaged ?? []).keyed("unstaged")) { k in let f = k.file;
-                            FileRow(file: f, selected: store.diffSource == .unstaged(f.path) && store.center == .diff, actionIcon: "plus.circle.fill", actionHelp: "Stage file", action: { store.stage(f) }) {
-                                store.openDiff(.unstaged(f.path))
-                            }
-                            .contextMenu { fileMenu(f, staged: false) }
-                        }
-                        if st?.unstaged.isEmpty ?? true { EmptyHint(text: "No unstaged changes") }
-                    } header: {
-                        SectionHeader(title: "Unstaged Files", count: st?.unstaged.count) {
-                            if !(st?.unstaged.isEmpty ?? true) {
-                                Button("Discard All") { store.discardAll() }.controlSize(.small)
-                                Button("Stage All") { store.stageAll() }.controlSize(.small).buttonStyle(.borderedProminent).tint(Palette.added)
-                            }
-                        }
-                    }
-
-                    Section {
-                        ForEach((st?.staged ?? []).keyed("staged")) { k in let f = k.file;
-                            FileRow(file: f, selected: store.diffSource == .staged(f.path) && store.center == .diff, actionIcon: "minus.circle.fill", actionHelp: "Unstage file", action: { store.unstage(f) }) {
-                                store.openDiff(.staged(f.path))
-                            }
-                            .contextMenu { fileMenu(f, staged: true) }
-                        }
-                        if st?.staged.isEmpty ?? true { EmptyHint(text: "Stage files or hunks to commit them") }
-                    } header: {
-                        SectionHeader(title: "Staged Files", count: st?.staged.count) {
-                            if !(st?.staged.isEmpty ?? true) {
-                                Button("Unstage All") { store.unstageAll() }.controlSize(.small)
-                            }
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasChanges)
+                    .help("Discard all changes (staged, unstaged, and untracked)")
+                    Spacer()
                 }
             }
+            .font(.system(size: 12))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            Divider()
+
+            // Sort + Path / Tree toggle toolbar
+            ZStack {
+                HStack(spacing: 0) {
+                    modeButton(.path, icon: "list.bullet", label: "Path")
+                    modeButton(.tree, icon: "list.bullet.indent", label: "Tree")
+                }
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.16), lineWidth: 0.8))
+
+                HStack {
+                    Button { sortDescending.toggle() } label: {
+                        Image(systemName: sortDescending ? "arrow.up.and.line.horizontal.and.arrow.down" : "arrow.down.and.line.horizontal.and.arrow.up")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help(sortDescending ? "Sorted Z → A (click for A → Z)" : "Sorted A → Z (click for Z → A)")
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            Divider()
+
+            // Conflicts (if any)
+            if !conflicted.isEmpty {
+                VStack(spacing: 0) {
+                    SectionHeader(title: "Conflicts", count: conflicted.count) { EmptyView() }
+                    ForEach(conflicted.keyed("conflict")) { k in
+                        let f = k.file
+                        FileRow(file: f, selected: store.diffSource == .unstaged(f.path) && store.center == .diff) { store.openDiff(.unstaged(f.path)) }
+                            .contextMenu {
+                                Button("Use Ours (current branch)") { store.take("ours", f) }
+                                Button("Use Theirs (incoming)") { store.take("theirs", f) }
+                                Button("Open Merge Editor") { store.openMerge(f.path) }
+                                Button("Mark Resolved (stage)") { store.markResolved(f) }
+                                Divider()
+                                Button("Open File") { store.openFile(f.path) }
+                            }
+                            .overlay(alignment: .trailing) {
+                                HStack(spacing: 4) {
+                                    Button("Ours") { store.take("ours", f) }
+                                    Button("Theirs") { store.take("theirs", f) }
+                                    Button("Resolved") { store.markResolved(f) }
+                                }
+                                .controlSize(.mini)
+                                .padding(.trailing, 8)
+                            }
+                    }
+                }
+                Divider()
+            }
+
+            // Vertically split Unstaged Files & Staged Files sections (GitKraken-style)
+            VStack(spacing: 0) {
+                WIPFileSection(
+                    title: "Unstaged Files",
+                    files: unstaged,
+                    staged: false,
+                    viewMode: viewMode,
+                    sortDescending: sortDescending,
+                    expanded: $unstagedExpanded,
+                    collapsedFolders: $collapsedUnstaged,
+                    store: store,
+                    actionTitle: "Stage All Changes",
+                    actionTint: Palette.added,
+                    onBulkAction: { store.stageAll() },
+                    fileMenu: { fileMenu($0, staged: false) }
+                )
+                .frame(maxHeight: unstagedExpanded ? .infinity : nil)
+
+                Divider()
+
+                WIPFileSection(
+                    title: "Staged Files",
+                    files: staged,
+                    staged: true,
+                    viewMode: viewMode,
+                    sortDescending: sortDescending,
+                    expanded: $stagedExpanded,
+                    collapsedFolders: $collapsedStaged,
+                    store: store,
+                    actionTitle: "Unstage All Changes",
+                    actionTint: Palette.removed,
+                    onBulkAction: { store.unstageAll() },
+                    fileMenu: { fileMenu($0, staged: true) }
+                )
+                .frame(maxHeight: stagedExpanded ? .infinity : nil)
+
+                if !unstagedExpanded && !stagedExpanded {
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxHeight: .infinity)
 
             Divider()
             CommitComposer(store: store)
         }
+    }
+
+    private func modeButton(_ mode: WIPFileViewMode, icon: String, label: String) -> some View {
+        let active = viewMode == mode
+        return Button { viewModeRaw = mode.rawValue } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 10))
+                Text(label).font(.system(size: 11, weight: active ? .semibold : .regular))
+            }
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(active ? Color.accentColor.opacity(0.28) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -118,6 +275,256 @@ struct WorkingTreePanel: View {
         Button("Open File") { store.openFile(f.path) }
         Button("Reveal in Finder") { store.reveal(f.path) }
         Button("Copy Path") { store.copy(f.path) }
+    }
+}
+
+private struct WIPFileSection<MenuContent: View>: View {
+    let title: String
+    let files: [FileEntry]
+    let staged: Bool
+    let viewMode: WIPFileViewMode
+    let sortDescending: Bool
+    @Binding var expanded: Bool
+    @Binding var collapsedFolders: Set<String>
+    let store: RepoStore
+    let actionTitle: String
+    let actionTint: Color
+    let onBulkAction: () -> Void
+    @ViewBuilder let fileMenu: (FileEntry) -> MenuContent
+
+    var body: some View {
+        let rootNode = WIPTreeNode.build(from: files, descending: sortDescending).first
+        let folderIDs = rootNode.map { $0.folders.flatMap(\.allFolderIDs) } ?? []
+        let allCollapsed = !folderIDs.isEmpty && folderIDs.allSatisfy { collapsedFolders.contains($0) }
+
+        VStack(spacing: 0) {
+            // Section header
+            HStack(spacing: 6) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        Text("\(title) (\(files.count))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if !files.isEmpty {
+                    Button(action: onBulkAction) {
+                        Text(actionTitle)
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(actionTint.opacity(0.14)))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(actionTint.opacity(0.75), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(.bar)
+            Divider()
+
+            if expanded {
+                if files.isEmpty {
+                    Spacer(minLength: 0)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if viewMode == .tree, !folderIDs.isEmpty {
+                                HStack {
+                                    Button(allCollapsed ? "Expand All" : "Collapse All") {
+                                        if allCollapsed {
+                                            collapsedFolders.removeAll()
+                                        } else {
+                                            collapsedFolders = Set(folderIDs)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                            }
+
+                            if viewMode == .tree, let root = rootNode {
+                                ForEach(root.folders) { folder in
+                                    WIPFolderBranch(
+                                        node: folder,
+                                        depth: 0,
+                                        staged: staged,
+                                        collapsedFolders: $collapsedFolders,
+                                        store: store,
+                                        fileMenu: fileMenu
+                                    )
+                                }
+                                ForEach(root.files.keyed(staged ? "st-tree" : "un-tree")) { k in
+                                    wipTreeFileRow(k.file, depth: 0)
+                                }
+                            } else {
+                                ForEach(files.keyed(staged ? "staged" : "unstaged")) { k in
+                                    let f = k.file
+                                    FileRow(
+                                        file: f,
+                                        selected: isSelected(f),
+                                        actionIcon: staged ? "minus.circle.fill" : "plus.circle.fill",
+                                        actionHelp: staged ? "Unstage file" : "Stage file",
+                                        action: { staged ? store.unstage(f) : store.stage(f) }
+                                    ) {
+                                        store.openDiff(staged ? .staged(f.path) : .unstaged(f.path))
+                                    }
+                                    .contextMenu { fileMenu(f) }
+                                }
+                            }
+                        }
+                        .padding(.bottom, 6)
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    private func isSelected(_ f: FileEntry) -> Bool {
+        store.center == .diff && store.diffSource == (staged ? .staged(f.path) : .unstaged(f.path))
+    }
+
+    private func wipTreeFileRow(_ f: FileEntry, depth: Int) -> some View {
+        WIPTreeFileRow(
+            file: f,
+            depth: depth,
+            staged: staged,
+            selected: isSelected(f),
+            store: store
+        )
+        .contextMenu { fileMenu(f) }
+    }
+}
+
+private struct WIPFolderBranch<MenuContent: View>: View {
+    let node: WIPTreeNode
+    let depth: Int
+    let staged: Bool
+    @Binding var collapsedFolders: Set<String>
+    let store: RepoStore
+    @ViewBuilder let fileMenu: (FileEntry) -> MenuContent
+    @State private var hovering = false
+
+    private var isExpanded: Bool { !collapsedFolders.contains(node.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 10)
+                Text(node.name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if hovering {
+                    Button {
+                        if staged {
+                            store.unstageFiles(node.allFiles, folderName: node.name)
+                        } else {
+                            store.stageFiles(node.allFiles, folderName: node.name)
+                        }
+                    } label: {
+                        Image(systemName: staged ? "minus.circle.fill" : "plus.circle.fill")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(staged ? "Unstage folder" : "Stage folder")
+                }
+            }
+            .padding(.leading, 12 + CGFloat(depth) * 14)
+            .padding(.trailing, 10)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+            .background(hovering ? Color.primary.opacity(0.05) : .clear)
+            .onHover { hovering = $0 }
+            .onTapGesture {
+                if isExpanded { collapsedFolders.insert(node.id) } else { collapsedFolders.remove(node.id) }
+            }
+            .contextMenu {
+                if staged {
+                    Button("Unstage Folder (\(node.allFiles.count))") { store.unstageFiles(node.allFiles, folderName: node.name) }
+                } else {
+                    Button("Stage Folder (\(node.allFiles.count))") { store.stageFiles(node.allFiles, folderName: node.name) }
+                    Button("Discard Folder Changes…", role: .destructive) { store.discardFiles(node.allFiles, folderName: node.name) }
+                }
+            }
+
+            if isExpanded {
+                ForEach(node.folders) { sub in
+                    WIPFolderBranch(
+                        node: sub,
+                        depth: depth + 1,
+                        staged: staged,
+                        collapsedFolders: $collapsedFolders,
+                        store: store,
+                        fileMenu: fileMenu
+                    )
+                }
+                ForEach(node.files.keyed(staged ? "st-sub-\(node.id)" : "un-sub-\(node.id)")) { k in
+                    let f = k.file
+                    WIPTreeFileRow(
+                        file: f,
+                        depth: depth + 1,
+                        staged: staged,
+                        selected: store.center == .diff && store.diffSource == (staged ? .staged(f.path) : .unstaged(f.path)),
+                        store: store
+                    )
+                    .contextMenu { fileMenu(f) }
+                }
+            }
+        }
+    }
+}
+
+private struct WIPTreeFileRow: View {
+    let file: FileEntry
+    let depth: Int
+    let staged: Bool
+    let selected: Bool
+    let store: RepoStore
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            StatusIcon(status: file.status)
+            Text(file.path.fileName)
+                .font(.system(size: 12))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if hovering || selected {
+                Button {
+                    staged ? store.unstage(file) : store.stage(file)
+                } label: {
+                    Image(systemName: staged ? "minus.circle.fill" : "plus.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .help(staged ? "Unstage file" : "Stage file")
+            }
+        }
+        .padding(.leading, 12 + CGFloat(depth) * 14 + 12)
+        .padding(.trailing, 10)
+        .frame(height: 23)
+        .contentShape(Rectangle())
+        .background(selected ? Color.accentColor.opacity(0.22) : hovering ? Color.primary.opacity(0.05) : .clear)
+        .onHover { hovering = $0 }
+        .onTapGesture { store.openDiff(staged ? .staged(file.path) : .unstaged(file.path)) }
+        .help(file.path)
     }
 }
 

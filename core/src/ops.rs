@@ -28,9 +28,13 @@ pub fn open_repo(path: &str) -> Result<Value> {
     }))
 }
 
-pub fn init_repo(path: &str) -> Result<Value> {
+pub fn init_repo(path: &str, default_branch: Option<&str>) -> Result<Value> {
     std::fs::create_dir_all(path)?;
-    Repository::init(path)?;
+    if let Some(branch) = default_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        git(Path::new(path), &["init", "-b", branch])?;
+    } else {
+        Repository::init(path)?;
+    }
     open_repo(path)
 }
 
@@ -161,13 +165,13 @@ fn default_remote(repo: &Repository) -> Result<String> {
     remotes.iter().flatten().next().map(String::from).ok_or_else(|| Error::msg("this repository has no remotes"))
 }
 
-pub fn push(repo: &Repository, force: bool) -> Result<Value> {
+pub fn push(repo: &Repository, force: bool, skip_lease: bool) -> Result<Value> {
     let wd = workdir(repo)?;
     let branch = current_branch(repo)?;
     let has_upstream = repo.find_branch(&branch, BranchType::Local)?.upstream().is_ok();
     let mut args = vec!["push"];
     if force {
-        args.push("--force-with-lease");
+        args.push(if skip_lease { "--force" } else { "--force-with-lease" });
     }
     let remote;
     if !has_upstream {
@@ -263,6 +267,24 @@ pub fn tag_create(wd: &Path, name: &str, target: &str, message: Option<&str>) ->
     }
 }
 
+pub fn tag_remotes(repo: &Repository, name: &str) -> Result<Value> {
+    let wd = workdir(repo)?;
+    let ref_pattern = format!("refs/tags/{name}");
+    let mut found = Vec::new();
+    for r in repo.remotes()?.iter().flatten() {
+        if let Ok(output) = git(&wd, &["ls-remote", "--tags", r, &ref_pattern]) {
+            if !output.trim().is_empty() {
+                found.push(r.to_string());
+            }
+        }
+    }
+    Ok(json!({ "remotes": found }))
+}
+
+pub fn tag_delete_remote(wd: &Path, name: &str, remote: &str) -> Result<Value> {
+    Ok(out(git(wd, &["push", remote, "--delete", &format!("refs/tags/{name}")])?))
+}
+
 pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<Value> {
     let args: Vec<&str> = match mode {
         "ff-only" => vec!["merge", "--ff-only", target],
@@ -291,12 +313,48 @@ pub fn revert(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
     Ok(out(git(wd, &args)?))
 }
 
-pub fn fetch(wd: &Path, remote: Option<&str>) -> Result<Value> {
-    let args: Vec<&str> = match remote.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(r) => vec!["fetch", "--prune", r],
-        None => vec!["fetch", "--all", "--prune"],
-    };
+pub fn fetch(wd: &Path, remote: Option<&str>, prune: bool) -> Result<Value> {
+    let mut args = vec!["fetch"];
+    match remote.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => {
+            if prune { args.push("--prune"); }
+            args.push(r);
+        }
+        None => {
+            args.push("--all");
+            if prune { args.push("--prune"); }
+        }
+    }
     Ok(out(git(wd, &args)?))
+}
+
+/// Deletes untracked `.orig` merge backup files (either for a single resolved file
+/// or across the working tree after a merge completes).
+pub fn delete_orig_files(repo: &Repository, specific_file: Option<&str>) {
+    let Ok(wd) = workdir(repo) else { return };
+    if let Some(f) = specific_file {
+        let orig = wd.join(format!("{f}.orig"));
+        if orig.is_file() {
+            let _ = std::fs::remove_file(orig);
+        }
+        return;
+    }
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
+    if let Ok(statuses) = repo.statuses(Some(&mut opts)) {
+        for e in statuses.iter() {
+            if e.status().is_wt_new() {
+                if let Some(path) = e.path() {
+                    if path.ends_with(".orig") {
+                        let full = wd.join(path);
+                        if full.is_file() {
+                            let _ = std::fs::remove_file(full);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn stash_branch(wd: &Path, name: &str, index: usize) -> Result<Value> {

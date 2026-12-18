@@ -319,24 +319,124 @@ struct LFSSection: View {
 // MARK: - Settings
 
 struct SettingsView: View {
+    @AppStorage("autoFetchInterval") private var autoFetchInterval = 1
+    @AppStorage("autoPrune") private var autoPrune = true
+    @AppStorage("autoUpdateSubmodules") private var autoUpdateSubmodules = true
+    @AppStorage("defaultBranchName") private var defaultBranchName = ""
+    @AppStorage("deleteOrigAfterMerge") private var deleteOrigAfterMerge = false
+    @AppStorage("showAllCommitsInGraph") private var showAllCommitsInGraph = false
+    @AppStorage("initialCommitsInGraph") private var initialCommitsInGraph = 2000
+    @AppStorage("lazyLoadCommitsInGraph") private var lazyLoadCommitsInGraph = true
+    @AppStorage("rememberTabs") private var rememberTabs = true
+
+    @AppStorage("appTheme") private var themeRaw = AppTheme.system.rawValue
     @AppStorage("avatarsEnabled") private var avatars = true
     @AppStorage("syntaxHighlighting") private var highlighting = true
 
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Prefs.settingsChangedNotification, object: nil)
+    }
+
     var body: some View {
         Form {
+            Section("General") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Auto-Fetch Interval")
+                        Spacer()
+                        TextField("", value: $autoFetchInterval, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                            .multilineTextAlignment(.trailing)
+                            .onChange(of: autoFetchInterval) { _, val in
+                                let clamped = min(max(val, 0), 60)
+                                if clamped != val { autoFetchInterval = clamped }
+                                notifyChanged()
+                            }
+                        Text("min").foregroundStyle(.secondary)
+                    }
+                    Text("In minutes, between 0 and 60 (0 disables auto-fetch). Fetches all remotes; LFS objects are not automatically fetched.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Toggle("Auto-Prune", isOn: $autoPrune)
+                    .help("Pass --prune when fetching to remove deleted remote-tracking branches")
+
+                Toggle("Keep submodules up to date", isOn: $autoUpdateSubmodules)
+                Text("Automatically update all submodules after performing a Git action.")
+                    .font(.caption).foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Default Branch Name", text: $defaultBranchName, prompt: Text("main"))
+                    Text("Sets the default branch name when initializing new repositories.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Toggle("Delete \".orig\" files after merging", isOn: $deleteOrigAfterMerge)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Show All Commits in Graph", isOn: $showAllCommitsInGraph)
+                        .onChange(of: showAllCommitsInGraph) { _, _ in notifyChanged() }
+                    Text("Enabling this option may adversely affect performance on large repositories.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Initial Commits in Graph")
+                        Spacer()
+                        TextField("", value: $initialCommitsInGraph, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 88)
+                            .multilineTextAlignment(.trailing)
+                            .onSubmit {
+                                if initialCommitsInGraph < 500 { initialCommitsInGraph = 500 }
+                                notifyChanged()
+                            }
+                            .onChange(of: initialCommitsInGraph) { _, val in
+                                if val >= 500 { notifyChanged() }
+                            }
+                    }
+                    Text("Minimum 500. If commit lazy loading is enabled, additional commits are loaded when you reach the earliest commit in the Graph.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .disabled(showAllCommitsInGraph)
+
+                Toggle("Lazy Load Commits in Graph", isOn: $lazyLoadCommitsInGraph)
+                    .disabled(showAllCommitsInGraph)
+
+                Toggle("Remember tabs", isOn: $rememberTabs)
+                    .onChange(of: rememberTabs) { _, enabled in
+                        if !enabled {
+                            UserDefaults.standard.removeObject(forKey: "openRepoTabs")
+                            UserDefaults.standard.removeObject(forKey: "activeRepoTabIndex")
+                        }
+                    }
+            }
+
             Section("Appearance") {
+                Picker("Theme", selection: $themeRaw) {
+                    ForEach(AppTheme.allCases) { theme in
+                        Text(theme.title).tag(theme.rawValue)
+                    }
+                }
+                .onChange(of: themeRaw) { _, raw in
+                    (AppTheme(rawValue: raw) ?? .system).apply()
+                    notifyChanged()
+                }
                 Toggle("Show author avatars", isOn: $avatars)
                     .onChange(of: avatars) { _, _ in AvatarStore.shared.reset() }
                 Text("Avatars come from GitHub (for GitHub no-reply emails) or Gravatar, which receives an MD5 hash of each author's email. Images are cached on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Syntax highlighting in diffs and blame", isOn: $highlighting)
             }
+
             Section("Integrations") {
                 Text("Pull requests use the GitHub CLI (gh) or GitLab CLI (glab) and their existing login. Leviathan never stores tokens.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 300)
+        .frame(width: 520, height: 600)
     }
 }
