@@ -10,23 +10,68 @@ private let graphInset: CGFloat = 8
 private func laneX(_ c: Int) -> CGFloat { CGFloat(c) * laneWidth + laneWidth / 2 + graphInset }
 private let maxLanes = 24
 
+enum GraphColumnID: String, CaseIterable, Identifiable {
+    case refs, graph, message, author, date, sha
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .refs: "BRANCH / TAG"
+        case .graph: "GRAPH"
+        case .message: "COMMIT MESSAGE"
+        case .author: "AUTHOR"
+        case .date: "DATE"
+        case .sha: "SHA"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .refs: "Branch / Tag"
+        case .graph: "Graph"
+        case .message: "Commit Message"
+        case .author: "Author"
+        case .date: "Date"
+        case .sha: "SHA"
+        }
+    }
+
+    static let defaultOrder: [GraphColumnID] = [.refs, .graph, .message, .author, .date, .sha]
+}
+
 struct GraphLayout {
-    let showRefs: Bool
+    let columns: [GraphColumnID]
     let refsWidth: CGFloat
-    let showGraph: Bool
     let graphWidth: CGFloat
-    let showAuthor: Bool
     let authorWidth: CGFloat
-    let showDate: Bool
     let dateWidth: CGFloat
-    let showSha: Bool
     let shaWidth: CGFloat
+    let showGraph: Bool
+
+    var refsImmediatelyBeforeGraph: Bool {
+        guard let r = columns.firstIndex(of: .refs), let g = columns.firstIndex(of: .graph) else { return false }
+        return r + 1 == g
+    }
+
+    var messageIndex: Int { columns.firstIndex(of: .message) ?? 2 }
+
+    func width(for col: GraphColumnID) -> CGFloat? {
+        switch col {
+        case .refs: refsWidth
+        case .graph: graphWidth
+        case .message: nil
+        case .author: authorWidth
+        case .date: dateWidth
+        case .sha: shaWidth
+        }
+    }
 }
 
 struct GraphView: View {
     let store: RepoStore
     @FocusState private var focused: Bool
 
+    @AppStorage("graphCol.order") private var columnOrderRaw = "refs,graph,message,author,date,sha"
     @AppStorage("graphCol.refs.width") private var refsWidth: Double = 190
     @AppStorage("graphCol.graph.width") private var customGraphWidth: Double = 0
     @AppStorage("graphCol.author.width") private var authorWidth: Double = 115
@@ -38,7 +83,36 @@ struct GraphView: View {
     @AppStorage("graphCol.date.show") private var showDate = true
     @AppStorage("graphCol.sha.show") private var showSha = true
 
+    private var columnOrder: [GraphColumnID] {
+        let parsed = columnOrderRaw.split(separator: ",").compactMap { GraphColumnID(rawValue: String($0)) }
+        var result: [GraphColumnID] = []
+        for c in parsed where !result.contains(c) { result.append(c) }
+        for c in GraphColumnID.defaultOrder where !result.contains(c) { result.append(c) }
+        return result
+    }
+
+    private func isVisible(_ col: GraphColumnID, showGraph: Bool) -> Bool {
+        switch col {
+        case .refs: showRefs
+        case .graph: showGraph
+        case .message: true
+        case .author: showAuthor
+        case .date: showDate
+        case .sha: showSha
+        }
+    }
+
+    private func moveColumn(_ source: GraphColumnID, before target: GraphColumnID) {
+        guard source != target else { return }
+        var order = columnOrder
+        guard let from = order.firstIndex(of: source), let to = order.firstIndex(of: target) else { return }
+        order.remove(at: from)
+        order.insert(source, at: to)
+        columnOrderRaw = order.map(\.rawValue).joined(separator: ",")
+    }
+
     private func resetColumns() {
+        columnOrderRaw = GraphColumnID.defaultOrder.map(\.rawValue).joined(separator: ",")
         refsWidth = 190
         customGraphWidth = 0
         authorWidth = 115
@@ -50,22 +124,39 @@ struct GraphView: View {
         showSha = true
     }
 
+    private func widthBinding(for col: GraphColumnID, autoGraphWidth: CGFloat) -> (binding: Binding<Double>, range: ClosedRange<Double>, reset: (() -> Void)?)? {
+        switch col {
+        case .refs: return ($refsWidth, 80...420, nil)
+        case .graph:
+            return (
+                Binding(
+                    get: { customGraphWidth > 0 ? customGraphWidth : Double(autoGraphWidth) },
+                    set: { customGraphWidth = $0 }
+                ),
+                64...520,
+                { customGraphWidth = 0 }
+            )
+        case .message: return nil
+        case .author: return ($authorWidth, 60...260, nil)
+        case .date: return ($dateWidth, 60...180, nil)
+        case .sha: return ($shaWidth, 54...120, nil)
+        }
+    }
+
     var body: some View {
         let showGraph = store.searchIDs == nil
         let lanes = min(max(store.maxWidth, 1), maxLanes)
         let autoGraphWidth = max(68, CGFloat(lanes) * laneWidth + graphInset * 2)
-        let effectiveGraphWidth = showGraph ? (customGraphWidth > 0 ? CGFloat(customGraphWidth) : autoGraphWidth) : 0
+        let effectiveGraphWidth = customGraphWidth > 0 ? CGFloat(customGraphWidth) : autoGraphWidth
+        let visible = columnOrder.filter { isVisible($0, showGraph: showGraph) }
         let layout = GraphLayout(
-            showRefs: showRefs,
-            refsWidth: showRefs ? CGFloat(refsWidth) : 0,
-            showGraph: showGraph,
+            columns: visible,
+            refsWidth: CGFloat(refsWidth),
             graphWidth: effectiveGraphWidth,
-            showAuthor: showAuthor,
-            authorWidth: showAuthor ? CGFloat(authorWidth) : 0,
-            showDate: showDate,
-            dateWidth: showDate ? CGFloat(dateWidth) : 0,
-            showSha: showSha,
-            shaWidth: showSha ? CGFloat(shaWidth) : 0
+            authorWidth: CGFloat(authorWidth),
+            dateWidth: CGFloat(dateWidth),
+            shaWidth: CGFloat(shaWidth),
+            showGraph: showGraph
         )
 
         VStack(spacing: 0) {
@@ -118,52 +209,17 @@ struct GraphView: View {
     }
 
     private func headerBar(layout: GraphLayout, autoGraphWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            if layout.showRefs {
-                Text("BRANCH / TAG")
-                    .lineLimit(1)
-                    .padding(.leading, 10)
-                    .frame(width: layout.refsWidth, alignment: .leading)
-                ColumnResizeHandle(width: $refsWidth, range: 80...420)
-            }
-            if layout.showGraph {
-                Text("GRAPH")
-                    .lineLimit(1)
-                    .padding(.leading, 6)
-                    .frame(width: layout.graphWidth, alignment: .leading)
-                ColumnResizeHandle(
-                    width: Binding(
-                        get: { customGraphWidth > 0 ? customGraphWidth : Double(autoGraphWidth) },
-                        set: { customGraphWidth = $0 }
-                    ),
-                    range: 64...520,
-                    onReset: { customGraphWidth = 0 }
+        let msgIdx = layout.messageIndex
+        return HStack(spacing: 0) {
+            ForEach(Array(layout.columns.enumerated()), id: \.element.id) { idx, col in
+                let afterMessage = idx > msgIdx
+                GraphHeaderCell(
+                    col: col,
+                    width: layout.width(for: col),
+                    resizeEdge: afterMessage ? .leading : .trailing,
+                    resize: widthBinding(for: col, autoGraphWidth: autoGraphWidth),
+                    onReorder: { src in moveColumn(src, before: col) }
                 )
-            }
-            Text("COMMIT MESSAGE")
-                .lineLimit(1)
-                .padding(.leading, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if layout.showAuthor {
-                ColumnResizeHandle(width: $authorWidth, range: 60...260, invert: true)
-                Text("AUTHOR")
-                    .lineLimit(1)
-                    .padding(.leading, 6)
-                    .frame(width: layout.authorWidth, alignment: .leading)
-            }
-            if layout.showDate {
-                ColumnResizeHandle(width: $dateWidth, range: 60...180, invert: true)
-                Text("DATE")
-                    .lineLimit(1)
-                    .padding(.leading, 6)
-                    .frame(width: layout.dateWidth, alignment: .leading)
-            }
-            if layout.showSha {
-                ColumnResizeHandle(width: $shaWidth, range: 54...120, invert: true)
-                Text("SHA")
-                    .lineLimit(1)
-                    .padding(.leading, 6)
-                    .frame(width: layout.shaWidth, alignment: .leading)
             }
             Menu {
                 columnMenuItems
@@ -176,7 +232,7 @@ struct GraphView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Configure graph columns")
+            .help("Configure graph columns (drag headers to reorder)")
         }
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(.secondary)
@@ -196,6 +252,52 @@ struct GraphView: View {
     }
 }
 
+private enum ResizeEdge { case leading, trailing }
+
+private struct GraphHeaderCell: View {
+    let col: GraphColumnID
+    let width: CGFloat?
+    let resizeEdge: ResizeEdge
+    let resize: (binding: Binding<Double>, range: ClosedRange<Double>, reset: (() -> Void)?)?
+    let onReorder: (GraphColumnID) -> Void
+
+    @State private var dropHover = false
+
+    var body: some View {
+        Text(col.title)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+            .frame(width: width, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .draggable("graphcol:\(col.rawValue)")
+            .dropDestination(for: String.self) { items, _ in
+                guard let raw = items.first, raw.hasPrefix("graphcol:"),
+                      let src = GraphColumnID(rawValue: String(raw.dropFirst("graphcol:".count))),
+                      src != col else { return false }
+                onReorder(src)
+                return true
+            } isTargeted: { dropHover = $0 }
+            .overlay(alignment: .leading) {
+                if dropHover {
+                    Rectangle().fill(Color.accentColor).frame(width: 2)
+                }
+            }
+            .overlay(alignment: resizeEdge == .leading ? .leading : .trailing) {
+                if let r = resize {
+                    ColumnResizeHandle(
+                        width: r.binding,
+                        range: r.range,
+                        invert: resizeEdge == .leading,
+                        onReset: r.reset
+                    )
+                }
+            }
+            .help("Drag to reorder column")
+    }
+}
+
 private struct ColumnResizeHandle: View {
     @Binding var width: Double
     let range: ClosedRange<Double>
@@ -206,27 +308,29 @@ private struct ColumnResizeHandle: View {
     @State private var hovering = false
 
     var body: some View {
-        Rectangle()
-            .fill(hovering || startWidth != nil ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.10))
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .padding(.horizontal, 3)
-            .contentShape(Rectangle())
-            .onHover { inside in
-                hovering = inside
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-            .onTapGesture(count: 2) { onReset?() }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        let base = startWidth ?? width
-                        if startWidth == nil { startWidth = width }
-                        let delta = invert ? -Double(value.translation.width) : Double(value.translation.width)
-                        width = min(max(base + delta, range.lowerBound), range.upperBound)
-                    }
-                    .onEnded { _ in startWidth = nil }
-            )
+        ZStack {
+            Rectangle()
+                .fill(hovering || startWidth != nil ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.14))
+                .frame(width: 1)
+        }
+        .frame(width: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovering = inside
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .onTapGesture(count: 2) { onReset?() }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let base = startWidth ?? width
+                    if startWidth == nil { startWidth = width }
+                    let delta = invert ? -Double(value.translation.width) : Double(value.translation.width)
+                    width = min(max(base + delta, range.lowerBound), range.upperBound)
+                }
+                .onEnded { _ in startWidth = nil }
+        )
     }
 }
 
@@ -238,31 +342,35 @@ struct WIPRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if layout.showRefs {
-                Spacer().frame(width: layout.refsWidth + 7)
-            }
-            if layout.showGraph {
-                Canvas { ctx, size in
-                    let x = laneX(column)
-                    let mid = size.height / 2
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: mid + nodeRadius))
-                    line.addLine(to: CGPoint(x: x, y: size.height))
-                    ctx.stroke(line, with: .color(.secondary.opacity(0.8)), style: StrokeStyle(lineWidth: lineWidth, dash: [3, 3]))
-                    let r = CGRect(x: x - nodeRadius + 1, y: mid - nodeRadius + 1, width: 2 * nodeRadius - 2, height: 2 * nodeRadius - 2)
-                    ctx.stroke(Path(ellipseIn: r), with: .color(.secondary), style: StrokeStyle(lineWidth: 1.6, dash: [2.5, 2]))
+            ForEach(layout.columns) { col in
+                switch col {
+                case .graph:
+                    Canvas { ctx, size in
+                        let x = laneX(column)
+                        let mid = size.height / 2
+                        var line = Path()
+                        line.move(to: CGPoint(x: x, y: mid + nodeRadius))
+                        line.addLine(to: CGPoint(x: x, y: size.height))
+                        ctx.stroke(line, with: .color(.secondary.opacity(0.8)), style: StrokeStyle(lineWidth: lineWidth, dash: [3, 3]))
+                        let r = CGRect(x: x - nodeRadius + 1, y: mid - nodeRadius + 1, width: 2 * nodeRadius - 2, height: 2 * nodeRadius - 2)
+                        ctx.stroke(Path(ellipseIn: r), with: .color(.secondary), style: StrokeStyle(lineWidth: 1.6, dash: [2.5, 2]))
+                    }
+                    .frame(width: layout.graphWidth, height: rowHeight)
+                case .message:
+                    HStack(spacing: 10) {
+                        Text("// WIP").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                        if !status.unstaged.isEmpty { Label("\(status.unstaged.count)", systemImage: "pencil").foregroundStyle(Palette.modified) }
+                        if !status.staged.isEmpty { Label("\(status.staged.count)", systemImage: "checkmark.circle").foregroundStyle(Palette.added) }
+                        if !status.conflicted.isEmpty { Label("\(status.conflicted.count)", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.removed) }
+                    }
+                    .font(.system(size: 11.5))
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                default:
+                    Spacer().frame(width: layout.width(for: col) ?? 0)
                 }
-                .frame(width: layout.graphWidth + 7)
             }
-            HStack(spacing: 10) {
-                Text("// WIP").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
-                if !status.unstaged.isEmpty { Label("\(status.unstaged.count)", systemImage: "pencil").foregroundStyle(Palette.modified) }
-                if !status.staged.isEmpty { Label("\(status.staged.count)", systemImage: "checkmark.circle").foregroundStyle(Palette.added) }
-                if !status.conflicted.isEmpty { Label("\(status.conflicted.count)", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.removed) }
-            }
-            .font(.system(size: 11.5))
-            .padding(.leading, 8)
-            Spacer()
+            Spacer().frame(width: 24)
         }
         .frame(height: rowHeight)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1) }
@@ -281,39 +389,8 @@ struct CommitRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if layout.showRefs {
-                Spacer().frame(width: layout.refsWidth + 7)
-            }
-            if layout.showGraph {
-                GraphCell(row: row, isHead: row.refs.contains { $0.isCurrent || $0.kind == "head" }, showRefConnector: layout.showRefs)
-                    .frame(width: layout.graphWidth + 7, height: rowHeight)
-                    .clipped()
-            }
-            Text(row.summary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 8)
-                .padding(.trailing, 6)
-            if layout.showAuthor {
-                Text(row.author)
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 6)
-                    .frame(width: layout.authorWidth + 7, alignment: .leading)
-            }
-            if layout.showDate {
-                Text(Fmt.ago(row.time))
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 6)
-                    .frame(width: layout.dateWidth + 7, alignment: .leading)
-            }
-            if layout.showSha {
-                Text(row.shortId)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 6)
-                    .frame(width: layout.shaWidth + 7, alignment: .leading)
+            ForEach(layout.columns) { col in
+                cellView(for: col)
             }
             Spacer().frame(width: 24)
         }
@@ -324,30 +401,82 @@ struct CommitRow: View {
         .contentShape(Rectangle())
         .rowHighlight(selected: selected, tint: Palette.lane(row.color))
         .contextMenu { CommitMenu(store: store, row: row) }
-        // Keep expanded labels outside the commit menu's row-sized hit area.
-        .overlay(alignment: .leading) {
-            if layout.showRefs && !row.refs.isEmpty {
-                HStack(spacing: 0) {
+        .zIndex(refsExpanded ? 1 : 0)
+    }
+
+    @ViewBuilder
+    private func cellView(for col: GraphColumnID) -> some View {
+        switch col {
+        case .refs:
+            HStack(spacing: 0) {
+                if !row.refs.isEmpty {
                     RefPills(store: store, row: row, expanded: $refsExpanded)
                         .layoutPriority(1)
-                    if layout.showGraph {
+                    if layout.refsImmediatelyBeforeGraph {
                         Rectangle().fill(Palette.lane(row.color).opacity(0.75)).frame(height: 1.5).frame(minWidth: 4)
                             .allowsHitTesting(false)
                     }
                 }
-                .frame(width: layout.refsWidth + 7, alignment: .leading)
-                .padding(.leading, 8)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, layout.refsImmediatelyBeforeGraph ? 0 : 8)
+            .frame(width: layout.refsWidth, height: rowHeight, alignment: .leading)
+        case .graph:
+            GraphCell(
+                row: row,
+                isHead: row.refs.contains { $0.isCurrent || $0.kind == "head" },
+                showRefConnector: layout.refsImmediatelyBeforeGraph
+            )
+            .frame(width: layout.graphWidth, height: rowHeight)
+            .clipped()
+        case .message:
+            Text(row.summary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .author:
+            Text(row.author)
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(width: layout.authorWidth, alignment: .leading)
+        case .date:
+            Text(Fmt.ago(row.time))
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(width: layout.dateWidth, alignment: .leading)
+        case .sha:
+            Text(row.shortId)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(width: layout.shaWidth, alignment: .leading)
+        }
+    }
+
+    private var bandStartX: CGFloat {
+        var x: CGFloat = 0
+        for col in layout.columns {
+            if col == .graph {
+                return x + laneX(row.column)
+            }
+            if let w = layout.width(for: col) {
+                x += w
+            } else {
+                // Graph sits after the flexible message column; start tint from row left.
+                return 0
             }
         }
-        .zIndex(refsExpanded ? 1 : 0)
+        return 0
     }
 
     private var band: some View {
-        let start = (layout.showRefs ? layout.refsWidth + 7 : 0) + (layout.showGraph ? laneX(row.column) : 0)
+        let start = layout.showGraph ? bandStartX : 0
         let color = Palette.lane(row.color)
         return HStack(spacing: 0) {
             Color.clear.frame(width: start)
-            UnevenRoundedRectangle(topLeadingRadius: (rowHeight - 4) / 2, bottomLeadingRadius: (rowHeight - 4) / 2)
+            UnevenRoundedRectangle(topLeadingRadius: start > 0 ? (rowHeight - 4) / 2 : 0, bottomLeadingRadius: start > 0 ? (rowHeight - 4) / 2 : 0)
                 .fill(LinearGradient(
                     colors: [color.opacity(selected ? 0.28 : 0.08), color.opacity(selected ? 0.14 : 0.02)],
                     startPoint: .leading,

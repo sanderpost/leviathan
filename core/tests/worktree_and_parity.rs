@@ -313,10 +313,10 @@ fn checkout_auto_stash_unstash_and_delete_both_and_patch_and_drop_and_pin() {
     git(&r.dir, &["reset", "--hard", "HEAD"]);
     git(&r.dir, &["stash", "clear"]);
 
-    // Pin branch-a to lane 0 in graph even while HEAD is main.
+    // Pin branch-a to lane 0 in graph even while HEAD is main (keeping chronological date-order).
     let pinned = r.call("graph", json!({ "limit": 50, "pin_ref": "refs/heads/branch-a" }));
-    assert_eq!(pinned["rows"][0]["id"], ca);
-    assert_eq!(pinned["rows"][0]["column"], 0);
+    let pinned_row = pinned["rows"].as_array().unwrap().iter().find(|row| row["id"] == ca).unwrap();
+    assert_eq!(pinned_row["column"], 0);
 
     // Patch create & apply.
     let patch_file = r.tmp.path().join("test.patch");

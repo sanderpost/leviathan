@@ -4,7 +4,7 @@ import SwiftUI
 struct WorktreeSection: View {
     let store: RepoStore
     var filter: String = ""
-    @AppStorage("sidebarExpanded.worktrees") private var expanded = true
+    @Binding var isExpanded: Bool
 
     private func matches(_ w: WorktreeInfo) -> Bool {
         filter.isEmpty
@@ -16,27 +16,31 @@ struct WorktreeSection: View {
     var body: some View {
         let items = store.worktrees.filter(matches)
         let hasPrunable = store.worktrees.contains(where: \.prunable)
-        Section(isExpanded: $expanded) {
-            ForEach(items) { wt in
-                WorktreeRow(wt: wt, store: store)
-            }
-        } header: {
-            HStack {
-                Label("Worktrees", systemImage: "rectangle.stack")
-                Spacer()
+        AccordionSection(
+            title: "Worktrees",
+            icon: "rectangle.stack",
+            count: items.count,
+            isExpanded: $isExpanded
+        ) {
+            HStack(spacing: 4) {
                 if hasPrunable {
-                    Button { store.pruneWorktrees() } label: { Image(systemName: "trash.slash") }
-                        .buttonStyle(.borderless)
+                    Button { store.pruneWorktrees() } label: { Image(systemName: "trash.slash").font(.system(size: 10)) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                         .help("Prune stale worktrees")
                 }
                 Menu {
                     Button("New Worktree…") { store.openCreateWorktree() }
                     Button("Prune Stale Worktrees") { store.pruneWorktrees() }
-                } label: { Image(systemName: "plus") }
+                } label: { Image(systemName: "plus").font(.system(size: 10, weight: .semibold)) }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help("Worktree actions")
+            }
+        } content: {
+            ForEach(items) { wt in
+                WorktreeRow(wt: wt, store: store)
             }
         }
     }
@@ -84,7 +88,12 @@ private struct WorktreeRow: View {
                     .help(wt.prunableReason.map { "Prunable: \($0)" } ?? "Worktree folder is missing (prunable)")
             }
         }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 3)
+        .background(wt.isCurrent ? Palette.added.opacity(0.18) : .clear)
         .contentShape(Rectangle())
+        .rowHighlight()
         .onTapGesture(count: 2) {
             if !wt.isCurrent && !wt.prunable && !wt.bare {
                 store.openWorktree(wt.path)
