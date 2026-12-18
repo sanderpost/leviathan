@@ -176,16 +176,15 @@ struct GraphView: View {
                             case .compare(let from, let to): from == row.id || to == row.id
                             default: false
                             }
-                            CommitRow(store: store, row: row, selected: isSelected, layout: layout)
-                                .id(row.id)
-                                .onTapGesture {
-                                    focused = true
-                                    if NSEvent.modifierFlags.contains(.command), case .commit(let cur) = store.selection, cur != row.id {
-                                        store.compare(from: cur, to: row.id)
-                                    } else {
-                                        store.selectCommit(row.id)
-                                    }
+                            CommitRow(store: store, row: row, selected: isSelected, layout: layout) {
+                                focused = true
+                                if NSEvent.modifierFlags.contains(.command), case .commit(let cur) = store.selection, cur != row.id {
+                                    store.compare(from: cur, to: row.id)
+                                } else {
+                                    store.selectCommit(row.id)
                                 }
+                            }
+                            .id(row.id)
                         }
                         if store.hasMore, showGraph {
                             Button("Load more commits") { store.loadMore() }
@@ -385,6 +384,7 @@ struct CommitRow: View {
     let row: GraphRow
     let selected: Bool
     let layout: GraphLayout
+    let onSelect: () -> Void
     @State private var refsExpanded = false
 
     var body: some View {
@@ -396,12 +396,18 @@ struct CommitRow: View {
         }
         .font(.system(size: 12))
         .frame(height: rowHeight)
-        .background(alignment: .leading) { band }
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1) }
-        .contentShape(Rectangle())
+        .background {
+            ZStack(alignment: .leading) {
+                band
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onSelect)
+                    .contextMenu { CommitMenu(store: store, row: row) }
+            }
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1).allowsHitTesting(false) }
         .rowHighlight(selected: selected, tint: Palette.lane(row.color))
-        .contextMenu { CommitMenu(store: store, row: row) }
-        .zIndex(refsExpanded ? 1 : 0)
+        .zIndex(refsExpanded ? 100 : 0)
     }
 
     @ViewBuilder
@@ -429,29 +435,47 @@ struct CommitRow: View {
             )
             .frame(width: layout.graphWidth, height: rowHeight)
             .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+            .contextMenu { CommitMenu(store: store, row: row) }
         case .message:
             Text(row.summary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+                .contextMenu { CommitMenu(store: store, row: row) }
         case .author:
             Text(row.author)
                 .lineLimit(1)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(width: layout.authorWidth, alignment: .leading)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+                .contextMenu { CommitMenu(store: store, row: row) }
         case .date:
             Text(Fmt.ago(row.time))
                 .lineLimit(1)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(width: layout.dateWidth, alignment: .leading)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+                .contextMenu { CommitMenu(store: store, row: row) }
         case .sha:
             Text(row.shortId)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(width: layout.shaWidth, alignment: .leading)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+                .contextMenu { CommitMenu(store: store, row: row) }
         }
     }
 
@@ -548,33 +572,67 @@ struct RefPills: View {
         return out
     }
 
+    @State private var collapseTask: Task<Void, Never>?
+
     var body: some View {
         let all = pills
         if let first = all.first, all.count > 1 {
-            VStack(spacing: 1) {
-                if expanded {
-                    ForEach(all, id: \.self) { pill($0, stacked: true) }
+            HStack(spacing: 3) {
+                pill(first)
+                Text("+\(all.count - 1)")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 5)
+                    .frame(height: pillHeight)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.28)))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.75), lineWidth: 1))
+            }
+            .frame(height: pillHeight, alignment: .leading)
+            .opacity(expanded ? 0 : 1)
+            .onHover { inside in
+                if inside {
+                    collapseTask?.cancel()
+                    expanded = true
                 } else {
-                    HStack(spacing: 3) {
-                        pill(first)
-                        Text("+\(all.count - 1)")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 5)
-                            .frame(height: pillHeight)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.28)))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.75), lineWidth: 1))
+                    scheduleCollapse()
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if expanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(all, id: \.self) { pill($0, stacked: true) }
+                    }
+                    .padding(2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: .windowBackgroundColor))
+                            .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(color.opacity(0.65), lineWidth: 1)
+                    )
+                    .fixedSize(horizontal: true, vertical: true)
+                    .onHover { inside in
+                        if inside {
+                            collapseTask?.cancel()
+                        } else {
+                            scheduleCollapse()
+                        }
                     }
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .background(expanded ? Color(nsColor: .textBackgroundColor) : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .contentShape(Rectangle())
-            .onHover { expanded = $0 }
-            .frame(height: pillHeight, alignment: .top)
         } else if let first = all.first {
             pill(first)
+        }
+    }
+
+    private func scheduleCollapse() {
+        collapseTask?.cancel()
+        collapseTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            expanded = false
         }
     }
 
