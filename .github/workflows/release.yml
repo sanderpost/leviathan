@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-15
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_REPO: ${{ github.repository }}
