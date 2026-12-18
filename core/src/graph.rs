@@ -139,7 +139,6 @@ pub fn layout_with_primary(
                     colors.push(0);
                 }
                 if lanes[0].is_none() {
-                    let had_other = lanes.iter().any(|l| *l == Some(oid));
                     lanes[0] = Some(oid);
                     let c = *primary_color.get_or_insert_with(|| {
                         let c = next_color;
@@ -147,7 +146,7 @@ pub fn layout_with_primary(
                         c
                     });
                     colors[0] = c;
-                    (0, !had_other)
+                    (0, true)
                 } else if let Some(i) = lanes.iter().position(|l| *l == Some(oid)) {
                     (i, false)
                 } else {
@@ -515,6 +514,30 @@ mod tests {
         assert_eq!(l[1].0, 0, "primary tip anchors in lane 0");
         assert_eq!(l[2].0, 0, "primary parent stays in lane 0");
         assert_eq!(l[3].0, 0, "root stays in lane 0");
+        for w in l.windows(2) {
+            let mut below: Vec<usize> = w[0].3.iter().map(|e| e.to).collect();
+            let mut above: Vec<usize> = w[1].2.iter().map(|e| e.from).collect();
+            below.sort();
+            below.dedup();
+            above.sort();
+            above.dedup();
+            assert_eq!(below, above);
+        }
+    }
+
+    #[test]
+    fn primary_tip_with_newer_child_branches_has_no_phantom_top_edge() {
+        // Two newer side branches (6, 5) branch directly off primary tip (4 -> 1).
+        let c = vec![
+            (oid(6), vec![oid(4)]),
+            (oid(5), vec![oid(4)]),
+            (oid(4), vec![oid(1)]),
+            (oid(1), vec![]),
+        ];
+        let primary: std::collections::HashSet<Oid> = [oid(4), oid(1)].into_iter().collect();
+        let l = layout_with_primary(&c, &primary);
+        assert_eq!(l[2].0, 0, "primary tip anchors in lane 0");
+        assert!(!l[2].2.iter().any(|e| e.from == 0 && e.to == 0), "no phantom top stub on lane 0");
         for w in l.windows(2) {
             let mut below: Vec<usize> = w[0].3.iter().map(|e| e.to).collect();
             let mut above: Vec<usize> = w[1].2.iter().map(|e| e.from).collect();
