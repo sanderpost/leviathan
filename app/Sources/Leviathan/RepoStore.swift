@@ -2,18 +2,25 @@ import AppKit
 import Foundation
 import Observation
 
-enum Selection: Hashable { case wip, commit(String) }
+enum Selection: Hashable { case wip, commit(String), compare(from: String, to: String) }
 
 enum DiffSource: Hashable {
     case commit(id: String, file: String)
+    case compare(from: String, to: String, file: String)
     case unstaged(String)
     case staged(String)
 
     var file: String {
         switch self {
-        case .commit(_, let f), .unstaged(let f), .staged(let f): return f
+        case .commit(_, let f), .compare(_, _, let f), .unstaged(let f), .staged(let f): return f
         }
     }
+}
+
+struct DropBranchRequest: Identifiable {
+    let id = UUID()
+    let source: String
+    let target: String
 }
 
 enum CenterMode: Hashable { case graph, diff, blame(String), history(String), merge(String) }
@@ -84,6 +91,9 @@ final class RepoStore {
     var limit = 2000
     var status: StatusInfo?
     var refs: RefsInfo?
+    var worktrees: [WorktreeInfo] = []
+    var isLinkedWorktree = false
+    var commonGitDir: String?
     var submodules: [Submodule] = []
     var lfs: LFSInfo?
     var forge: ForgeStatus?
@@ -93,6 +103,7 @@ final class RepoStore {
 
     var selection: Selection?
     var detail: CommitDetail?
+    var compareResult: CompareResult?
     var center: CenterMode = .graph
     var diff: FileDiff?
     var diffSource: DiffSource?
@@ -102,13 +113,21 @@ final class RepoStore {
     var history: [HistoryEntry] = []
     var historySelection: String?
     var scrollTarget: String?
+    var ignoreWhitespace = false
 
     var search = ""
     var searchIDs: Set<String>?
+    var soloRefs: Set<String> = []
+    var hiddenRefs: Set<String> = []
+    var pinnedRef: String? = nil
+    var hasGraphFilter: Bool { !soloRefs.isEmpty || !hiddenRefs.isEmpty }
 
     var commitSummary = ""
     var commitBody = ""
     var amend = false
+    var commitNoVerify = false
+    /// nil = use git config `commit.gpgSign`; true = force `-S`; false = `--no-gpg-sign`.
+    var commitSign: Bool? = nil
 
     var busy = false
     var busyLabel = ""
@@ -117,12 +136,17 @@ final class RepoStore {
     var prompt: PromptRequest?
     var confirm: ConfirmRequest?
     var rebaseRequest: RebaseRequest?
+    var dropBranch: DropBranchRequest?
     var showCreatePR = false
+    var showCreateWorktree = false
+    var createWorktreePrefillRef: String?
+    var focusCommitTrigger = 0
+    var focusSidebarFilterTrigger = 0
 
     var undoStack: [UndoEntry] = []
     var redoStack: [UndoEntry] = []
 
-    /// Set by the window so the store can open other repositories (submodules) in a tab.
+    /// Set by the window so the store can open other repositories (submodules/worktrees) in a tab.
     @ObservationIgnored var openInNewTab: ((String) -> Void)?
     @ObservationIgnored private var watcher: FSWatcher?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -132,7 +156,13 @@ final class RepoStore {
     init(info: RepoInfo) {
         path = info.path
         name = info.name
-        watcher = FSWatcher(path: info.path) { [weak self] in self?.scheduleRefresh() }
+        isLinkedWorktree = info.isWorktree ?? false
+        commonGitDir = info.commonGitDir
+        var watchPaths = [info.path]
+        if isLinkedWorktree, let common = info.commonGitDir, !watchPaths.contains(common) {
+            watchPaths.append(common)
+        }
+        watcher = FSWatcher(paths: watchPaths) { [weak self] in self?.scheduleRefresh() }
         Task { await loadForge() }
     }
 
@@ -154,10 +184,21 @@ final class RepoStore {
         refreshing = true
         defer { refreshing = false }
         do {
-            async let g = Core.call("graph", p(["limit": limit]), as: GraphResult.self)
+            var graphParams: [String: Any] = ["limit": limit]
+            if !soloRefs.isEmpty { graphParams["include_refs"] = Array(soloRefs) }
+            if !hiddenRefs.isEmpty { graphParams["exclude_refs"] = Array(hiddenRefs) }
+            if let pinned = pinnedRef { graphParams["pin_ref"] = pinned }
+            let gParams = p(graphParams)
+            async let g = Core.call("graph", gParams, as: GraphResult.self)
             async let s = Core.call("status", p(), as: StatusInfo.self)
             async let r = Core.call("refs", p(), as: RefsInfo.self)
+            async let w = Core.call("worktree.list", p(), as: WorktreeList.self)
             let (graph, st, rf) = try await (g, s, r)
+            if let wl = try? await w {
+                worktrees = wl.worktrees
+                isLinkedWorktree = wl.isLinked
+                commonGitDir = wl.commonGitDir
+            }
             rows = graph.rows
             maxWidth = graph.maxWidth
             hasMore = graph.hasMore
@@ -177,7 +218,7 @@ final class RepoStore {
             if center == .diff, let src = diffSource {
                 switch src {
                 case .staged, .unstaged: await loadDiff(src)
-                case .commit: break
+                case .commit, .compare: break
                 }
             }
             if case .merge(let f) = center, !st.conflicted.contains(where: { $0.path == f }) { center = .graph }
@@ -208,13 +249,70 @@ final class RepoStore {
 
     func loadDiff(_ src: DiffSource) async {
         let hl = Prefs.highlight
+        let ws = ignoreWhitespace
         do {
             switch src {
-            case .commit(let id, let file): diff = try await Core.call("diff.commit", p(["id": id, "file": file, "highlight": hl]))
-            case .unstaged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": false, "highlight": hl]))
-            case .staged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": true, "highlight": hl]))
+            case .commit(let id, let file): diff = try await Core.call("diff.commit", p(["id": id, "file": file, "highlight": hl, "ignore_whitespace": ws]))
+            case .compare(let from, let to, let file): diff = try await Core.call("diff.compare", p(["from": from, "to": to, "file": file, "highlight": hl, "ignore_whitespace": ws]))
+            case .unstaged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": false, "highlight": hl, "ignore_whitespace": ws]))
+            case .staged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": true, "highlight": hl, "ignore_whitespace": ws]))
             }
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    func toggleIgnoreWhitespace() {
+        ignoreWhitespace.toggle()
+        if let src = diffSource { Task { await loadDiff(src) } }
+        if case .compare(let from, let to) = selection { Task { await loadCompare(from: from, to: to) } }
+    }
+
+    func compare(from: String, to: String) {
+        selection = .compare(from: from, to: to)
+        compareResult = nil
+        Task { await loadCompare(from: from, to: to) }
+    }
+
+    func swapCompare() {
+        if case .compare(let from, let to) = selection {
+            compare(from: to, to: from)
+        }
+    }
+
+    func loadCompare(from: String, to: String) async {
+        do {
+            compareResult = try await Core.call("compare", p(["from": from, "to": to, "ignore_whitespace": ignoreWhitespace]))
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func toggleSolo(_ fullName: String) {
+        if soloRefs.contains(fullName) {
+            soloRefs.remove(fullName)
+        } else {
+            hiddenRefs.remove(fullName)
+            soloRefs.insert(fullName)
+        }
+        Task { await refresh() }
+    }
+
+    func toggleHide(_ fullName: String) {
+        if hiddenRefs.contains(fullName) {
+            hiddenRefs.remove(fullName)
+        } else {
+            soloRefs.remove(fullName)
+            hiddenRefs.insert(fullName)
+        }
+        Task { await refresh() }
+    }
+
+    func clearGraphFilters() {
+        soloRefs.removeAll()
+        hiddenRefs.removeAll()
+        Task { await refresh() }
+    }
+
+    func togglePinRef(_ fullName: String) {
+        pinnedRef = pinnedRef == fullName ? nil : fullName
+        Task { await refresh() }
     }
 
     // MARK: Navigation
@@ -454,11 +552,25 @@ final class RepoStore {
         }
     }
 
-    func commit() {
+    func applyLines(_ action: String, file: String, hunk: Int, lines: [Int]) {
+        guard !lines.isEmpty else { return }
+        let sorted = Array(Set(lines)).sorted()
+        let count = sorted.count
+        let noun = count == 1 ? "line" : "\(count) lines"
+        if action == "discard" {
+            act("lines.discard", ["file": file, "hunk": hunk, "lines": sorted], label: "Discard \(noun)", success: "Discarded \(noun)", undo: restoreBackup)
+        } else {
+            act("lines.\(action)", ["file": file, "hunk": hunk, "lines": sorted], label: "\(action.capitalized) \(noun)", success: "\(action == "stage" ? "Staged" : "Unstaged") \(noun)")
+        }
+    }
+
+    func commit(andPush: Bool = false) {
         let msg = [commitSummary, commitBody].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let wasAmend = amend
         let prev = headID
-        act("commit", ["message": msg, "amend": amend], label: wasAmend ? "Amend" : "Commit", success: wasAmend ? "Amended commit" : "Committed",
+        var params: [String: Any] = ["message": msg, "amend": amend, "no_verify": commitNoVerify]
+        if let sign = commitSign { params["sign"] = sign }
+        act("commit", params, label: wasAmend ? "Amend" : "Commit", success: wasAmend ? "Amended commit" : "Committed",
             undo: { out in
                 guard let prev else { return nil }
                 var steps = [Step("reset", ["target": prev, "mode": "soft"])]
@@ -472,6 +584,7 @@ final class RepoStore {
             self.commitBody = ""
             self.amend = false
             if self.status?.isDirty == false, let first = self.rows.first { self.selectCommit(first.id) }
+            if andPush { self.push() }
         }
     }
 
@@ -488,7 +601,31 @@ final class RepoStore {
     // MARK: Branches
 
     func checkout(_ b: BranchInfo) {
-        act("checkout", ["target": b.name, "remote": b.remote != nil], label: "Checkout", success: "Checked out \(b.name)", undo: restoreCheckout(headRef))
+        if let wt = b.worktreePath {
+            openWorktree(wt)
+            return
+        }
+        let prev = headRef
+        let target = b.name
+        let isRemote = b.remote != nil
+        Task {
+            guard let out = await run("checkout", ["target": target, "remote": isRemote, "auto_stash": true], label: "Checkout", success: "Checked out \(target)") else { return }
+            if out.stashed == true {
+                if out.reapplied == true {
+                    showToast("Checked out \(target) (stashed & reapplied local changes)")
+                } else {
+                    showToast("Checked out \(target) — local changes conflicted on reapply and were kept in Stashes")
+                }
+            }
+            if let prev {
+                let restore = restoreCheckout(prev)
+                if let steps = restore(out), !steps.isEmpty {
+                    undoStack.append(UndoEntry(label: "Checkout", undo: steps, redo: Step("checkout", ["target": target, "remote": isRemote, "auto_stash": true]), rebuild: restore))
+                    if undoStack.count > 50 { undoStack.removeFirst() }
+                    redoStack.removeAll()
+                }
+            }
+        }
     }
     func checkoutCommit(_ id: String) {
         ask("Check out this commit?", "You will be in 'detached HEAD' state. Create a branch to keep any commits you make.", confirm: "Checkout") {
@@ -545,9 +682,78 @@ final class RepoStore {
             }
         }
     }
-    func merge(_ target: String) {
+    func deleteBranchBoth(local: BranchInfo, remote: BranchInfo) {
+        guard let remoteName = remote.remote else { return }
+        ask(
+            "Delete \(local.name) and \(remote.name)?",
+            "Deletes the local branch '\(local.name)' and deletes '\(remote.name)' on \(remoteName) for everyone.",
+            confirm: "Delete Both"
+        ) {
+            Task {
+                if await self.run("branch.delete_both", ["local": local.name, "remote": remoteName, "remote_branch": remote.name, "force": false], label: "Delete local & remote branch", success: "Deleted \(local.name) and \(remote.name)") == nil {
+                    self.errorMessage = nil
+                    self.ask("Force delete \(local.name) and \(remote.name)?", "The local branch is not fully merged. Force delete locally and delete on \(remoteName)?", confirm: "Force Delete Both") {
+                        self.act("branch.delete_both", ["local": local.name, "remote": remoteName, "remote_branch": remote.name, "force": true], label: "Delete local & remote branch", success: "Deleted \(local.name) and \(remote.name)")
+                    }
+                }
+            }
+        }
+    }
+    func editCommitMessage(_ row: GraphRow) {
+        if row.id == headID {
+            Task {
+                let d: CommitDetail? = try? await Core.call("commit.detail", p(["id": row.id]))
+                let summary = d?.summary ?? row.summary
+                let body = d?.body ?? ""
+                prompt = PromptRequest(
+                    title: "Edit Commit Message",
+                    message: "Amends HEAD (\(row.shortId)) with the updated message.",
+                    fields: [
+                        PromptField(label: "Summary", value: summary),
+                        PromptField(label: "Description", value: body, placeholder: "Optional body"),
+                    ],
+                    confirm: "Save Message"
+                ) { f, _ in
+                    let msg = [f[0], f[1]].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    guard !msg.isEmpty else { return }
+                    let prev = self.headID
+                    self.act("commit", ["message": msg, "amend": true], label: "Edit commit message", success: "Updated commit message", undo: self.restoreHead(prev, mode: "soft"))
+                }
+            }
+        } else {
+            interactiveRebase(from: row)
+        }
+    }
+    func dropCommit(_ row: GraphRow) {
+        ask("Drop commit \(row.shortId)?", "\"\(row.summary)\"\n\nRewrites branch history to remove this commit. You can undo this.", confirm: "Drop Commit") {
+            self.act("commit.drop", ["id": row.id], label: "Drop commit", success: "Dropped \(row.shortId)", undo: self.restoreHead(self.headID))
+        }
+    }
+    func createPatchFromCommit(_ row: GraphRow) {
+        let panel = NSSavePanel()
+        panel.title = "Create Patch from Commit"
+        panel.nameFieldStringValue = "\(row.shortId).patch"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        act("patch.create", ["id": row.id, "dest": url.path], label: "Create patch", success: "Saved patch to \(url.lastPathComponent)")
+    }
+    func applyPatch() {
+        let panel = NSOpenPanel()
+        panel.title = "Apply Patch"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        act("patch.apply", ["file": url.path], label: "Apply patch", success: "Applied patch \(url.lastPathComponent)")
+    }
+    func merge(_ target: String, mode: String = "default") {
         let cur = status?.branch ?? "HEAD"
-        act("merge", ["target": target], label: "Merge", success: "Merged \(target) into \(cur)", undo: restoreHead(headID))
+        let success: String = switch mode {
+        case "ff-only": "Fast-forwarded \(cur) to \(target)"
+        case "squash": "Squashed \(target) into staging (ready to commit)"
+        case "no-ff": "Merged \(target) into \(cur) (merge commit)"
+        default: "Merged \(target) into \(cur)"
+        }
+        act("merge", ["target": target, "mode": mode], label: "Merge", success: success, undo: mode == "squash" ? nil : restoreHead(headID))
     }
     func rebase(onto: String) {
         let cur = status?.branch ?? "HEAD"
@@ -581,8 +787,12 @@ final class RepoStore {
 
     // MARK: Commits
 
-    func cherryPick(_ id: String) { act("cherry_pick", ["id": id], label: "Cherry-pick", success: "Cherry-picked \(id.prefix(7))", undo: restoreHead(headID)) }
-    func revert(_ id: String) { act("revert", ["id": id], label: "Revert", success: "Reverted \(id.prefix(7))", undo: restoreHead(headID)) }
+    func cherryPick(_ id: String, noCommit: Bool = false) {
+        act("cherry_pick", ["id": id, "no_commit": noCommit], label: "Cherry-pick", success: noCommit ? "Cherry-picked \(id.prefix(7)) into working tree" : "Cherry-picked \(id.prefix(7))", undo: noCommit ? nil : restoreHead(headID))
+    }
+    func revert(_ id: String, noCommit: Bool = false) {
+        act("revert", ["id": id, "no_commit": noCommit], label: "Revert", success: noCommit ? "Reverted \(id.prefix(7)) into working tree" : "Reverted \(id.prefix(7))", undo: noCommit ? nil : restoreHead(headID))
+    }
     func reset(_ id: String, mode: String) {
         let cur = status?.branch ?? "HEAD"
         let run = { self.act("reset", ["target": id, "mode": mode], label: "Reset", success: "Reset \(cur) to \(id.prefix(7)) (\(mode))", undo: self.restoreHead(self.headID, mode: "soft")) }
@@ -590,14 +800,17 @@ final class RepoStore {
             ask("Hard reset \(cur) to \(id.prefix(7))?", "All uncommitted changes will be lost. Undo restores the branch position, not uncommitted work.", confirm: "Reset Hard", action: run)
         } else { run() }
     }
-    func newTag(at id: String) {
+    func newTag(at id: String, annotated: Bool = false) {
         prompt = PromptRequest(
-            title: "Create Tag",
+            title: annotated ? "Create Annotated Tag" : "Create Tag",
             message: "At \(id.prefix(10))",
-            fields: [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message (optional, makes it annotated)")],
+            fields: annotated
+                ? [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message", placeholder: "Release notes")]
+                : [PromptField(label: "Name", placeholder: "v1.0.0"), PromptField(label: "Message (optional, makes it annotated)")],
             confirm: "Create Tag"
         ) { f, _ in
-            self.act("tag.create", ["name": f[0], "target": id, "message": f[1]], label: "Create tag", success: "Created tag \(f[0])") { _ in
+            let msg = annotated && f[1].isEmpty ? f[0] : f[1]
+            self.act("tag.create", ["name": f[0], "target": id, "message": msg], label: "Create tag", success: "Created tag \(f[0])") { _ in
                 [Step("tag.delete", ["name": f[0]])]
             }
         }
@@ -640,10 +853,25 @@ final class RepoStore {
         guard let s = refs?.stashes.first else { showToast("No stashes"); return }
         stashOp("pop", s)
     }
+    func branchFromStash(_ s: StashInfo) {
+        prompt = PromptRequest(
+            title: "Create Branch from Stash",
+            message: "Creates a new branch from stash@{\(s.index)} and drops the stash if it applies cleanly.",
+            fields: [PromptField(label: "Branch name", placeholder: "feature/from-stash")],
+            confirm: "Create Branch"
+        ) { f, _ in
+            guard !f[0].isEmpty else { return }
+            self.act("stash.branch", ["name": f[0], "index": s.index], label: "Branch from stash", success: "Created branch \(f[0]) from stash@{\(s.index)}")
+        }
+    }
 
     // MARK: Remote
 
-    func fetch() { act("fetch", label: "Fetch", success: "Fetched all remotes", then: { Task { await self.loadPRs() } }) }
+    func fetch(remote: String? = nil) {
+        var params: [String: Any] = [:]
+        if let remote { params["remote"] = remote }
+        act("fetch", params, label: "Fetch", success: remote.map { "Fetched \($0)" } ?? "Fetched all remotes", then: { Task { await self.loadPRs() } })
+    }
     func pull(_ mode: String = "merge") { act("pull", ["mode": mode], label: "Pull", undo: restoreHead(headID)) }
     func push(force: Bool = false) {
         if force {
@@ -660,11 +888,118 @@ final class RepoStore {
             Task { await self.loadForge() }
         }
     }
+    func editRemoteURL(_ r: RemoteInfo) {
+        let oldURL = r.url ?? ""
+        prompt = PromptRequest(title: "Edit URL for \(r.name)", fields: [PromptField(label: "URL", value: oldURL, placeholder: "git@github.com:owner/repo.git")], confirm: "Save") { f, _ in
+            guard !f[0].isEmpty else { return }
+            self.act("remote.set_url", ["name": r.name, "url": f[0]], label: "Update remote URL", success: "Updated URL for \(r.name)") { _ in
+                oldURL.isEmpty ? nil : [Step("remote.set_url", ["name": r.name, "url": oldURL])]
+            }
+        }
+    }
     func removeRemote(_ r: RemoteInfo) {
         ask("Remove remote \(r.name)?", "Its remote-tracking branches will be removed locally.", confirm: "Remove") {
             self.act("remote.remove", ["name": r.name], label: "Remove remote", success: "Removed \(r.name)") { _ in
                 r.url.map { [Step("remote.add", ["name": r.name, "url": $0])] }
             }
+        }
+    }
+
+    // MARK: Worktrees
+
+    func worktree(forBranch fullName: String) -> WorktreeInfo? {
+        worktrees.first { !$0.isMain && $0.branch == fullName }
+    }
+
+    func openCreateWorktree(prefill ref: String? = nil) {
+        createWorktreePrefillRef = ref
+        showCreateWorktree = true
+    }
+
+    func openWorktree(_ wtPath: String) {
+        openInNewTab?(wtPath)
+    }
+
+    func createWorktree(dest: String, target: String?, newBranch: String?, detach: Bool, noTrack: Bool, openAfter: Bool) {
+        var params: [String: Any] = ["dest": dest, "detach": detach, "no_track": noTrack]
+        if let target, !target.isEmpty { params["target"] = target }
+        if let newBranch, !newBranch.isEmpty { params["new_branch"] = newBranch }
+        Task {
+            guard let out = await run("worktree.add", params, label: "Create worktree", success: "Created worktree \(dest.fileName)") else { return }
+            if openAfter {
+                openWorktree(out.path ?? dest)
+            }
+        }
+    }
+
+    func lockWorktree(_ wt: WorktreeInfo) {
+        prompt = PromptRequest(
+            title: "Lock Worktree",
+            message: "Prevents \(wt.name) from being pruned or removed without force.",
+            fields: [PromptField(label: "Reason (optional)", placeholder: "e.g. Mounted on external drive")],
+            confirm: "Lock"
+        ) { f, _ in
+            var params: [String: Any] = ["target": wt.path]
+            if !f[0].isEmpty { params["reason"] = f[0] }
+            self.act("worktree.lock", params, label: "Lock worktree", success: "Locked \(wt.name)")
+        }
+    }
+
+    func unlockWorktree(_ wt: WorktreeInfo) {
+        act("worktree.unlock", ["target": wt.path], label: "Unlock worktree", success: "Unlocked \(wt.name)")
+    }
+
+    func pruneWorktrees() {
+        act("worktree.prune", label: "Prune worktrees", success: "Pruned stale worktrees")
+    }
+
+    func removeWorktree(_ wt: WorktreeInfo, deleteBranch: Bool = false) {
+        let title = deleteBranch && wt.branchShort != nil
+            ? "Remove worktree \(wt.name) and delete branch \(wt.branchShort!)?"
+            : "Remove worktree \(wt.name)?"
+        let msg = deleteBranch && wt.branchShort != nil
+            ? "Deletes the working directory at \(wt.path) and permanently deletes local branch '\(wt.branchShort!)'."
+            : "Deletes the working directory at \(wt.path). Its branch will remain intact."
+        ask(title, msg, confirm: deleteBranch ? "Remove & Delete Branch" : "Remove Worktree") {
+            Task {
+                self.busy = true
+                self.busyLabel = "Remove worktree"
+                do {
+                    _ = try await Core.call("worktree.remove", self.p(["target": wt.path, "force": false, "delete_branch": deleteBranch]), as: OpOutput.self)
+                    self.busy = false
+                    self.showToast(deleteBranch ? "Removed worktree & deleted branch" : "Removed worktree \(wt.name)")
+                    await self.refresh()
+                } catch {
+                    self.busy = false
+                    let m = error.localizedDescription
+                    let lower = m.lowercased()
+                    if lower.contains("locked") || lower.contains("modified or untracked") || lower.contains("submodules") {
+                        self.ask("Force remove worktree \(wt.name)?", "\(m)\n\nForce removing will override locks and discard uncommitted changes in that worktree.", confirm: "Force Remove") {
+                            self.act("worktree.remove", ["target": wt.path, "force": true, "delete_branch": deleteBranch], label: "Force remove worktree", success: "Removed worktree \(wt.name)")
+                        }
+                    } else {
+                        self.errorMessage = m
+                        await self.refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Drag and drop
+
+    func handleBranchDrop(source: String, target: String) {
+        guard source != target else { return }
+        dropBranch = DropBranchRequest(source: source, target: target)
+    }
+
+    func handleBranchDropOnRemote(branch: String, remote: String) {
+        if branch == status?.branch {
+            push()
+        } else {
+            act("checkout", ["target": branch, "remote": false], label: "Checkout & Push", success: "Checked out \(branch)", then: {
+                self.push()
+            })
         }
     }
 
@@ -777,7 +1112,7 @@ final class FSWatcher {
     private var stream: FSEventStreamRef?
     private let onChange: @MainActor () -> Void
 
-    init(path: String, onChange: @escaping @MainActor () -> Void) {
+    init(paths: [String], onChange: @escaping @MainActor () -> Void) {
         self.onChange = onChange
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
@@ -790,7 +1125,7 @@ final class FSWatcher {
             if relevant { MainActor.assumeIsolated { me.onChange() } }
         }
         let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
-        stream = FSEventStreamCreate(nil, callback, &ctx, [path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.4, flags)
+        stream = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.4, flags)
         if let stream {
             FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
             FSEventStreamStart(stream)

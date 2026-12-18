@@ -59,17 +59,18 @@ Set these [Actions secrets](https://github.com/sanderpost/leviathan/settings/sec
 
 | Area | What's there |
 | --- | --- |
-| Repos | Open, clone, init, recent list, auto-refresh via FSEvents |
-| Commit graph | Lane layout computed in Rust, colored lanes, merge nodes, author initials, branch/tag pills (local + remote merged), `// WIP` row, keyboard ↑/↓, load more |
-| Staging | Unstaged / staged lists, stage/unstage/discard file, **stage / unstage / discard individual hunks**, stage all |
-| Commit | Summary + description, 72-char counter, amend (prefills message), ⌘↩. Runs real `git commit`, so hooks and GPG/SSH signing work |
-| Diffs | Unified and split views, line numbers, binary/large-file handling, rename detection |
-| Branches | Create (at HEAD/any commit), checkout (double-click; remote branches auto-track), rename, delete (local / remote, force fallback), set upstream, ahead/behind counts |
-| Merge / rebase | Merge into current, rebase current onto, cherry-pick, revert, reset soft/mixed/hard |
+| Repos | Open, clone, init, recent list, auto-refresh via FSEvents (worktree-aware: watches common `.git` dir too) |
+| Worktrees | List main & linked worktrees, create (new branch, existing branch, or detached HEAD), open in tab, lock with reason / unlock, prune stale worktrees, remove (with double-force fallback for locked/dirty worktrees & optional delete branch), branch-checked-out-in-worktree badges on sidebar & graph pills |
+| Commit graph | Lane layout computed in Rust, colored lanes, merge nodes, author initials, branch/tag/remote/worktree pills, `// WIP` row, Solo / Hide branch filtering, ⌘-click two commits to compare, keyboard ↑/↓, load more |
+| Staging | Unstaged / staged lists, stage/unstage/discard file, **hunk & line-level stage / unstage / discard** (click/shift-click gutter lines), stage all, unstage all |
+| Commit | Summary + description, 72-char counter, amend (prefills message), skip hooks (`--no-verify`), GPG/SSH signing status & override (`-S` / `--no-gpg-sign`), Commit (`⌘↩`) and Commit & Push (`⇧⌘↩`) |
+| Diffs | Unified and split views, ignore-whitespace toggle, line numbers, binary/large-file handling, rename detection |
+| Branches | Create (at HEAD/any commit), checkout (double-click; remote branches auto-track; branches checked out in another worktree open that worktree), rename, delete (local / remote, force fallback), set upstream, ahead/behind counts, drag-and-drop onto branches (merge/ff/rebase) or remotes (push) |
+| Merge / rebase | Merge into current (default, `--ff-only`, `--no-ff`, `--squash`), rebase current onto, cherry-pick & revert (with `--no-commit` option), reset soft/mixed/hard |
 | Conflicts | Banner for in-progress merge/rebase/cherry-pick/revert with Continue/Abort; per-file Ours/Theirs/Mark resolved |
-| Remotes | Fetch all (prune), pull (merge / ff-only / rebase), push (auto `-u` for new branches, force-with-lease), add/remove remotes |
-| Stash & tags | Stash (with message / untracked), apply, pop, drop; create lightweight/annotated tags, push, delete |
-| Code insight | **Blame** with per-hunk author/date/summary and an age heatmap, **file history** (follows renames) with diff per revision, commit **search** by message/author/SHA |
+| Remotes | Fetch all (prune) or fetch single remote, pull (merge / ff-only / rebase), push (auto `-u` for new branches, force-with-lease), add / edit URL / remove remotes |
+| Stash & tags | Stash (with message / untracked), apply, pop, drop, create branch from stash; create lightweight/annotated tags, push, delete |
+| Code insight | **Blame** with per-hunk author/date/summary and an age heatmap, **file history** (follows renames) with diff per revision, **compare two revisions** (commits or branches), commit **search** by message/author/SHA |
 | Interactive rebase | Right-click a commit → *Interactive Rebase from Here…*: drag to reorder, pick / reword / squash / fixup / drop, edit messages, validation before start (autostash) |
 | Undo / redo | ⌥⌘Z / ⇧⌥⌘Z and toolbar buttons for commit, amend, merge commits, merge, rebase, pull, cherry-pick, revert, checkout, branch/tag delete, stash drop and discards (discarded files are backed up for 7 days in `~/Library/Application Support/Leviathan/backups`) |
 | Pull requests | GitHub via `gh`, GitLab via `glab` (detected from the remote, uses their existing login): list with draft/review state, PR badges on branches, check out, open in browser, create (pushes first) |

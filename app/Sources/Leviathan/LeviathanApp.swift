@@ -41,23 +41,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct RepoStoreKey: FocusedValueKey { typealias Value = RepoStore }
-struct OpenRepoKey: FocusedValueKey { typealias Value = () -> Void }
+struct TabManagerKey: FocusedValueKey { typealias Value = TabManager }
 
 extension FocusedValues {
     var repoStore: RepoStore? {
         get { self[RepoStoreKey.self] }
         set { self[RepoStoreKey.self] = newValue }
     }
-    var openRepo: (() -> Void)? {
-        get { self[OpenRepoKey.self] }
-        set { self[OpenRepoKey.self] = newValue }
+    var tabManager: TabManager? {
+        get { self[TabManagerKey.self] }
+        set { self[TabManagerKey.self] = newValue }
     }
-}
-
-/// Identifies one tab. The path is restored when the app relaunches.
-struct WindowRequest: Codable, Hashable {
-    var id = UUID()
-    var path: String?
 }
 
 @main
@@ -67,13 +61,10 @@ struct LeviathanApp: App {
         SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
-        WindowGroup("Leviathan", id: "repo", for: WindowRequest.self) { $request in
-            RootView(request: $request)
-        } defaultValue: {
-            WindowRequest()
+        Window("Leviathan", id: "main") {
+            RootView()
         }
         .windowToolbarStyle(.unified(showsTitle: true))
-        .handlesExternalEvents(matching: [])
         .commands {
             CommandGroup(after: .appInfo) {
                 if let updater {
@@ -89,16 +80,29 @@ struct LeviathanApp: App {
 
 struct RepoCommands: Commands {
     @FocusedValue(\.repoStore) var store
-    @FocusedValue(\.openRepo) var openRepo
-    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.tabManager) var tabs
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("New Tab") { openWindow(id: "repo", value: WindowRequest()) }
+            Button("New Tab") { tabs?.newTab() }
                 .keyboardShortcut("t")
-            Button("Open Repository…") { openRepo?() }
+            Button("Open Repository…") { tabs?.pickFolder(inNewTab: true) }
                 .keyboardShortcut("o")
-                .disabled(openRepo == nil)
+                .disabled(tabs == nil)
+            Button("Close Tab") {
+                if let id = tabs?.activeID { tabs?.closeTab(id) }
+            }
+            .keyboardShortcut("w")
+            .disabled(tabs == nil)
+            Divider()
+            Button("Previous Tab") { tabs?.selectRelative(-1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Next Tab") { tabs?.selectRelative(1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            ForEach(0..<9, id: \.self) { idx in
+                Button("Tab \(idx + 1)") { tabs?.selectIndex(idx) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+            }
         }
         CommandMenu("Repository") {
             Button(store?.undoStack.last.map { "Undo \($0.label)" } ?? "Undo Git Action") { store?.undo() }
@@ -115,13 +119,18 @@ struct RepoCommands: Commands {
             Button("Push") { store?.push() }.keyboardShortcut("u", modifiers: [.command, .shift])
             Divider()
             Button("New Branch…") { store?.newBranch() }.keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("New Worktree…") { store?.openCreateWorktree() }.keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Prune Stale Worktrees") { store?.pruneWorktrees() }
             Button("Create Pull Request…") { store?.showCreatePR = true }
                 .disabled(store?.forge?.authenticated != true)
             Button("Stash…") { store?.stash() }.keyboardShortcut("s", modifiers: [.command, .shift])
             Button("Pop Latest Stash") { store?.popLatest() }
             Divider()
             Button("Stage All") { store?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Unstage All") { store?.unstageAll() }.keyboardShortcut("u", modifiers: [.command, .option])
             Button("Show Working Changes") { store?.selectWIP() }.keyboardShortcut("0")
+            Button("Focus Commit Message") { store?.selectWIP(); store?.focusCommitTrigger += 1 }.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("Filter Sidebar") { store?.focusSidebarFilterTrigger += 1 }.keyboardShortcut("f", modifiers: [.command, .option])
             Divider()
             Button("Add Submodule…") { store?.addSubmodule() }
             Button("Track Files with Git LFS…") { store?.lfsTrack() }.disabled(store?.lfs?.installed != true)
@@ -140,84 +149,37 @@ enum Recents {
     static func remove(_ path: String) { UserDefaults.standard.set(all.filter { $0 != path }, forKey: key) }
 }
 
-/// Which window shows which repository, so a repo is only ever open in one tab.
-@MainActor enum OpenRepos {
-    private final class Weak { weak var window: NSWindow?; init(_ w: NSWindow) { window = w } }
-    private static var map: [String: Weak] = [:]
-
-    static func window(for path: String) -> NSWindow? {
-        guard let w = map[path]?.window, w.isVisible else { map[path] = nil; return nil }
-        return w
-    }
-    static func register(_ path: String, _ window: NSWindow?) { if let window { map[path] = Weak(window) } }
-    static func unregister(_ path: String, _ window: NSWindow?) { if map[path]?.window === window { map[path] = nil } }
-}
-
-/// Makes every window join one native tab group, so repos open as tabs.
-struct WindowTabbing: NSViewRepresentable {
-    var onWindow: (NSWindow) -> Void = { _ in }
-
-    final class Probe: NSView {
-        var onWindow: (NSWindow) -> Void = { _ in }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            onWindow(window)
-            window.tabbingMode = .preferred
-            window.tabbingIdentifier = "LeviathanRepository"
-            // Windows SwiftUI has already shown don't join a group on their own: merge explicitly.
-            DispatchQueue.main.async {
-                guard window.tabbedWindows?.count ?? 1 <= 1 else { return }
-                let host = NSApp.windows.first { other in
-                    other !== window && other.isVisible && other.tabbingIdentifier == window.tabbingIdentifier
-                }
-                host?.addTabbedWindow(window, ordered: .above)
-                window.makeKeyAndOrderFront(nil)
-            }
-        }
-    }
-    func makeNSView(context: Context) -> NSView {
-        let p = Probe()
-        p.onWindow = onWindow
-        return p
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
 @MainActor private var handledLaunchArgument = false
 
 struct RootView: View {
-    @Binding var request: WindowRequest
-    @State private var store: RepoStore?
-    @State private var error: String?
-    @State private var hostWindow: NSWindow?
-    @Environment(\.openWindow) private var openWindow
+    @State private var tabs = TabManager()
 
     var body: some View {
-        Group {
-            if let store {
-                RepoView(store: store) {
-                    OpenRepos.unregister(store.path, hostWindow)
-                    self.store = nil
-                    request.path = nil
+        VStack(spacing: 0) {
+            RepoTabBar(manager: tabs)
+            Group {
+                if let store = tabs.activeStore {
+                    RepoView(store: store) {
+                        tabs.newTab()
+                    }
+                    .id(store.path)
+                } else {
+                    WelcomeView(
+                        open: { path in Task { await tabs.openRepo(path, inNewTab: false) } },
+                        openInNewTab: { path in Task { await tabs.openRepo(path, inNewTab: true) } },
+                        pick: { tabs.pickFolder(inNewTab: false) }
+                    )
+                    .navigationTitle("Leviathan")
+                    .navigationSubtitle("")
                 }
-                .id(store.path)
-            } else {
-                WelcomeView(open: { path in Task { await open(path) } }, openInNewTab: { openWindow(id: "repo", value: WindowRequest(path: $0)) }, pick: pickFolder)
-                    .navigationTitle("New Tab")
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 1080, minHeight: 660)
-        .background(WindowTabbing { hostWindow = $0 })
-        .onDisappear { if let store { OpenRepos.unregister(store.path, hostWindow) } }
         .task {
-            if AppDelegate.openInTab == nil {
-                AppDelegate.openInTab = { p in openWindow(id: "repo", value: WindowRequest(path: p)) }
-                for p in AppDelegate.pendingOpens { openWindow(id: "repo", value: WindowRequest(path: p)) }
-                AppDelegate.pendingOpens = []
+            AppDelegate.openInTab = { p in
+                Task { await tabs.openRepo(p, inNewTab: true) }
             }
-            guard store == nil else { return }
-            // `open Leviathan.app --args /path/to/repo` opens that repository directly.
             var isDir: ObjCBool = false
             var launchArg: String?
             if !handledLaunchArgument, let arg = CommandLine.arguments.dropFirst().last(where: { !$0.hasPrefix("-") }),
@@ -225,52 +187,16 @@ struct RootView: View {
                 handledLaunchArgument = true
                 launchArg = arg
             }
-            if let path = request.path {
-                await open(path)
-                if let launchArg, URL(fileURLWithPath: launchArg).standardized.path != URL(fileURLWithPath: path).standardized.path {
-                    openWindow(id: "repo", value: WindowRequest(path: launchArg))
-                }
-            } else if let launchArg {
-                await open(launchArg)
+            await tabs.restoreSavedTabs(launchArg: launchArg)
+            for p in AppDelegate.pendingOpens {
+                await tabs.openRepo(p, inNewTab: true)
             }
+            AppDelegate.pendingOpens = []
         }
-        .focusedSceneValue(\.repoStore, store)
-        .focusedSceneValue(\.openRepo, pickFolder)
-        .alert("Could not open repository", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+        .focusedSceneValue(\.repoStore, tabs.activeStore)
+        .focusedSceneValue(\.tabManager, tabs)
+        .alert("Could not open repository", isPresented: Binding(get: { tabs.error != nil }, set: { if !$0 { tabs.error = nil } })) {
             Button("OK", role: .cancel) {}
-        } message: { Text(error ?? "") }
-    }
-
-    private func pickFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Open Repository"
-        if panel.runModal() == .OK, let url = panel.url { Task { await open(url.path) } }
-    }
-
-    @MainActor
-    private func open(_ path: String) async {
-        do {
-            let info: RepoInfo = try await Core.call("repo.open", ["path": path])
-            for _ in 0..<20 where hostWindow == nil { try? await Task.sleep(for: .milliseconds(25)) }
-            if let existing = OpenRepos.window(for: info.path), existing !== hostWindow {
-                // Already open in another tab: show that one; drop this tab if it was empty.
-                existing.makeKeyAndOrderFront(nil)
-                if store == nil { hostWindow?.close() }
-                return
-            }
-            Recents.add(info.path)
-            if let old = store { OpenRepos.unregister(old.path, hostWindow) }
-            OpenRepos.register(info.path, hostWindow)
-            let s = RepoStore(info: info)
-            s.openInNewTab = { p in openWindow(id: "repo", value: WindowRequest(path: p)) }
-            store = s
-            request.path = info.path
-            await s.refresh()
-        } catch {
-            self.error = error.localizedDescription
-            request.path = nil
-        }
+        } message: { Text(tabs.error ?? "") }
     }
 }

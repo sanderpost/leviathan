@@ -8,6 +8,7 @@ struct InspectorView: View {
             switch store.selection {
             case .wip: WorkingTreePanel(store: store)
             case .commit: CommitDetailPanel(store: store)
+            case .compare: ComparePanel(store: store)
             case nil: ContentUnavailableView("Nothing selected", systemImage: "point.3.connected.trianglepath.dotted", description: Text("Select a commit or your work in progress."))
             }
         }
@@ -161,21 +162,72 @@ struct FileRow: View {
 
 struct CommitComposer: View {
     @Bindable var store: RepoStore
+    @FocusState private var summaryFocused: Bool
+
+    private var effectiveSigned: Bool {
+        store.commitSign ?? (store.status?.gpgSign ?? false)
+    }
+
+    private var canCommit: Bool {
+        let stagedCount = store.status?.staged.count ?? 0
+        return !store.busy && (store.amend || (stagedCount > 0 && !store.commitSummary.trimmingCharacters(in: .whitespaces).isEmpty))
+    }
 
     var body: some View {
         let stagedCount = store.status?.staged.count ?? 0
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Commit").font(.headline)
+                if effectiveSigned {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(Palette.added)
+                        .help(store.commitSign == true ? "Signing enabled for this commit (-S)" : "Commit signing enabled by git config")
+                }
+                if store.commitNoVerify {
+                    Text("no-verify")
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Palette.modified.opacity(0.25)))
+                        .help("Git hooks will be skipped (--no-verify)")
+                }
                 Spacer()
-                Toggle("Amend previous commit", isOn: $store.amend)
+                Toggle("Amend", isOn: $store.amend)
                     .toggleStyle(.checkbox)
                     .font(.callout)
                     .onChange(of: store.amend) { _, _ in store.prefillAmend() }
+                Menu {
+                    Toggle("Skip Git Hooks (--no-verify)", isOn: $store.commitNoVerify)
+                    Divider()
+                    Button {
+                        store.commitSign = nil
+                    } label: {
+                        Label("Signing: Git Config Default (\(store.status?.gpgSign == true ? "On" : "Off"))", systemImage: store.commitSign == nil ? "checkmark" : "")
+                    }
+                    Button {
+                        store.commitSign = true
+                    } label: {
+                        Label("Sign Commit (-S)", systemImage: store.commitSign == true ? "checkmark" : "")
+                    }
+                    Button {
+                        store.commitSign = false
+                    } label: {
+                        Label("Do Not Sign (--no-gpg-sign)", systemImage: store.commitSign == false ? "checkmark" : "")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Commit options (hooks, GPG/SSH signing)")
             }
             HStack(alignment: .firstTextBaseline) {
                 TextField("Summary", text: $store.commitSummary)
                     .textFieldStyle(.roundedBorder)
+                    .focused($summaryFocused)
+                    .onChange(of: store.focusCommitTrigger) { _, _ in summaryFocused = true }
                 Text("\(72 - store.commitSummary.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(store.commitSummary.count > 72 ? Palette.removed : .secondary)
@@ -190,20 +242,109 @@ struct CommitComposer: View {
                 .overlay(alignment: .topLeading) {
                     if store.commitBody.isEmpty { Text("Description").foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
                 }
-            Button {
-                store.commit()
-            } label: {
-                Text(store.amend ? "Amend Previous Commit" : stagedCount == 0 ? "Stage changes to commit" : "Commit changes to \(stagedCount) file\(stagedCount == 1 ? "" : "s")")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 6) {
+                Button {
+                    store.commit(andPush: false)
+                } label: {
+                    Text(store.amend ? "Amend Commit" : stagedCount == 0 ? "Stage changes to commit" : "Commit \(stagedCount) file\(stagedCount == 1 ? "" : "s")")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.added)
+                .controlSize(.large)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canCommit)
+                .help("Commit (⌘↩)")
+
+                Button {
+                    store.commit(andPush: true)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(!canCommit || store.status?.branch == nil)
+                .help("Commit & Push (⇧⌘↩)")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Palette.added)
-            .controlSize(.large)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(store.busy || (!store.amend && (stagedCount == 0 || store.commitSummary.trimmingCharacters(in: .whitespaces).isEmpty)))
-            .help("⌘↩")
         }
         .padding(12)
+    }
+}
+
+// MARK: - Revision comparison
+
+struct ComparePanel: View {
+    let store: RepoStore
+
+    var body: some View {
+        if let cmp = store.compareResult {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("Compare Revisions", systemImage: "arrow.left.arrow.right")
+                            .font(.headline)
+                        Spacer()
+                        Button { store.swapCompare() } label: { Label("Swap", systemImage: "arrow.up.arrow.down") }
+                            .controlSize(.small)
+                            .help("Swap base and target revisions")
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("Base").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+                            Button(cmp.fromShortId) { store.jumpToCommit(cmp.fromId) }
+                                .buttonStyle(.link)
+                                .font(.system(.callout, design: .monospaced))
+                            Text(cmp.fromSummary).font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 6) {
+                            Text("Target").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+                            Button(cmp.toShortId) { store.jumpToCommit(cmp.toId) }
+                                .buttonStyle(.link)
+                                .font(.system(.callout, design: .monospaced))
+                            Text(cmp.toSummary).font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.4)))
+
+                    Divider()
+                    let adds = cmp.files.reduce(0) { $0 + $1.additions }
+                    let dels = cmp.files.reduce(0) { $0 + $1.deletions }
+                    HStack {
+                        Text("\(cmp.files.count) changed file\(cmp.files.count == 1 ? "" : "s")").font(.headline)
+                        Spacer()
+                        Text("+\(adds)").foregroundStyle(Palette.added)
+                        Text("−\(dels)").foregroundStyle(Palette.removed)
+                    }
+                    .font(.callout.monospacedDigit())
+
+                    if cmp.files.isEmpty {
+                        EmptyHint(text: "No differences between these revisions")
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(cmp.files) { file in
+                                CommitFileRow(
+                                    file: file,
+                                    selected: store.center == .diff && store.diffSource == .compare(from: cmp.fromId, to: cmp.toId, file: file.path)
+                                ) {
+                                    store.openDiff(.compare(from: cmp.fromId, to: cmp.toId, file: file.path))
+                                }
+                                .contextMenu {
+                                    Button("Blame") { store.openBlame(file.path) }
+                                    Button("File History") { store.openHistory(file.path) }
+                                    Button("Copy Path") { store.copy(file.path) }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 

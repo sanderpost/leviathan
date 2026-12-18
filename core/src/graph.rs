@@ -22,6 +22,8 @@ pub struct RefLabel {
     /// head | local | remote | tag
     pub kind: String,
     pub is_current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -43,11 +45,12 @@ pub struct GraphRow {
 
 pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
     let mut map: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+    let wt_map = crate::worktree::branch_worktree_map(repo);
     let head = repo.head().ok();
     let head_name = head.as_ref().and_then(|h| h.name().map(String::from));
     if repo.head_detached().unwrap_or(false) {
         if let Some(oid) = head.as_ref().and_then(|h| h.target()) {
-            map.entry(oid).or_default().push(RefLabel { name: "HEAD".into(), kind: "head".into(), is_current: true });
+            map.entry(oid).or_default().push(RefLabel { name: "HEAD".into(), kind: "head".into(), is_current: true, worktree_path: None });
         }
     }
     for r in repo.references()? {
@@ -65,7 +68,8 @@ pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
         };
         let oid = match r.peel_to_commit() { Ok(c) => c.id(), Err(_) => continue };
         let is_current = head_name.as_deref() == Some(name.as_str());
-        map.entry(oid).or_default().push(RefLabel { name: short, kind: kind.into(), is_current });
+        let worktree_path = if kind == "local" { wt_map.get(&name).cloned() } else { None };
+        map.entry(oid).or_default().push(RefLabel { name: short, kind: kind.into(), is_current, worktree_path });
     }
     for v in map.values_mut() {
         let rank = |l: &RefLabel| match (l.is_current, l.kind.as_str()) {
@@ -79,9 +83,18 @@ pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
     Ok(map)
 }
 
-fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>) -> usize {
-    if let Some(i) = lanes.iter().position(|l| l.is_none()) {
-        i
+fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>, min_slot: usize) -> usize {
+    if lanes.len() > min_slot {
+        if let Some(rel) = lanes[min_slot..].iter().position(|l| l.is_none()) {
+            return min_slot + rel;
+        }
+    }
+    while lanes.len() <= min_slot {
+        lanes.push(None);
+        colors.push(0);
+    }
+    if lanes[min_slot].is_none() {
+        min_slot
     } else {
         lanes.push(None);
         colors.push(0);
@@ -91,21 +104,71 @@ fn free_slot(lanes: &mut Vec<Option<Oid>>, colors: &mut Vec<usize>) -> usize {
 
 /// Lays out commits (already in display order) into lanes.
 pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<(usize, usize, Vec<Edge>, Vec<Edge>)> {
+    layout_with_primary(commits, &std::collections::HashSet::new())
+}
+
+/// Lays out commits in display order while keeping commits in `primary_chain`
+/// (e.g. HEAD or a pinned branch's first-parent chain) anchored in lane 0.
+pub fn layout_with_primary(
+    commits: &[(Oid, Vec<Oid>)],
+    primary_chain: &std::collections::HashSet<Oid>,
+) -> Vec<(usize, usize, Vec<Edge>, Vec<Edge>)> {
     let mut lanes: Vec<Option<Oid>> = Vec::new();
     let mut colors: Vec<usize> = Vec::new();
     let mut next_color = 0usize;
     let mut out = Vec::with_capacity(commits.len());
+    let mut remaining_primary = commits.iter().filter(|(o, _)| primary_chain.contains(o)).count();
+    let mut primary_color: Option<usize> = None;
 
     for (oid, parents) in commits {
         let oid = *oid;
-        let (col, fresh) = match lanes.iter().position(|l| *l == Some(oid)) {
-            Some(i) => (i, false),
-            None => {
-                let i = free_slot(&mut lanes, &mut colors);
-                lanes[i] = Some(oid);
-                colors[i] = next_color;
-                next_color += 1;
-                (i, true)
+        let is_primary = primary_chain.contains(&oid);
+        if is_primary && remaining_primary > 0 {
+            remaining_primary -= 1;
+        }
+        let reserve_zero = remaining_primary > 0 || is_primary;
+
+        let (col, fresh) = if is_primary {
+            let existing_zero = lanes.first().copied().flatten() == Some(oid);
+            if existing_zero {
+                (0, false)
+            } else {
+                // Ensure lane 0 exists and is available (or holds oid).
+                if lanes.is_empty() {
+                    lanes.push(None);
+                    colors.push(0);
+                }
+                if lanes[0].is_none() {
+                    let had_other = lanes.iter().any(|l| *l == Some(oid));
+                    lanes[0] = Some(oid);
+                    let c = *primary_color.get_or_insert_with(|| {
+                        let c = next_color;
+                        next_color += 1;
+                        c
+                    });
+                    colors[0] = c;
+                    (0, !had_other)
+                } else if let Some(i) = lanes.iter().position(|l| *l == Some(oid)) {
+                    (i, false)
+                } else {
+                    let i = free_slot(&mut lanes, &mut colors, 0);
+                    lanes[i] = Some(oid);
+                    colors[i] = next_color;
+                    next_color += 1;
+                    (i, true)
+                }
+            }
+        } else {
+            match lanes.iter().position(|l| *l == Some(oid)) {
+                Some(i) => (i, false),
+                None => {
+                    let min_slot = if reserve_zero { 1 } else { 0 };
+                    let i = free_slot(&mut lanes, &mut colors, min_slot);
+                    lanes[i] = Some(oid);
+                    colors[i] = next_color;
+                    next_color += 1;
+                    (i, true)
+                }
             }
         };
         let color = colors[col];
@@ -134,10 +197,6 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<(usize, usize, Vec<Edge>, Vec<
         if parents.is_empty() {
             lanes[col] = None;
         } else {
-            // First parent continues straight down this lane. If another lane
-            // already expects that commit, keep both: they meet at the branch
-            // point, where the side lane corners in. Joining here instead would
-            // bend the branch at the child.
             lanes[col] = Some(parents[0]);
             bottom.push(Edge { from: col, to: col, color });
             for p in &parents[1..] {
@@ -147,7 +206,8 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<(usize, usize, Vec<Edge>, Vec<
                         bottom.push(Edge { from: col, to: j, color: colors[j] });
                     }
                 } else {
-                    let j = free_slot(&mut lanes, &mut colors);
+                    let min_slot = if reserve_zero && !primary_chain.contains(p) { 1 } else { 0 };
+                    let j = free_slot(&mut lanes, &mut colors, min_slot);
                     lanes[j] = Some(*p);
                     colors[j] = next_color;
                     next_color += 1;
@@ -209,12 +269,50 @@ pub fn group_branches(commits: &[(Oid, Vec<Oid>)], first_tip: Option<Oid>) -> Ve
     order
 }
 
-pub fn graph(repo: &Repository, limit: usize) -> Result<Value> {
+pub fn graph(
+    repo: &Repository,
+    limit: usize,
+    include_refs: &[String],
+    exclude_refs: &[String],
+    pin_ref: Option<&str>,
+) -> Result<Value> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    let _ = walk.push_head();
-    for g in ["refs/heads", "refs/remotes", "refs/tags"] {
-        let _ = walk.push_glob(g);
+    if !include_refs.is_empty() {
+        for r in include_refs {
+            if walk.push_ref(r).is_err() {
+                if let Ok(obj) = repo.revparse_single(r) {
+                    if let Ok(c) = obj.peel_to_commit() {
+                        let _ = walk.push(c.id());
+                    }
+                }
+            }
+        }
+    } else if exclude_refs.is_empty() {
+        let _ = walk.push_head();
+        for g in ["refs/heads", "refs/remotes", "refs/tags"] {
+            let _ = walk.push_glob(g);
+        }
+    } else {
+        let excluded: std::collections::HashSet<&str> = exclude_refs.iter().map(String::as_str).collect();
+        let head_name = repo.head().ok().and_then(|h| h.name().map(String::from));
+        if head_name.as_deref().map_or(true, |n| !excluded.contains(n)) {
+            let _ = walk.push_head();
+        }
+        if let Ok(refs) = repo.references() {
+            for r in refs.flatten() {
+                let Some(name) = r.name() else { continue };
+                if !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/") || name.starts_with("refs/tags/")) {
+                    continue;
+                }
+                if excluded.contains(name) {
+                    continue;
+                }
+                if let Ok(c) = r.peel_to_commit() {
+                    let _ = walk.push(c.id());
+                }
+            }
+        }
     }
 
     let mut commits = Vec::new();
@@ -229,12 +327,26 @@ pub fn graph(repo: &Repository, limit: usize) -> Result<Value> {
         commits.push(c);
     }
 
+    // Keep commits in exact topological date-order (Sort::TOPOLOGICAL | Sort::TIME, matching
+    // GitKraken's `rev-list --date-order`) so newer commits always appear higher in the graph,
+    // while anchoring the pinned branch (or HEAD) first-parent chain in lane 0.
     let shape: Vec<(Oid, Vec<Oid>)> = commits.iter().map(|c| (c.id(), c.parent_ids().collect())).collect();
     let head = repo.head().ok().and_then(|h| h.target());
-    let order = group_branches(&shape, head);
-    let commits: Vec<_> = order.iter().map(|&i| commits[i].clone()).collect();
-    let shape: Vec<(Oid, Vec<Oid>)> = order.iter().map(|&i| shape[i].clone()).collect();
-    let laid = layout(&shape);
+    let pinned = pin_ref
+        .and_then(|r| repo.revparse_single(r).ok())
+        .and_then(|o| o.peel_to_commit().ok())
+        .map(|c| c.id());
+    let primary_tip = pinned.or(head);
+    let parent_map: HashMap<Oid, Option<Oid>> = shape.iter().map(|(id, ps)| (*id, ps.first().copied())).collect();
+    let mut primary_chain = std::collections::HashSet::new();
+    let mut cur = primary_tip;
+    while let Some(oid) = cur {
+        if !primary_chain.insert(oid) {
+            break;
+        }
+        cur = parent_map.get(&oid).copied().flatten();
+    }
+    let laid = layout_with_primary(&shape, &primary_chain);
     let refs = ref_labels(repo)?;
 
     let mut max_width = 1;
@@ -377,6 +489,32 @@ mod tests {
             (oid(1), vec![]),
         ];
         let l = layout(&c);
+        for w in l.windows(2) {
+            let mut below: Vec<usize> = w[0].3.iter().map(|e| e.to).collect();
+            let mut above: Vec<usize> = w[1].2.iter().map(|e| e.from).collect();
+            below.sort();
+            below.dedup();
+            above.sort();
+            above.dedup();
+            assert_eq!(below, above);
+        }
+    }
+
+    #[test]
+    fn primary_chain_stays_in_lane_zero_even_below_newer_branch() {
+        // Newer feature tip (5) sits above primary chain (4 -> 2 -> 1) in date-order.
+        let c = vec![
+            (oid(5), vec![oid(2)]), // newer side branch
+            (oid(4), vec![oid(2)]), // primary tip (older than 5)
+            (oid(2), vec![oid(1)]), // shared base on primary chain
+            (oid(1), vec![]),
+        ];
+        let primary: std::collections::HashSet<Oid> = [oid(4), oid(2), oid(1)].into_iter().collect();
+        let l = layout_with_primary(&c, &primary);
+        assert_eq!(l[0].0, 1, "newer side branch takes lane 1 while lane 0 is reserved");
+        assert_eq!(l[1].0, 0, "primary tip anchors in lane 0");
+        assert_eq!(l[2].0, 0, "primary parent stays in lane 0");
+        assert_eq!(l[3].0, 0, "root stays in lane 0");
         for w in l.windows(2) {
             let mut below: Vec<usize> = w[0].3.iter().map(|e| e.to).collect();
             let mut above: Vec<usize> = w[1].2.iter().map(|e| e.from).collect();

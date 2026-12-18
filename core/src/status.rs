@@ -99,6 +99,7 @@ pub fn status(repo: &Repository) -> Result<Value> {
     }
     let state = state_name(repo.state());
     let prepared_message = if state != "clean" { repo.message().ok() } else { None };
+    let gpg_sign = repo.config().ok().and_then(|c| c.get_bool("commit.gpgsign").ok()).unwrap_or(false);
 
     Ok(json!({
         "staged": staged,
@@ -111,6 +112,7 @@ pub fn status(repo: &Repository) -> Result<Value> {
         "ahead": ahead,
         "behind": behind,
         "prepared_message": prepared_message,
+        "gpg_sign": gpg_sign,
     }))
 }
 

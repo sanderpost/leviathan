@@ -5,30 +5,57 @@ import SwiftUI
 struct PullRequestSection: View {
     let store: RepoStore
     let forge: ForgeStatus
-    @AppStorage("sidebarExpanded.pullRequests") private var expanded = true
+    @AppStorage("sidebarExpanded.pullRequests") private var expanded = false
 
     var body: some View {
-        Section(isExpanded: $expanded) {
+        AccordionSection(
+            title: forge.noun + "s",
+            icon: "arrow.triangle.pull",
+            count: store.prs.count,
+            isExpanded: $expanded
+        ) {
+            HStack(spacing: 4) {
+                if store.prLoading { ProgressView().controlSize(.mini) }
+                Button { Task { await store.loadPRs() } } label: { Image(systemName: "arrow.clockwise").font(.system(size: 10)) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Refresh")
+                Button { store.showCreatePR = true } label: { Image(systemName: "plus").font(.system(size: 10, weight: .semibold)) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Create \(forge.noun)")
+                    .disabled(forge.authenticated != true)
+            }
+        } content: {
             if forge.installed != true {
                 Hint(text: "Install the \(forge.name) CLI to see \(forge.noun.lowercased())s:", code: "brew install \(forge.cli ?? "gh")")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
             } else if forge.authenticated != true {
-                Hint(text: "Sign in to \(forge.name) from Terminal:", code: "\(forge.cli ?? "gh") auth login")
-                Button("Check Again") { Task { await store.loadForge() } }.controlSize(.small)
+                VStack(alignment: .leading, spacing: 6) {
+                    Hint(text: "Sign in to \(forge.name) from Terminal:", code: "\(forge.cli ?? "gh") auth login")
+                    Button("Check Again") { Task { await store.loadForge() } }.controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
             } else if let err = store.prError {
                 Text(err).font(.caption).foregroundStyle(Palette.removed).lineLimit(4)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
             } else if store.prs.isEmpty {
-                Text(store.prLoading ? "Loading…" : "No open \(forge.noun.lowercased())s").font(.callout).foregroundStyle(.secondary)
+                Text(store.prLoading ? "Loading…" : "No open \(forge.noun.lowercased())s")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
             } else {
-                ForEach(store.prs) { pr in PullRequestRow(store: store, pr: pr) }
-            }
-        } header: {
-            HStack {
-                Label(forge.noun + "s", systemImage: "arrow.triangle.pull")
-                Spacer()
-                if store.prLoading { ProgressView().controlSize(.mini) }
-                Button { Task { await store.loadPRs() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh")
-                Button { store.showCreatePR = true } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("Create \(forge.noun)")
-                    .disabled(forge.authenticated != true)
+                ForEach(store.prs) { pr in
+                    PullRequestRow(store: store, pr: pr)
+                        .padding(.leading, 14)
+                        .padding(.trailing, 10)
+                        .padding(.vertical, 3)
+                        .rowHighlight()
+                }
             }
         }
     }
@@ -160,18 +187,35 @@ struct CreatePRSheet: View {
 
 struct SubmoduleSection: View {
     let store: RepoStore
-    @AppStorage("sidebarExpanded.submodules") private var expanded = true
+    @AppStorage("sidebarExpanded.submodules") private var expanded = false
 
     var body: some View {
-        Section(isExpanded: $expanded) {
+        AccordionSection(
+            title: "Submodules",
+            icon: "shippingbox",
+            count: store.submodules.count,
+            isExpanded: $expanded
+        ) {
+            Menu {
+                Button("Update All (init + recursive)") { store.updateSubmodule(nil) }
+                Button("Sync URLs") { store.syncSubmodules() }
+                Divider()
+                Button("Add Submodule…") { store.addSubmodule() }
+            } label: { Image(systemName: "ellipsis.circle").font(.system(size: 10)) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        } content: {
             ForEach(store.submodules) { s in
                 HStack(spacing: 6) {
-                    Image(systemName: icon(s.state)).foregroundStyle(color(s.state)).font(.system(size: 11))
-                    Text(s.path).lineLimit(1)
+                    Image(systemName: icon(s.state)).foregroundStyle(color(s.state)).font(.system(size: 11)).frame(width: 14)
+                    Text(s.path).font(.system(size: 12)).lineLimit(1)
                     Spacer()
-                    if let h = s.workdirId ?? s.headId { Text(String(h.prefix(7))).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary) }
+                    if let h = s.workdirId ?? s.headId { Text(String(h.prefix(7))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary) }
                 }
+                .padding(.leading, 14)
+                .padding(.trailing, 10)
+                .frame(height: 22)
                 .contentShape(Rectangle())
+                .rowHighlight()
                 .onTapGesture(count: 2) { store.openSubmodule(s) }
                 .help(help(s))
                 .contextMenu {
@@ -180,18 +224,6 @@ struct SubmoduleSection: View {
                     if let u = s.url { Button("Copy URL") { store.copy(u) } }
                     Button("Reveal in Finder") { store.reveal(s.path) }
                 }
-            }
-        } header: {
-            HStack {
-                Label("Submodules", systemImage: "shippingbox")
-                Spacer()
-                Menu {
-                    Button("Update All (init + recursive)") { store.updateSubmodule(nil) }
-                    Button("Sync URLs") { store.syncSubmodules() }
-                    Divider()
-                    Button("Add Submodule…") { store.addSubmodule() }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
         }
     }
@@ -230,17 +262,44 @@ struct SubmoduleSection: View {
 struct LFSSection: View {
     let store: RepoStore
     let info: LFSInfo
-    @AppStorage("sidebarExpanded.lfs") private var expanded = true
+    @AppStorage("sidebarExpanded.lfs") private var expanded = false
 
     var body: some View {
-        Section(isExpanded: $expanded) {
+        AccordionSection(
+            title: "Git LFS",
+            icon: "externaldrive.badge.icloud",
+            count: info.files.count,
+            isExpanded: $expanded
+        ) {
+            if info.installed {
+                Menu {
+                    Button("Track Pattern…") { store.lfsTrack() }
+                    Divider()
+                    Button("Pull LFS Objects") { store.lfsOp("pull") }
+                    Button("Fetch LFS Objects") { store.lfsOp("fetch") }
+                    Button("Prune Old Objects") { store.lfsOp("prune") }
+                    Divider()
+                    Button("Install LFS Hooks in This Repo") { store.lfsOp("install") }
+                } label: { Image(systemName: "ellipsis.circle").font(.system(size: 10)) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
+        } content: {
             if !info.installed {
                 Hint(text: "This repo uses Git LFS but it isn't installed:", code: "brew install git-lfs")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
             }
             ForEach(info.patterns, id: \.self) { p in
-                Label(p, systemImage: "doc.badge.arrow.up")
-                    .lineLimit(1)
-                    .contextMenu { Button("Stop Tracking") { store.lfsUntrack(p) }.disabled(!info.installed) }
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.badge.arrow.up").font(.system(size: 10.5)).foregroundStyle(.secondary).frame(width: 14)
+                    Text(p).font(.system(size: 12)).lineLimit(1)
+                    Spacer()
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 10)
+                .frame(height: 22)
+                .rowHighlight()
+                .contextMenu { Button("Stop Tracking") { store.lfsUntrack(p) }.disabled(!info.installed) }
             }
             if info.installed {
                 let missing = info.files.filter { !$0.downloaded }.count
@@ -250,23 +309,8 @@ struct LFSSection: View {
                     Spacer()
                     if missing > 0 { Button("Pull") { store.lfsOp("pull") }.controlSize(.mini) }
                 }
-            }
-        } header: {
-            HStack {
-                Label("Git LFS", systemImage: "externaldrive.badge.icloud")
-                Spacer()
-                if info.installed {
-                    Menu {
-                        Button("Track Pattern…") { store.lfsTrack() }
-                        Divider()
-                        Button("Pull LFS Objects") { store.lfsOp("pull") }
-                        Button("Fetch LFS Objects") { store.lfsOp("fetch") }
-                        Button("Prune Old Objects") { store.lfsOp("prune") }
-                        Divider()
-                        Button("Install LFS Hooks in This Repo") { store.lfsOp("install") }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
             }
         }
     }

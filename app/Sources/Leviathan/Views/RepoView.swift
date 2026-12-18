@@ -11,6 +11,9 @@ struct RepoView: View {
         } detail: {
             VStack(spacing: 0) {
                 if let st = store.status, st.state != "clean" { OperationBanner(store: store, state: st.state) }
+                if store.hasGraphFilter {
+                    GraphFilterBanner(solo: store.soloRefs.count, hidden: store.hiddenRefs.count) { store.clearGraphFilters() }
+                }
                 if let ids = store.searchIDs { SearchBanner(count: ids.count) { store.search = ""; store.searchIDs = nil } }
                 HSplitView {
                     CenterView(store: store)
@@ -41,6 +44,32 @@ struct RepoView: View {
         .sheet(item: $store.prompt) { PromptSheet(request: $0) }
         .sheet(item: $store.rebaseRequest) { InteractiveRebaseSheet(store: store, request: $0) }
         .sheet(isPresented: $store.showCreatePR) { CreatePRSheet(store: store) }
+        .sheet(isPresented: $store.showCreateWorktree) { CreateWorktreeSheet(store: store, prefillRef: store.createWorktreePrefillRef) }
+        .confirmationDialog(
+            store.dropBranch.map { "Drop \($0.source) onto \($0.target)" } ?? "",
+            isPresented: Binding(get: { store.dropBranch != nil }, set: { if !$0 { store.dropBranch = nil } }),
+            presenting: store.dropBranch
+        ) { req in
+            let cur = store.status?.branch
+            if cur == req.target {
+                Button("Merge \(req.source) into \(req.target)") { store.merge(req.source) }
+                Button("Fast-Forward \(req.target) to \(req.source)") { store.merge(req.source, mode: "ff-only") }
+                Button("Rebase \(req.target) onto \(req.source)") { store.rebase(onto: req.source) }
+            } else if cur == req.source {
+                Button("Merge \(req.target) into \(req.source)") { store.merge(req.target) }
+                Button("Rebase \(req.source) onto \(req.target)") { store.rebase(onto: req.target) }
+            } else {
+                Button("Check Out \(req.target) & Merge \(req.source)") {
+                    if let b = store.refs?.local.first(where: { $0.name == req.target }) {
+                        store.act("checkout", ["target": b.name, "remote": false], label: "Checkout") { _ in nil } then: {
+                            store.merge(req.source)
+                        }
+                    }
+                }
+                Button("Compare \(req.source) ↔ \(req.target)") { store.compare(from: req.source, to: req.target) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.scheduleRefresh() }
     }
 
@@ -48,6 +77,7 @@ struct RepoView: View {
         guard let st = store.status else { return "" }
         let base = st.branch ?? "detached HEAD"
         var parts = [base]
+        if store.isLinkedWorktree { parts.append("worktree") }
         if st.ahead > 0 { parts.append("↑\(st.ahead)") }
         if st.behind > 0 { parts.append("↓\(st.behind)") }
         return parts.joined(separator: "  ")
@@ -149,6 +179,31 @@ struct SearchBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(Color.accentColor.opacity(0.12))
+    }
+}
+
+struct GraphFilterBanner: View {
+    let solo: Int
+    let hidden: Int
+    let clear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+            Text(summary).font(.callout)
+            Spacer()
+            Button("Show All Branches", action: clear)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Palette.renamed.opacity(0.14))
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        if solo > 0 { parts.append("Soloing \(solo) branch\(solo == 1 ? "" : "es")") }
+        if hidden > 0 { parts.append("Hiding \(hidden) branch\(hidden == 1 ? "" : "es")") }
+        return parts.joined(separator: " · ")
     }
 }
 
