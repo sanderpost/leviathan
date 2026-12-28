@@ -5,6 +5,17 @@ import SwiftUI
 
 enum Selection: Hashable { case wip, commit(String), compare(from: String, to: String) }
 
+enum DiffLayout: String {
+    case hunk, inline, split
+
+    static var preferred: Self {
+        if let raw = UserDefaults.standard.string(forKey: "diffLayout"), let layout = Self(rawValue: raw) {
+            return layout
+        }
+        return UserDefaults.standard.object(forKey: "diffSplit") as? Bool == false ? .hunk : .split
+    }
+}
+
 enum DiffSource: Hashable {
     case commit(id: String, file: String)
     case compare(from: String, to: String, file: String)
@@ -24,7 +35,7 @@ struct DropBranchRequest: Identifiable {
     let target: String
 }
 
-enum CenterMode: Hashable { case graph, diff, blame(String), history(String), merge(String) }
+enum CenterMode: Hashable { case graph, reflog, diff, blame(String), history(String), merge(String) }
 
 struct PromptField: Identifiable {
     let id = UUID()
@@ -105,8 +116,15 @@ final class RepoStore {
     var selection: Selection?
     var detail: CommitDetail?
     var compareResult: CompareResult?
-    var center: CenterMode = .graph
+    var center: CenterMode = .graph {
+        didSet { if center == .graph { reflogRef = nil } }
+    }
+    var reflogRef: String?
+    var reflogRevision = 0
+    var reflogLimit = 500
     var diff: FileDiff?
+    private(set) var diffLayout = DiffLayout.preferred
+    private var diffRequest = 0
     var diffSource: DiffSource?
     /// Diff to return to from Blame or History. History previews replace `diffSource`.
     var viewerDiff: DiffSource?
@@ -170,9 +188,12 @@ final class RepoStore {
         "stash.pop", "stash.apply",
     ]
 
-    init(info: RepoInfo) {
-        path = info.path
-        name = info.name
+    init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+
+    func start(info: RepoInfo) {
         isLinkedWorktree = info.isWorktree ?? false
         commonGitDir = info.commonGitDir
         var watchPaths = [info.path]
@@ -258,6 +279,7 @@ final class RepoStore {
             hasMore = graph.hasMore
             status = st
             refs = rf
+            if reflogRef != nil { reflogRevision += 1 }
             if let rejected = pushRejectedBranch, st.branch != rejected {
                 clearPushRejected()
             }
@@ -268,13 +290,24 @@ final class RepoStore {
             }
             if selection == nil { selection = st.isDirty ? .wip : rows.first.map { .commit($0.id) } }
             // A selected commit that left history (undo, rebase, reset) falls back to HEAD.
-            if case .commit(let id) = selection, !rows.contains(where: { $0.id == id }), refs?.stashes.contains(where: { $0.target == id }) != true {
+            if reflogRef == nil, case .commit(let id) = selection, !rows.contains(where: { $0.id == id }), refs?.stashes.contains(where: { $0.target == id }) != true {
                 selection = (st.headId ?? rows.first?.id).map { .commit($0) }
             }
             if case .commit(let id) = selection, detail?.id != id { await loadDetail(id) }
             if center == .diff, let src = diffSource {
                 switch src {
-                case .staged, .unstaged: await loadDiff(src)
+                case .staged, .unstaged:
+                    let file = src.file
+                    let staged = st.staged.contains { $0.path == file }
+                    let unstaged = st.unstaged.contains { $0.path == file }
+                    // Follow a file that moved sides, but keep the chosen side for partial staging.
+                    let next = staged == unstaged ? src : (staged ? .staged(file) : .unstaged(file))
+                    if next != src {
+                        diff = nil
+                        diffSource = next
+                        viewerDiff = next
+                    }
+                    await loadDiff(next)
                 case .commit, .compare: break
                 }
             }
@@ -306,25 +339,56 @@ final class RepoStore {
     }
 
     func loadDetail(_ id: String) async {
-        do { detail = try await Core.call("commit.detail", p(["id": id])) } catch { errorMessage = error.localizedDescription }
-    }
-
-    func loadDiff(_ src: DiffSource) async {
-        let hl = Prefs.highlight
-        let ws = ignoreWhitespace
         do {
-            switch src {
-            case .commit(let id, let file): diff = try await Core.call("diff.commit", p(["id": id, "file": file, "highlight": hl, "ignore_whitespace": ws]))
-            case .compare(let from, let to, let file): diff = try await Core.call("diff.compare", p(["from": from, "to": to, "file": file, "highlight": hl, "ignore_whitespace": ws]))
-            case .unstaged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": false, "highlight": hl, "ignore_whitespace": ws]))
-            case .staged(let file): diff = try await Core.call("diff.workdir", p(["file": file, "staged": true, "highlight": hl, "ignore_whitespace": ws]))
-            }
+            let result: CommitDetail = try await Core.call("commit.detail", p(["id": id]))
+            if selection == .commit(id) { detail = result }
         } catch { errorMessage = error.localizedDescription }
     }
 
-    func toggleIgnoreWhitespace() {
-        ignoreWhitespace.toggle()
+    func setDiffLayout(_ layout: DiffLayout) {
+        let previous = diffLayout
+        diffLayout = layout
+        guard (previous == .hunk) != (layout == .hunk) else { return }
+        reloadDiff()
+    }
+
+    private func reloadDiff() {
+        diffRequest += 1
+        diff = nil
         if let src = diffSource { Task { await loadDiff(src) } }
+    }
+
+    func loadDiff(_ src: DiffSource) async {
+        guard src == diffSource else { return }
+        diffRequest += 1
+        let request = diffRequest
+        var args = p(["file": src.file, "highlight": Prefs.highlight, "ignore_whitespace": ignoreWhitespace, "full_file": diffLayout != .hunk])
+        let method: String
+        switch src {
+        case .commit(let id, _):
+            method = "diff.commit"
+            args["id"] = id
+        case .compare(let from, let to, _):
+            method = "diff.compare"
+            args["from"] = from
+            args["to"] = to
+        case .unstaged, .staged:
+            method = "diff.workdir"
+            args["staged"] = src == .staged(src.file)
+        }
+        do {
+            let result: FileDiff = try await Core.call(method, args)
+            guard request == diffRequest, src == diffSource else { return }
+            diff = result
+        } catch {
+            if request == diffRequest, src == diffSource { errorMessage = error.localizedDescription }
+        }
+    }
+
+    func setIgnoreWhitespace(_ value: Bool) {
+        guard ignoreWhitespace != value else { return }
+        ignoreWhitespace = value
+        reloadDiff()
         if case .compare(let from, let to) = selection { Task { await loadCompare(from: from, to: to) } }
     }
 
@@ -378,6 +442,13 @@ final class RepoStore {
     }
 
     // MARK: Navigation
+
+    func openReflog(_ ref: String = "HEAD") {
+        reflogRef = ref
+        reflogLimit = 500
+        reflogRevision += 1
+        center = .reflog
+    }
 
     func selectWIP() {
         selection = .wip
@@ -494,6 +565,7 @@ final class RepoStore {
     func runSearch() {
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { searchIDs = nil; return }
+        center = .graph
         Task {
             do {
                 let r: SearchResult = try await Core.call("search", p(["query": q]))
@@ -728,12 +800,12 @@ final class RepoStore {
             self.act("checkout", ["target": id], label: "Checkout", success: "HEAD detached at \(id.prefix(7))", undo: self.restoreCheckout(self.headRef))
         }
     }
-    func newBranch(from start: String? = nil) {
+    func newBranch(from start: String? = nil, checkout: Bool = true) {
         prompt = PromptRequest(
             title: "Create Branch",
             message: start.map { "Starting at \($0.prefix(10))" },
             fields: [PromptField(label: "Name", placeholder: "feature/my-change")],
-            toggles: [PromptToggle(label: "Check out after creating", value: true)],
+            toggles: [PromptToggle(label: "Check out after creating", value: checkout)],
             confirm: "Create"
         ) { f, t in
             let name = f[0].trimmingCharacters(in: .whitespaces)

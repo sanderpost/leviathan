@@ -64,6 +64,7 @@ struct LeviathanApp: App {
     var body: some Scene {
         Window("Leviathan", id: "main") {
             RootView()
+                .modifier(AppAppearance())
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
@@ -75,7 +76,7 @@ struct LeviathanApp: App {
             RepoCommands()
         }
 
-        Settings { SettingsView() }
+        Settings { SettingsView().modifier(AppAppearance()) }
     }
 }
 
@@ -112,6 +113,8 @@ struct RepoCommands: Commands {
             Button(store?.redoStack.last.map { "Redo \($0.label)" } ?? "Redo Git Action") { store?.redo() }
                 .keyboardShortcut("z", modifiers: [.command, .option, .shift])
                 .disabled(store?.canRedo != true)
+            Button("Show Reflog…") { store?.openReflog() }
+                .disabled(store == nil)
             Divider()
             Button("Refresh") { Task { await store?.refresh() } }.keyboardShortcut("r")
             Divider()
@@ -159,11 +162,10 @@ struct RootView: View {
         VStack(spacing: 0) {
             RepoTabBar(manager: tabs)
             Group {
-                if let store = tabs.activeStore {
-                    RepoView(store: store) {
+                if let tab = tabs.activeTab, let store = tab.displayStore {
+                    RepoView(store: store, isOpening: tab.isOpening) {
                         tabs.newTab()
                     }
-                    .id(store.path)
                 } else {
                     WelcomeView(
                         open: { path in Task { await tabs.openRepo(path, inNewTab: false) } },
@@ -188,11 +190,12 @@ struct RootView: View {
                 handledLaunchArgument = true
                 launchArg = arg
             }
-            await tabs.restoreSavedTabs(launchArg: launchArg)
+            if let launchArg { await tabs.openRepo(launchArg, inNewTab: true) }
             for p in AppDelegate.pendingOpens {
                 await tabs.openRepo(p, inNewTab: true)
             }
             AppDelegate.pendingOpens = []
+            tabs.loadActiveIfNeeded()
         }
         .focusedSceneValue(\.repoStore, tabs.activeStore)
         .focusedSceneValue(\.tabManager, tabs)

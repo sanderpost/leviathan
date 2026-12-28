@@ -5,16 +5,24 @@ import SwiftUI
 
 @MainActor @Observable
 final class RepoTab: Identifiable {
-    let id: UUID
-    var store: RepoStore?
+    let id = UUID()
+    var store: RepoStore? {
+        didSet { pendingStore = nil }
+    }
+    let savedPath: String?
+    var isLoading = false
 
-    init(id: UUID = UUID(), store: RepoStore? = nil) {
-        self.id = id
-        self.store = store
+    // Keep the split view and toolbar mounted while repo.open validates the saved path.
+    @ObservationIgnored private lazy var pendingStore = savedPath.map { RepoStore(path: $0, name: $0.fileName) }
+    var displayStore: RepoStore? { store ?? pendingStore }
+    var isOpening: Bool { store == nil || (isLoading && store?.status == nil && store?.errorMessage == nil) }
+
+    init(savedPath: String? = nil) {
+        self.savedPath = savedPath
     }
 
-    var title: String { store?.name ?? "New Tab" }
-    var path: String? { store?.path }
+    var title: String { store?.name ?? savedPath?.fileName ?? "New Tab" }
+    var path: String? { store?.path ?? savedPath }
     var isWorktree: Bool { store?.isLinkedWorktree ?? false }
 }
 
@@ -29,32 +37,42 @@ final class TabManager {
     var error: String?
 
     init() {
-        let initial = RepoTab()
-        tabs = [initial]
-        activeID = initial.id
+        let saved = Prefs.rememberTabs ? UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? [] : []
+        let index = UserDefaults.standard.integer(forKey: Self.activeKey)
+        let restored = saved.map { RepoTab(savedPath: $0) }
+        let initial = restored.isEmpty ? [RepoTab()] : restored
+        tabs = initial
+        activeID = initial[initial.indices.contains(index) ? index : 0].id
     }
 
     var activeTab: RepoTab? { tabs.first { $0.id == activeID } }
-    var activeStore: RepoStore? { activeTab?.store }
+    var activeStore: RepoStore? {
+        guard let tab = activeTab, !tab.isOpening else { return nil }
+        return tab.store
+    }
 
-    func restoreSavedTabs(launchArg: String?) async {
-        var openedAny = false
-        if Prefs.rememberTabs {
-            let saved = UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? []
-            let savedIndex = UserDefaults.standard.integer(forKey: Self.activeKey)
-
-            for path in saved where FileManager.default.fileExists(atPath: path) {
-                await openRepo(path, inNewTab: openedAny, persist: false)
-                openedAny = true
-            }
-            if openedAny, savedIndex >= 0, savedIndex < tabs.count {
-                activeID = tabs[savedIndex].id
+    func loadActiveIfNeeded() {
+        guard let tab = activeTab, let path = tab.savedPath, tab.store == nil, !tab.isLoading else { return }
+        tab.isLoading = true
+        Task {
+            defer { tab.isLoading = false }
+            do {
+                let info: RepoInfo = try await Core.call("repo.open", ["path": path])
+                guard tabs.contains(where: { $0 === tab }), tab.store == nil else { return }
+                if let existing = tabs.first(where: { $0 !== tab && $0.path == info.path }) {
+                    tabs.removeAll { $0 === tab }
+                    if activeID == tab.id { select(existing.id) } else { saveTabs() }
+                    return
+                }
+                await load(info, into: tab)
+            } catch {
+                guard tabs.contains(where: { $0 === tab }), tab.store == nil else { return }
+                if activeID == tab.id && FileManager.default.fileExists(atPath: path) {
+                    self.error = error.localizedDescription
+                }
+                closeTab(tab.id)
             }
         }
-        if let arg = launchArg {
-            await openRepo(arg, inNewTab: openedAny, persist: false)
-        }
-        saveTabs()
     }
 
     func saveTabs() {
@@ -65,13 +83,13 @@ final class TabManager {
         }
         let paths = tabs.compactMap(\.path)
         UserDefaults.standard.set(paths, forKey: Self.tabsKey)
-        let activeIdx = tabs.firstIndex { $0.id == activeID } ?? 0
+        let activeIdx = activeTab?.path.flatMap { paths.firstIndex(of: $0) } ?? 0
         UserDefaults.standard.set(activeIdx, forKey: Self.activeKey)
     }
 
     func newTab() {
         // If current tab is already empty, just keep it focused.
-        if let cur = activeTab, cur.store == nil { return }
+        if let cur = activeTab, cur.path == nil { return }
         let t = RepoTab()
         tabs.append(t)
         activeID = t.id
@@ -82,6 +100,7 @@ final class TabManager {
         guard tabs.contains(where: { $0.id == id }) else { return }
         activeID = id
         saveTabs()
+        loadActiveIfNeeded()
     }
 
     func selectIndex(_ idx: Int) {
@@ -98,7 +117,9 @@ final class TabManager {
     func closeTab(_ id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         if tabs.count == 1 {
-            tabs[0].store = nil
+            let empty = RepoTab()
+            tabs = [empty]
+            activeID = empty.id
             saveTabs()
             return
         }
@@ -106,24 +127,15 @@ final class TabManager {
         tabs.remove(at: idx)
         if wasActive {
             let nextIdx = min(idx, tabs.count - 1)
-            activeID = tabs[nextIdx].id
+            select(tabs[nextIdx].id)
+            return
         }
         saveTabs()
     }
 
     func closeOtherTabs(keeping id: UUID) {
         tabs.removeAll { $0.id != id }
-        activeID = id
-        saveTabs()
-    }
-
-    func moveTab(sourceID: UUID, before targetID: UUID) {
-        guard sourceID != targetID,
-              let from = tabs.firstIndex(where: { $0.id == sourceID }),
-              let to = tabs.firstIndex(where: { $0.id == targetID }) else { return }
-        let item = tabs.remove(at: from)
-        tabs.insert(item, at: to)
-        saveTabs()
+        select(id)
     }
 
     func pickFolder(inNewTab: Bool = false) {
@@ -136,51 +148,95 @@ final class TabManager {
         }
     }
 
-    func openRepo(_ path: String, inNewTab: Bool = false, persist: Bool = true) async {
+    func openRepo(_ path: String, inNewTab: Bool = false) async {
         do {
             let info: RepoInfo = try await Core.call("repo.open", ["path": path])
             // Focus existing tab if this repository/worktree is already open.
-            if let existing = tabs.first(where: { $0.store?.path == info.path }) {
+            if let existing = tabs.first(where: { $0.path == info.path }) {
                 // Drop empty placeholder tab if we came from one.
-                if let cur = activeTab, cur.id != existing.id, cur.store == nil, tabs.count > 1 {
+                if let cur = activeTab, cur.id != existing.id, cur.path == nil, tabs.count > 1 {
                     tabs.removeAll { $0.id == cur.id }
                 }
                 activeID = existing.id
-                if persist { saveTabs() }
+                if existing.store == nil && !existing.isLoading {
+                    await load(info, into: existing)
+                } else {
+                    saveTabs()
+                }
                 return
             }
-            Recents.add(info.path)
-            let store = RepoStore(info: info)
-            store.openInNewTab = { [weak self] p in
-                Task { await self?.openRepo(p, inNewTab: true) }
-            }
-
-            if !inNewTab, let cur = activeTab, cur.store == nil {
-                cur.store = store
-            } else if !inNewTab, let cur = activeTab {
-                cur.store = store
+            if let cur = activeTab, !inNewTab || cur.path == nil {
+                await load(info, into: cur)
             } else {
-                // Reuse empty current tab if user asked for a new tab while on an empty tab.
-                if let cur = activeTab, cur.store == nil {
-                    cur.store = store
-                } else {
-                    let tab = RepoTab(store: store)
-                    tabs.append(tab)
-                    activeID = tab.id
-                }
+                let tab = RepoTab()
+                tabs.append(tab)
+                activeID = tab.id
+                await load(info, into: tab)
             }
-            if persist { saveTabs() }
-            await store.refresh()
         } catch {
             self.error = error.localizedDescription
         }
     }
+
+    private func load(_ info: RepoInfo, into tab: RepoTab) async {
+        Recents.add(info.path)
+        let store: RepoStore
+        if tab.store == nil, tab.savedPath == info.path, let pending = tab.displayStore {
+            store = pending
+        } else {
+            store = RepoStore(path: info.path, name: info.name)
+        }
+        store.start(info: info)
+        store.openInNewTab = { [weak self] p in
+            Task { await self?.openRepo(p, inNewTab: true) }
+        }
+        tab.store = store
+        saveTabs()
+        await store.refresh()
+    }
 }
 
 struct RepoTabBar: View {
+    @Environment(\.appColors) private var colors
     let manager: TabManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var drag: (id: UUID, distance: CGFloat)?
+    @State private var widths: [UUID: CGFloat] = [:]
+    @State private var dropArea = CGRect.zero
+
+    private func preview(_ id: UUID, distance: CGFloat) -> [RepoTab] {
+        var tabs = manager.tabs
+        guard let from = tabs.firstIndex(where: { $0.id == id }) else { return tabs }
+        let step = distance > 0 ? 1 : -1
+        var remaining = abs(distance)
+        var to = from
+        // Use the original order so animated labels can't move their own thresholds.
+        while tabs.indices.contains(to + step), let width = widths[tabs[to + step].id] {
+            guard remaining > (width + 1) / 2 else { break }
+            remaining -= width + 1
+            to += step
+        }
+        let tab = tabs.remove(at: from)
+        tabs.insert(tab, at: to)
+        return tabs
+    }
+
+    private func reorder(_ id: UUID) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("repoTabs"))
+            .updating($drag) { value, state, _ in
+                state = dropArea.contains(value.location) ? (id, value.translation.width) : nil
+            }
+            .onEnded { value in
+                guard dropArea.contains(value.location) else { return }
+                let order = preview(id, distance: value.translation.width)
+                guard order.map(\.id) != manager.tabs.map(\.id) else { return }
+                manager.tabs = order
+                manager.saveTabs()
+            }
+    }
 
     var body: some View {
+        let tabs = drag.map { preview($0.id, distance: $0.distance) } ?? manager.tabs
         HStack(spacing: 0) {
             Button { manager.pickFolder(inNewTab: true) } label: {
                 Image(systemName: "folder")
@@ -195,7 +251,7 @@ struct RepoTabBar: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 1) {
-                    ForEach(manager.tabs) { tab in
+                    ForEach(tabs) { tab in
                         RepoTabItem(
                             tab: tab,
                             active: tab.id == manager.activeID,
@@ -203,16 +259,26 @@ struct RepoTabBar: View {
                             close: { manager.closeTab(tab.id) },
                             closeOthers: { manager.closeOtherTabs(keeping: tab.id) }
                         )
-                        .draggable("repotab:\(tab.id.uuidString)")
-                        .dropDestination(for: String.self) { items, _ in
-                            guard let raw = items.first, raw.hasPrefix("repotab:"),
-                                  let uuid = UUID(uuidString: String(raw.dropFirst("repotab:".count))) else { return false }
-                            manager.moveTab(sourceID: uuid, before: tab.id)
-                            return true
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                            widths[tab.id] = $0
                         }
+                        .overlay {
+                            if drag?.id == tab.id {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .zIndex(drag?.id == tab.id ? 1 : 0)
+                        .simultaneousGesture(reorder(tab.id))
                     }
                 }
+                .animation(reduceMotion || drag == nil ? nil : .snappy(duration: 0.2), value: tabs.map(\.id))
                 .padding(.horizontal, 4)
+            }
+            .coordinateSpace(name: "repoTabs")
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                dropArea = CGRect(origin: .zero, size: $0)
             }
 
             Divider().frame(height: 16).padding(.vertical, 6)
@@ -260,12 +326,13 @@ struct RepoTabBar: View {
             .help("Switch repository tab")
         }
         .frame(height: 30)
-        .background(.bar)
+        .background(colors.panel)
         .overlay(alignment: .bottom) { Divider() }
     }
 }
 
 private struct RepoTabItem: View {
+    @Environment(\.appColors) private var colors
     let tab: RepoTab
     let active: Bool
     let select: () -> Void
@@ -275,7 +342,7 @@ private struct RepoTabItem: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: tab.store == nil ? "plus.square" : (tab.isWorktree ? "rectangle.stack" : "arrow.triangle.branch"))
+            Image(systemName: tab.path == nil ? "plus.square" : (tab.isWorktree ? "rectangle.stack" : "arrow.triangle.branch"))
                 .font(.system(size: 10))
                 .foregroundStyle(active ? Color.accentColor : .secondary)
             Text(tab.title)
@@ -304,7 +371,7 @@ private struct RepoTabItem: View {
         }
         .padding(.horizontal, 10)
         .frame(minWidth: 110, maxWidth: 220, maxHeight: .infinity)
-        .background(active ? Color(nsColor: .textBackgroundColor) : (hovering ? Color.primary.opacity(0.06) : .clear))
+        .background(active ? colors.surface : (hovering ? Color.primary.opacity(0.06) : .clear), ignoresSafeAreaEdges: [])
         .overlay(alignment: .top) {
             if active {
                 Rectangle().fill(Color.accentColor).frame(height: 2)

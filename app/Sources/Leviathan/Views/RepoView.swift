@@ -2,24 +2,35 @@ import SwiftUI
 
 struct RepoView: View {
     @Bindable var store: RepoStore
+    @FocusState private var searchFocused: Bool
+    let isOpening: Bool
     let close: () -> Void
 
     var body: some View {
         NavigationSplitView {
             SidebarView(store: store)
+                .id(store.path)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
         } detail: {
             VStack(spacing: 0) {
                 if let st = store.status, st.state != "clean" { OperationBanner(store: store, state: st.state) }
-                if store.hasGraphFilter {
+                if store.center != .reflog && store.hasGraphFilter {
                     GraphFilterBanner(solo: store.soloRefs.count, hidden: store.hiddenRefs.count) { store.clearGraphFilters() }
                 }
-                if let ids = store.searchIDs { SearchBanner(count: ids.count) { store.search = ""; store.searchIDs = nil } }
+                if store.center != .reflog, let ids = store.searchIDs { SearchBanner(count: ids.count) { store.search = ""; store.searchIDs = nil } }
                 HSplitView {
                     CenterView(store: store)
+                        .id(store.path)
                         .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isOpening ? 0 : 1)
+                        .overlay {
+                            if isOpening {
+                                ProgressView("Opening \(store.name)…").controlSize(.small)
+                            }
+                        }
                         .layoutPriority(1)
                     InspectorView(store: store)
+                        .id(store.path)
                         .frame(minWidth: 300, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
                 }
             }
@@ -27,8 +38,7 @@ struct RepoView: View {
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
-        .searchable(text: $store.search, placement: .toolbar, prompt: "Search commits, authors, SHAs")
-        .onSubmit(of: .search) { store.runSearch() }
+        .disabled(isOpening)
         .onChange(of: store.search) { _, new in if new.isEmpty { store.searchIDs = nil } }
         .overlay(alignment: .bottom) { ToastView(store: store) }
         .alert("Git reported a problem", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
@@ -70,7 +80,9 @@ struct RepoView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.scheduleRefresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !isOpening { store.scheduleRefresh() }
+        }
     }
 
     private var dropBranchTitle: String {
@@ -79,7 +91,7 @@ struct RepoView: View {
     }
 
     private var subtitle: String {
-        guard let st = store.status else { return "" }
+        guard let st = store.status else { return isOpening ? "Opening…" : "" }
         let base = st.branch ?? "detached HEAD"
         var parts = [base]
         if store.isLinkedWorktree { parts.append("worktree") }
@@ -172,6 +184,46 @@ struct RepoView: View {
                 }
             }
         }
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 8) {
+                Button { searchFocused = true } label: {
+                    Label("Search commits", systemImage: "magnifyingglass")
+                }
+                .keyboardShortcut("f")
+                .help("Search commits (⌘F)")
+                TextField("Search commits, authors, SHAs", text: $store.search)
+                    .textFieldStyle(.plain)
+                    .frame(minWidth: 140, idealWidth: 230, maxWidth: 260)
+                    .focused($searchFocused)
+                    .onSubmit { store.runSearch() }
+                    .onExitCommand { store.search = ""; searchFocused = false }
+                if !store.search.isEmpty {
+                    Button { store.search = "" } label: {
+                        Label("Clear search", systemImage: "xmark.circle.fill")
+                    }
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+        }
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .primaryAction) {
+                settingsButton
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) { settingsButton }
+        }
+    }
+
+    private var settingsButton: some View {
+        SettingsLink { Label("Open Settings", systemImage: "gearshape") }
+            .labelStyle(.iconOnly)
+            .tint(.primary)
+            .help("Open Settings (⌘,)")
     }
 }
 
@@ -265,6 +317,7 @@ struct CenterView: View {
     var body: some View {
         switch store.center {
         case .graph: GraphView(store: store)
+        case .reflog: ReflogView(store: store).id(store.reflogRef)
         case .diff: DiffView(store: store)
         case .blame(let f): BlameView(store: store, file: f)
         case .history(let f): HistoryView(store: store, file: f)

@@ -5,13 +5,13 @@ private let diffRowHeight: CGFloat = 18
 
 struct DiffView: View {
     let store: RepoStore
-    @AppStorage("diffSplit") private var split = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button { store.center = .graph } label: { Label("Graph", systemImage: "chevron.left") }
-                    .help("Back to graph")
+                Button { store.center = store.reflogRef == nil ? .graph : .reflog } label: {
+                    Label(store.reflogRef == nil ? "Graph" : "Reflog", systemImage: "chevron.left")
+                }
                 if let d = store.diff {
                     StatusIcon(status: d.status)
                     Text(d.path).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.head).textSelection(.enabled)
@@ -24,7 +24,6 @@ struct DiffView: View {
                     switch src {
                     case .unstaged(let f):
                         if let entry = store.status?.unstaged.first(where: { $0.path == f }) {
-                            Button("Discard File") { store.discard(entry) }
                             Button("Stage File") { store.stage(entry) }.buttonStyle(.borderedProminent).tint(Palette.added)
                         }
                     case .staged(let f):
@@ -34,13 +33,6 @@ struct DiffView: View {
                     case .commit, .compare: EmptyView()
                     }
                 }
-                Button { store.toggleIgnoreWhitespace() } label: {
-                    Label("Ignore Whitespace", systemImage: store.ignoreWhitespace ? "text.alignleft" : "space")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.bordered)
-                .tint(store.ignoreWhitespace ? .accentColor : nil)
-                .help(store.ignoreWhitespace ? "Ignoring whitespace changes (click to show all)" : "Ignore whitespace changes")
                 CloseCenterButton(store: store)
             }
             .controlSize(.small)
@@ -51,7 +43,7 @@ struct DiffView: View {
             if let file = store.diffSource?.file {
                 FileViewerModeBar(store: store, file: file, mode: .diff)
             }
-            DiffContent(store: store, diff: store.diff, source: store.diffSource, split: split)
+            DiffContent(store: store, diff: store.diff, source: store.diffSource)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -63,7 +55,7 @@ struct CloseCenterButton: View {
     let store: RepoStore
 
     var body: some View {
-        Button { store.center = .graph } label: { Image(systemName: "xmark") }
+        Button { store.center = store.reflogRef == nil ? .graph : .reflog } label: { Image(systemName: "xmark") }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .keyboardShortcut(.escape, modifiers: [])
@@ -71,12 +63,12 @@ struct CloseCenterButton: View {
     }
 }
 
-/// Centered Blame / Diff / History switch, with inline and split on the trailing side.
+/// Centered Blame / Diff / History switch, with diff controls on the trailing side.
 struct FileViewerModeBar: View {
     let store: RepoStore
     let file: String
     let mode: FileViewerMode
-    @AppStorage("diffSplit") private var split = false
+    @AppStorage("diffLayout") private var layout = DiffLayout.preferred
 
     var body: some View {
         ZStack {
@@ -97,16 +89,29 @@ struct FileViewerModeBar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 300)
+            .frame(maxWidth: 300)
+            .padding(.horizontal, mode == .diff ? 140 : mode == .history ? 104 : 0)
             if mode != .blame {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Picker("", selection: $split) {
-                        Image(systemName: "rectangle").tag(false).help("Inline")
-                        Image(systemName: "rectangle.split.2x1").tag(true).help("Split")
+                    Picker("Diff layout", selection: $layout) {
+                        Label("Hunk", systemImage: "list.bullet.rectangle").tag(DiffLayout.hunk).help("Hunk — show changes with surrounding context")
+                        Label("Inline", systemImage: "list.bullet").tag(DiffLayout.inline).help("Inline — show the full file in one column")
+                        Label("Split", systemImage: "rectangle.split.2x1").tag(DiffLayout.split).help("Split — compare full files side by side")
                     }
+                    .labelStyle(.iconOnly)
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .fixedSize()
+                    .frame(width: 96)
+                    .onChange(of: layout, initial: true) { _, value in store.setDiffLayout(value) }
+                    if mode == .diff {
+                        Toggle(isOn: Binding(get: { store.ignoreWhitespace }, set: store.setIgnoreWhitespace)) {
+                            Label("Ignore whitespace", systemImage: "paragraphsign")
+                                .labelStyle(.iconOnly).frame(width: 16)
+                        }
+                        .toggleStyle(.button)
+                        .help(store.ignoreWhitespace ? "Show whitespace changes" : "Ignore whitespace changes")
+                    }
                 }
             }
         }
@@ -122,12 +127,12 @@ struct DiffContent: View {
     let store: RepoStore
     let diff: FileDiff?
     let source: DiffSource?
-    let split: Bool
+    private var layout: DiffLayout { store.diffLayout }
     @State private var selectedLines: [Int: Set<Int>] = [:]
     @State private var lastClicked: (hunk: Int, line: Int)?
 
     private var canSelectLines: Bool {
-        guard !split, let source else { return false }
+        guard layout == .hunk, !store.ignoreWhitespace, let source else { return false }
         switch source {
         case .unstaged(let f):
             return store.status?.conflicted.contains(where: { $0.path == f }) != true
@@ -148,16 +153,16 @@ struct DiffContent: View {
                 VStack(spacing: 0) {
                     if let lfs = LFSPointer(diff: d) { LFSBanner(pointer: lfs) }
                     let selKey = selectedLines.map { "\($0.key):\($0.value.sorted())" }.sorted().joined(separator: ";")
-                    let version = AnyHashable([AnyHashable(d.path), AnyHashable(d.hunks), AnyHashable(String(describing: source)), AnyHashable(split), AnyHashable(selKey)])
-                    if split {
+                    let version = AnyHashable([AnyHashable(d.path), AnyHashable(d.hunks), AnyHashable(String(describing: source)), AnyHashable(layout), AnyHashable(canSelectLines), AnyHashable(selKey)])
+                    if layout == .split {
                         let docs = splitDocuments(d)
-                        SplitCodeView(left: docs.0, right: docs.1, version: version, accessory: hunkActions)
+                        SplitCodeView(left: docs.0, right: docs.1, version: version)
                     } else {
                         let built = unifiedDocument(d)
                         CodeView(
                             document: built.doc,
                             version: version,
-                            accessory: hunkActions,
+                            accessory: canSelectLines ? hunkActions : nil,
                             onGutterClick: canSelectLines ? { docRow in
                                 toggleLineSelection(docRow: docRow, map: built.map, diff: d)
                             } : nil
@@ -267,14 +272,15 @@ struct DiffContent: View {
     }
 
     private func unifiedDocument(_ d: FileDiff) -> (doc: CodeDocument, map: [Int: (hunk: Int, line: Int)]) {
+        let selectable = canSelectLines
         var lines: [CodeLine] = []
         var map: [Int: (hunk: Int, line: Int)] = [:]
         for (i, h) in d.hunks.enumerated() {
-            lines.append(header(h, i))
-            let picked = selectedLines[i] ?? []
+            if layout == .hunk { lines.append(header(h, i)) }
+            let picked = selectable ? selectedLines[i] ?? [] : []
             for (li, l) in h.lines.enumerated() {
                 let docIdx = lines.count
-                map[docIdx] = (hunk: i, line: li)
+                if selectable { map[docIdx] = (hunk: i, line: li) }
                 let isSel = picked.contains(li)
                 let origin = l.origin == "\\" ? "" : l.origin
                 let color: NSColor? = l.origin == "+" ? Self.addedFg : l.origin == "-" ? Self.removedFg : nil
@@ -305,7 +311,7 @@ struct DiffContent: View {
         if showOld { cols.append(Self.numberColumn(lineList.compactMap(\.oldNo).max() ?? 0)) }
         if showNew { cols.append(Self.numberColumn(lineList.compactMap(\.newNo).max() ?? 0)) }
         cols.append(GutterColumn(width: 9, alignment: .center))
-        return (CodeDocument(lines: lines, columns: cols, stripeWidth: canSelectLines ? 3 : 0), map)
+        return (CodeDocument(lines: lines, columns: cols, stripeWidth: selectable ? 3 : 0), map)
     }
 
     /// A line-number column just wide enough for `maxNumber`.
@@ -318,9 +324,7 @@ struct DiffContent: View {
     private func splitDocuments(_ d: FileDiff) -> (CodeDocument, CodeDocument) {
         var left: [CodeLine] = []
         var right: [CodeLine] = []
-        for (i, h) in d.hunks.enumerated() {
-            left.append(header(h, i))
-            right.append(header(h, i))
+        for h in d.hunks {
             for (l, r) in pairs(h.lines) {
                 left.append(l.map { codeLine($0, gutter: [$0.oldNo.map(String.init) ?? ""], changedBg: Self.removedBg) }
                             ?? CodeLine(kind: .filler, background: Self.fillerBg))

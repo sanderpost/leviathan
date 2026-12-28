@@ -83,7 +83,6 @@ struct BlameModel {
 struct HistoryView: View {
     let store: RepoStore
     let file: String
-    @AppStorage("diffSplit") private var split = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,7 +104,7 @@ struct HistoryView: View {
                     }
                 }
                 .frame(minWidth: 240, idealWidth: 300, maxWidth: 420)
-                DiffContent(store: store, diff: store.historySelection == nil ? nil : store.diff, source: nil, split: split)
+                DiffContent(store: store, diff: store.historySelection == nil ? nil : store.diff, source: nil)
                     .frame(minWidth: 300)
             }
         }

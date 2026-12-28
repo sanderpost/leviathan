@@ -1,10 +1,14 @@
-.PHONY: app run test core clean
+.PHONY: app run dev test core clean
 
 app:
 	./scripts/build.sh release
 
 run: app
 	open build/Leviathan.app
+
+dev:
+	./scripts/build.sh debug
+	open "build/Leviathan Dev.app"
 
 test:
 	cd core && cargo test -- --test-threads=1

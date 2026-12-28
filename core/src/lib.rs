@@ -16,6 +16,7 @@ pub mod graph;
 pub mod insight;
 pub mod ops;
 pub mod refs;
+mod reflog;
 pub mod status;
 pub mod worktree;
 
@@ -86,11 +87,14 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value> {
         "graph" => graph::graph(&mut open(p)?, u(p, "limit", 2000), &olist(p, "include_refs"), &olist(p, "exclude_refs"), os(p, "pin_ref").as_deref()),
         "status" => status::status(&open(p)?),
         "refs" => refs::refs(&mut open(p)?),
+        "reflog" => reflog::entries(&open(p)?, &s(p, "ref")?, u(p, "limit", 500)),
+        "reflog.files" => reflog::files(&open(p)?, &s(p, "id")?).map(|files| json!(files)),
+        "reflog.restore" => reflog::restore(&open(p)?, &s(p, "id")?, &list(p, "files")?).map(|_| done()),
         "commit.detail" => diff::commit_detail(&open(p)?, &s(p, "id")?),
-        "diff.commit" => diff::commit_file_diff(&open(p)?, &s(p, "id")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace")),
-        "diff.workdir" => diff::workdir_diff(&open(p)?, &s(p, "file")?, b(p, "staged"), hl(p), b(p, "ignore_whitespace")),
+        "diff.commit" => diff::commit_file_diff(&open(p)?, &s(p, "id")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace"), b(p, "full_file")),
+        "diff.workdir" => diff::workdir_diff(&open(p)?, &s(p, "file")?, b(p, "staged"), hl(p), b(p, "ignore_whitespace"), b(p, "full_file")),
         "compare" => diff::compare(&open(p)?, &s(p, "from")?, &s(p, "to")?, b(p, "ignore_whitespace")),
-        "diff.compare" => diff::compare_file_diff(&open(p)?, &s(p, "from")?, &s(p, "to")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace")),
+        "diff.compare" => diff::compare_file_diff(&open(p)?, &s(p, "from")?, &s(p, "to")?, &s(p, "file")?, hl(p), b(p, "ignore_whitespace"), b(p, "full_file")),
 
         "stage" => status::stage(&open(p)?, &list(p, "files")?).map(|_| done()),
         "unstage" => status::unstage(&open(p)?, &list(p, "files")?).map(|_| done()),

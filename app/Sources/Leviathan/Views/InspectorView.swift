@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct InspectorView: View {
+    @Environment(\.appColors) private var colors
     let store: RepoStore
 
     var body: some View {
@@ -12,7 +13,7 @@ struct InspectorView: View {
             case nil: ContentUnavailableView("Nothing selected", systemImage: "point.3.connected.trianglepath.dotted", description: Text("Select a commit or your work in progress."))
             }
         }
-        .background(.background)
+        .background(colors.surface)
     }
 }
 
@@ -279,6 +280,7 @@ struct WorkingTreePanel: View {
 }
 
 private struct WIPFileSection<MenuContent: View>: View {
+    @Environment(\.appColors) private var colors
     let title: String
     let files: [FileEntry]
     let staged: Bool
@@ -328,7 +330,7 @@ private struct WIPFileSection<MenuContent: View>: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background(.bar)
+            .background(colors.panel)
             Divider()
 
             if expanded {
@@ -521,7 +523,7 @@ private struct WIPTreeFileRow: View {
         .padding(.trailing, 10)
         .frame(height: 23)
         .contentShape(Rectangle())
-        .background(selected ? Color.accentColor.opacity(0.22) : hovering ? Color.primary.opacity(0.05) : .clear)
+        .rowHighlight(selected: selected)
         .onHover { hovering = $0 }
         .onTapGesture { store.openDiff(staged ? .staged(file.path) : .unstaged(file.path)) }
         .help(file.path)
@@ -561,7 +563,7 @@ struct FileRow: View {
         .padding(.horizontal, 12)
         .frame(height: 26)
         .contentShape(Rectangle())
-        .background(selected ? Color.accentColor.opacity(0.22) : hovering ? Color.primary.opacity(0.05) : .clear)
+        .rowHighlight(selected: selected)
         .onHover { hovering = $0 }
         .onTapGesture(perform: open)
     }

@@ -16,10 +16,13 @@ scripts/build.sh   builds both and assembles build/Leviathan.app
 Requires Xcode 15+ (macOS 14+) and Rust (`rustup`).
 
 ```sh
+make dev        # build Rust + Swift in debug mode and open build/Leviathan Dev.app
 make run        # build core + app, assemble build/Leviathan.app, open it
 make test       # Rust unit + end-to-end workflow tests
 open build/Leviathan.app --args /path/to/repo   # open a repo directly
 ```
+
+The dev app uses ad-hoc signing, separate preferences, and no Sparkle updates. Quit it before rerunning `make dev` so macOS launches the new build.
 
 ## Updates and releases
 

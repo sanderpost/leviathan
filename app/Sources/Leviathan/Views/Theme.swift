@@ -1,5 +1,68 @@
 import SwiftUI
 
+enum AppAccent: String, CaseIterable {
+    case lavender, emerald, amber, blue, monochrome
+
+    func color(for scheme: ColorScheme) -> Color {
+        let pair: (light: Int, dark: Int) = switch self {
+        case .lavender: (0x6d28d9, 0xc4b5fd)
+        case .emerald: (0x047052, 0x34d399)
+        case .amber: (0x92400e, 0xfbbf24)
+        case .blue: (0x1d4ed8, 0x60a5fa)
+        case .monochrome: (0x18181b, 0xf4f4f5)
+        }
+        return Color(rgb: scheme == .dark ? pair.dark : pair.light)
+    }
+}
+
+private extension Color {
+    init(rgb: Int) {
+        self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+}
+
+struct AppColors: EnvironmentKey {
+    static let defaultValue = AppColors(dark: false, highContrast: false)
+    let dark: Bool
+    let highContrast: Bool
+
+    var surface: Color {
+        if highContrast { return dark ? .black : .white }
+        return dark ? Color(rgb: 0x18181a) : .white
+    }
+
+    var panel: Color {
+        if highContrast { return Color(rgb: dark ? 0x27272a : 0xe4e4e7) }
+        return Color(rgb: dark ? 0x121212 : 0xf7f7f8)
+    }
+
+    var separator: Color { Color.primary.opacity(highContrast ? 0.42 : 0.08) }
+}
+
+extension EnvironmentValues {
+    var appColors: AppColors {
+        get { self[AppColors.self] }
+        set { self[AppColors.self] = newValue }
+    }
+}
+
+struct AppAppearance: ViewModifier {
+    @AppStorage("appAccent") private var accent = AppAccent.lavender
+    @AppStorage("appTheme") private var theme = AppTheme.system
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let colors = AppColors(dark: scheme == .dark, highContrast: theme.isHighContrast || contrast == .increased)
+        let color = accent.color(for: scheme)
+        content
+            .environment(\.appColors, colors)
+            .accentColor(color)
+            .tint(color)
+            .background(colors.panel)
+    }
+}
+
 enum Palette {
     static let lanes: [Color] = [
         Color(red: 0.11, green: 0.74, blue: 0.86),
@@ -32,7 +95,7 @@ enum Palette {
     static let renamed = Color(red: 0.35, green: 0.60, blue: 0.95)
     static let addedBg = Color.green.opacity(0.14)
     static let removedBg = Color.red.opacity(0.14)
-    static let hunkBg = Color.blue.opacity(0.10)
+    static let hunkBg = Color.accentColor.opacity(0.10)
 }
 
 struct StatusIcon: View {
@@ -76,6 +139,7 @@ struct Avatar: View {
 }
 
 struct SectionHeader<Trailing: View>: View {
+    @Environment(\.appColors) private var colors
     let title: String
     let count: Int?
     @ViewBuilder var trailing: Trailing
@@ -89,22 +153,28 @@ struct SectionHeader<Trailing: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.bar)
+        .background(colors.panel)
     }
 }
 
 struct HoverHighlight: ViewModifier {
+    @Environment(\.appColors) private var colors
     @State private var hovering = false
     var selected: Bool
-    var tint: Color = .accentColor
 
     func body(content: Content) -> some View {
         content
-            .background(selected ? tint.opacity(0.22) : hovering ? Color.primary.opacity(0.05) : .clear)
+            .background(selected ? Color.accentColor.opacity(0.16) : hovering ? Color.primary.opacity(colors.highContrast ? 0.12 : 0.05) : .clear)
+            .overlay {
+                if selected {
+                    Rectangle().strokeBorder(Color.accentColor, lineWidth: colors.highContrast ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+            }
             .onHover { hovering = $0 }
     }
 }
 
 extension View {
-    func rowHighlight(selected: Bool = false, tint: Color = .accentColor) -> some View { modifier(HoverHighlight(selected: selected, tint: tint)) }
+    func rowHighlight(selected: Bool = false) -> some View { modifier(HoverHighlight(selected: selected)) }
 }

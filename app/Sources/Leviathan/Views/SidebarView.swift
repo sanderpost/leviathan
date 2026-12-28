@@ -79,6 +79,7 @@ struct AccordionSection<Trailing: View, Content: View>: View {
 }
 
 struct SidebarView: View {
+    @Environment(\.appColors) private var colors
     let store: RepoStore
     @State private var filter = ""
     @FocusState private var filterFocused: Bool
@@ -208,8 +209,17 @@ struct SidebarView: View {
                     }
                 }
             }
+            Divider()
+            Button { store.openReflog() } label: {
+                Label("Reflog", systemImage: "clock.arrow.circlepath")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(store.center == .reflog ? Color.accentColor.opacity(0.15) : .clear)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        .background(colors.panel)
     }
 }
 
@@ -550,7 +560,7 @@ struct BranchRow: View {
         .padding(.leading, 14 + CGFloat(depth) * 14)
         .padding(.trailing, 10)
         .frame(height: 22)
-        .background(dropTargeted ? Color.accentColor.opacity(0.25) : (branch.isHead ? Palette.added.opacity(0.20) : .clear))
+        .background(dropTargeted ? Color.accentColor.opacity(0.25) : (branch.isHead ? Color.accentColor.opacity(0.16) : .clear))
         .contentShape(Rectangle())
         .rowHighlight()
         .draggable("branch:\(branch.name)")
@@ -587,6 +597,9 @@ struct BranchRow: View {
                 Button("Create Worktree Here…") { store.openCreateWorktree(prefill: branch.name) }
             }
             Button("Create Tag Here…") { store.newTag(at: branch.target) }
+            if branch.remote == nil {
+                Button("Show Reflog…") { store.openReflog(branch.fullName) }
+            }
             Divider()
             Button(store.pinnedRef == branch.fullName ? "Unpin from Left" : "Pin to Left") { store.togglePinRef(branch.fullName) }
             Button(isSolo ? "Unsolo in Graph" : "Solo in Graph") { store.toggleSolo(branch.fullName) }

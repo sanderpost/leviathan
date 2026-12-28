@@ -330,6 +330,8 @@ struct SettingsView: View {
     @AppStorage("rememberTabs") private var rememberTabs = true
 
     @AppStorage("appTheme") private var themeRaw = AppTheme.system.rawValue
+    @AppStorage("appAccent") private var accent = AppAccent.lavender
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("avatarsEnabled") private var avatars = true
     @AppStorage("syntaxHighlighting") private var highlighting = true
 
@@ -424,6 +426,27 @@ struct SettingsView: View {
                     (AppTheme(rawValue: raw) ?? .system).apply()
                     notifyChanged()
                 }
+                LabeledContent("Accent color") {
+                    Text(accent.rawValue.capitalized).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        ForEach(AppAccent.allCases, id: \.self) { option in
+                            Button { accent = option } label: {
+                                Circle().fill(option.color(for: scheme))
+                                    .frame(width: 20, height: 20)
+                                    .overlay {
+                                        if accent == option {
+                                            Image(systemName: "checkmark").font(.caption.bold())
+                                                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .help(option.rawValue.capitalized)
+                            .accessibilityLabel(option.rawValue.capitalized)
+                            .accessibilityAddTraits(accent == option ? .isSelected : [])
+                        }
+                    }
+                }
                 Toggle("Show author avatars", isOn: $avatars)
                     .onChange(of: avatars) { _, _ in AvatarStore.shared.reset() }
                 Text("Avatars come from GitHub (for GitHub no-reply emails) or Gravatar, which receives an MD5 hash of each author's email. Images are cached on this Mac.")
@@ -437,6 +460,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .frame(width: 520, height: 600)
     }
 }

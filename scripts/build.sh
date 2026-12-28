@@ -5,13 +5,27 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
 # Optional env: VERSION (CFBundleShortVersionString), BUILD_NUMBER (CFBundleVersion),
 # UNIVERSAL=1 to build an arm64 + x86_64 binary (used by the release workflow).
-VERSION="${VERSION:-0.1.0}"
+if [[ -z "${VERSION:-}" ]]; then
+  tag="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
+  if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    VERSION="${tag#v}"
+  else
+    VERSION="0.1.0"
+  fi
+fi
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 UNIVERSAL="${UNIVERSAL:-0}"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 
 SWIFT_ARCH_FLAGS=()
-if [[ "$UNIVERSAL" == "1" ]]; then
+NAME="Leviathan"
+BUNDLE_ID="dev.leviathan.app"
+if [[ "$CONFIG" == "debug" ]]; then
+  NAME="Leviathan Dev"
+  BUNDLE_ID="dev.leviathan.app.debug"
+  echo "==> Building Rust core (debug)"
+  (cd "$ROOT/core" && cargo build)
+elif [[ "$UNIVERSAL" == "1" ]]; then
   echo "==> Building Rust core (universal)"
   (cd "$ROOT/core" \
     && cargo build --release --target aarch64-apple-darwin \
@@ -29,10 +43,14 @@ else
 fi
 
 echo "==> Building Swift app ($CONFIG)"
-(cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"})
 BIN="$(cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"} --show-bin-path)/Leviathan"
+# SwiftPM doesn't track changes to the external Rust archive.
+if [[ "$CONFIG" == "debug" && "$ROOT/core/target/debug/libleviathan_core.a" -nt "$BIN" ]]; then
+  rm -f "$BIN"
+fi
+(cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"})
 
-APP="$ROOT/build/Leviathan.app"
+APP="$ROOT/build/$NAME.app"
 SPARKLE="$ROOT/app/.build/artifacts/sparkle/Sparkle"
 FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 echo "==> Assembling $APP"
@@ -47,20 +65,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Leviathan</string>
-    <key>CFBundleDisplayName</key><string>Leviathan</string>
-    <key>CFBundleIdentifier</key><string>dev.leviathan.app</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleExecutable</key><string>Leviathan</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+PLIST
+if [[ "$CONFIG" != "debug" ]]; then
+  cat >> "$APP/Contents/Info.plist" <<PLIST
     <key>SUFeedURL</key><string>https://github.com/sanderpost/leviathan/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>lArjl8Uu/mQa9+tArrV9T0mM/hjMQa964bwL/2bwgDc=</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SURequireSignedFeed</key><true/>
     <key>SURequireFeedBundleIdentifier</key><true/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
+PLIST
+fi
+cat >> "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -80,11 +104,14 @@ PLIST
 
 # Sign Sparkle from the inside out. Only local builds may fall back to ad hoc.
 IDENTITY="Developer ID Application: Sander Post (T7276ASJRN)"
-if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ! security find-identity -v -p codesigning | grep -F "$IDENTITY" >/dev/null; then
+if [[ "$CONFIG" == "debug" ]]; then
+  IDENTITY="-"
+elif [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ! security find-identity -v -p codesigning | grep -F "$IDENTITY" >/dev/null; then
   IDENTITY="-"
 fi
 echo "==> Signing with $IDENTITY"
-SIGN=(codesign --force --options runtime --sign "$IDENTITY")
+SIGN=(codesign --force --sign "$IDENTITY")
+if [[ "$CONFIG" != "debug" ]]; then SIGN+=(--options runtime); fi
 if [[ "$IDENTITY" != "-" ]]; then SIGN+=(--timestamp); fi
 FW="$FRAMEWORK/Versions/B"
 "${SIGN[@]}" "$FW/XPCServices/Installer.xpc"

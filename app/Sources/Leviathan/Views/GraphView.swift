@@ -79,6 +79,7 @@ struct GraphLayout {
 }
 
 struct GraphView: View {
+    @Environment(\.appColors) private var colors
     let store: RepoStore
     @FocusState private var focused: Bool
 
@@ -230,7 +231,7 @@ struct GraphView: View {
                         }
                     }
                 }
-                .onChange(of: store.scrollTarget) { _, target in
+                .onChange(of: store.scrollTarget, initial: true) { _, target in
                     guard let target else { return }
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .center) }
                     store.scrollTarget = nil
@@ -242,7 +243,7 @@ struct GraphView: View {
             .onKeyPress(.upArrow) { store.moveSelection(-1); return .handled }
             .onKeyPress(.downArrow) { store.moveSelection(1); return .handled }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(colors.surface)
     }
 
     private func headerBar(layout: GraphLayout, autoGraphWidth: CGFloat) -> some View {
@@ -274,7 +275,7 @@ struct GraphView: View {
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(.secondary)
         .frame(height: 24)
-        .background(.bar)
+        .background(colors.panel)
         .contextMenu { columnMenuItems }
     }
 
@@ -381,6 +382,7 @@ enum WIPConnector: Equatable {
 }
 
 struct WIPRow: View {
+    @Environment(\.appColors) private var colors
     let store: RepoStore
     let status: StatusInfo
     let layout: GraphLayout
@@ -412,7 +414,7 @@ struct WIPRow: View {
                         line.addLine(to: CGPoint(x: x, y: size.height))
                         ctx.stroke(line, with: .color(color.opacity(0.9)), style: m.dashStyle)
                         let r = CGRect(x: x - wr, y: mid - wr, width: 2 * wr, height: 2 * wr)
-                        ctx.fill(Path(ellipseIn: r), with: .color(Color(nsColor: .textBackgroundColor)))
+                        ctx.fill(Path(ellipseIn: r), with: .color(colors.surface))
                         ctx.stroke(Path(ellipseIn: r), with: .color(color), style: StrokeStyle(lineWidth: m.compact ? 1.4 : 1.8, lineCap: .round, dash: m.compact ? [2, 2] : [2.5, 2.5]))
                     }
                     .frame(width: layout.graphWidth, height: m.rowHeight)
@@ -442,7 +444,7 @@ struct WIPRow: View {
                     bottomLeadingRadius: start > 0 ? (m.rowHeight - 4) / 2 : 0
                 )
                 .fill(LinearGradient(
-                    colors: [color.opacity(selected ? 0.30 : 0.14), color.opacity(selected ? 0.14 : 0.04)],
+                    colors: [color.opacity(0.14), color.opacity(0.04)],
                     startPoint: .leading,
                     endPoint: .trailing
                 ))
@@ -450,14 +452,15 @@ struct WIPRow: View {
             }
             .allowsHitTesting(false)
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(colors.separator).frame(height: 1) }
         .contentShape(Rectangle())
-        .rowHighlight(selected: selected, tint: color)
+        .rowHighlight(selected: selected)
         .onTapGesture { store.selectWIP() }
     }
 }
 
 struct CommitRow: View {
+    @Environment(\.appColors) private var colors
     let store: RepoStore
     let row: GraphRow
     let selected: Bool
@@ -500,8 +503,8 @@ struct CommitRow: View {
                     .contextMenu { rowContextMenu }
             }
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1).allowsHitTesting(false) }
-        .rowHighlight(selected: selected, tint: Palette.lane(row.color))
+        .overlay(alignment: .bottom) { Rectangle().fill(colors.separator).frame(height: 1).allowsHitTesting(false) }
+        .rowHighlight(selected: selected)
         .zIndex(refsExpanded ? 100 : 0)
     }
 
@@ -604,7 +607,7 @@ struct CommitRow: View {
             Color.clear.frame(width: start)
             UnevenRoundedRectangle(topLeadingRadius: start > 0 ? r : 0, bottomLeadingRadius: start > 0 ? r : 0)
                 .fill(LinearGradient(
-                    colors: [color.opacity(selected ? 0.28 : 0.08), color.opacity(selected ? 0.14 : 0.02)],
+                    colors: [color.opacity(0.08), color.opacity(0.02)],
                     startPoint: .leading,
                     endPoint: .trailing
                 ))
@@ -848,6 +851,9 @@ struct RefPills: View {
                     .font(.system(size: 8.5))
                     .foregroundStyle(color)
             }
+            Text(p.displayName)
+                .lineLimit(1)
+                .truncationMode(.middle)
             if p.isLocal || p.isRemote {
                 HStack(spacing: 2) {
                     if p.isLocal {
@@ -862,9 +868,6 @@ struct RefPills: View {
                     }
                 }
             }
-            Text(p.displayName)
-                .lineLimit(1)
-                .truncationMode(.middle)
             if p.showWorktreeBadge {
                 HStack(spacing: 2) {
                     Image(systemName: p.worktree?.isMain == true ? "house.fill" : "rectangle.stack.fill")
@@ -974,6 +977,7 @@ struct RefPills: View {
 }
 
 struct GraphCell: View {
+    @Environment(\.appColors) private var colors
     let row: GraphRow
     var isHead = false
     var showRefConnector = true
@@ -986,7 +990,7 @@ struct GraphCell: View {
         Canvas { ctx, size in
             let h = size.height
             let mid = h / 2
-            let bg = Color(nsColor: .textBackgroundColor)
+            let bg = colors.surface
             let style = StrokeStyle(lineWidth: m.lineWidth, lineCap: .round, lineJoin: .round)
 
             func segment(_ e: Edge, _ y0: CGFloat, _ y1: CGFloat) {

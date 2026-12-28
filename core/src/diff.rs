@@ -50,9 +50,9 @@ pub fn delta_status(d: Delta) -> &'static str {
     }
 }
 
-fn base_opts(ignore_whitespace: bool) -> DiffOptions {
+fn base_opts(ignore_whitespace: bool, full_file: bool) -> DiffOptions {
     let mut o = DiffOptions::new();
-    o.context_lines(3).interhunk_lines(0);
+    o.context_lines(if full_file { MAX_LINES as u32 } else { 3 }).interhunk_lines(0);
     if ignore_whitespace {
         o.ignore_whitespace(true);
     }
@@ -140,10 +140,10 @@ fn patch_to_file(diff: &Diff, idx: usize, highlight: bool) -> Result<FileDiff> {
     Ok(fd)
 }
 
-fn commit_diff<'r>(repo: &'r Repository, c: &Commit, ignore_whitespace: bool) -> Result<Diff<'r>> {
+fn commit_diff<'r>(repo: &'r Repository, c: &Commit, ignore_whitespace: bool, full_file: bool) -> Result<Diff<'r>> {
     let tree = c.tree()?;
     let parent_tree = if c.parent_count() > 0 { Some(c.parent(0)?.tree()?) } else { None };
-    let mut o = base_opts(ignore_whitespace);
+    let mut o = base_opts(ignore_whitespace, full_file);
     let mut d = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut o))?;
     let mut fo = DiffFindOptions::new();
     fo.renames(true);
@@ -179,7 +179,7 @@ fn diff_files_summary(d: &Diff) -> Vec<Value> {
 
 pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
     let c = repo.find_commit(Oid::from_str(id)?)?;
-    let d = commit_diff(repo, &c, false)?;
+    let d = commit_diff(repo, &c, false, false)?;
     let files = diff_files_summary(&d);
     let a = c.author();
     let cm = c.committer();
@@ -200,9 +200,9 @@ pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
     }))
 }
 
-pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
+pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
     let c = repo.find_commit(Oid::from_str(id)?)?;
-    let d = commit_diff(repo, &c, ignore_whitespace)?;
+    let d = commit_diff(repo, &c, ignore_whitespace, full_file)?;
     for (i, delta) in d.deltas().enumerate() {
         let np = path_str(delta.new_file().path());
         let op = path_str(delta.old_file().path());
@@ -213,12 +213,12 @@ pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool
     Ok(serde_json::to_value(empty_diff(file))?)
 }
 
-fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<(Commit<'r>, Commit<'r>, Diff<'r>)> {
+fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitespace: bool, full_file: bool) -> Result<(Commit<'r>, Commit<'r>, Diff<'r>)> {
     let c_from = repo.revparse_single(from)?.peel_to_commit()?;
     let c_to = repo.revparse_single(to)?.peel_to_commit()?;
     let t_from = c_from.tree()?;
     let t_to = c_to.tree()?;
-    let mut o = base_opts(ignore_whitespace);
+    let mut o = base_opts(ignore_whitespace, full_file);
     let mut d = repo.diff_tree_to_tree(Some(&t_from), Some(&t_to), Some(&mut o))?;
     let mut fo = DiffFindOptions::new();
     fo.renames(true);
@@ -227,7 +227,7 @@ fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitesp
 }
 
 pub fn compare(repo: &Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<Value> {
-    let (c_from, c_to, d) = tree_pair_diff(repo, from, to, ignore_whitespace)?;
+    let (c_from, c_to, d) = tree_pair_diff(repo, from, to, ignore_whitespace, false)?;
     let files = diff_files_summary(&d);
     let from_id = c_from.id().to_string();
     let to_id = c_to.id().to_string();
@@ -242,8 +242,8 @@ pub fn compare(repo: &Repository, from: &str, to: &str, ignore_whitespace: bool)
     }))
 }
 
-pub fn compare_file_diff(repo: &Repository, from: &str, to: &str, file: &str, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
-    let (_, _, d) = tree_pair_diff(repo, from, to, ignore_whitespace)?;
+pub fn compare_file_diff(repo: &Repository, from: &str, to: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
+    let (_, _, d) = tree_pair_diff(repo, from, to, ignore_whitespace, full_file)?;
     for (i, delta) in d.deltas().enumerate() {
         let np = path_str(delta.new_file().path());
         let op = path_str(delta.old_file().path());
@@ -258,8 +258,8 @@ fn head_tree(repo: &Repository) -> Option<git2::Tree<'_>> {
     repo.head().ok().and_then(|h| h.peel_to_tree().ok())
 }
 
-pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool, ignore_whitespace: bool) -> Result<Value> {
-    let mut o = base_opts(ignore_whitespace);
+pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
+    let mut o = base_opts(ignore_whitespace, full_file);
     o.pathspec(file).disable_pathspec_match(true);
     let d = if staged {
         repo.diff_tree_to_index(head_tree(repo).as_ref(), None, Some(&mut o))?
@@ -289,7 +289,7 @@ pub fn apply_hunk(repo: &Repository, file: &str, hunk: usize, action: HunkAction
             return crate::status::stage(repo, &[file.to_string()]).map(|_| None);
         }
     }
-    let mut o = base_opts(false);
+    let mut o = base_opts(false, false);
     o.pathspec(file).disable_pathspec_match(true);
     let (diff, loc) = match action {
         HunkAction::Stage => (repo.diff_index_to_workdir(None, Some(&mut o))?, ApplyLocation::Index),
@@ -345,7 +345,7 @@ pub fn apply_lines(
     let selected: std::collections::HashSet<usize> = line_indices.iter().copied().collect();
     let wd = crate::ops::workdir(repo)?;
 
-    let mut o = base_opts(false);
+    let mut o = base_opts(false, false);
     o.pathspec(file).disable_pathspec_match(true);
     let diff = match action {
         HunkAction::Stage => {

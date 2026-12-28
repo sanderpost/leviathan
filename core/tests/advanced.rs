@@ -47,6 +47,43 @@ impl Repo {
 }
 
 #[test]
+fn reflog_empty_and_amended() {
+    let r = Repo::new();
+    assert_eq!(r.call("reflog", json!({"ref":"HEAD"}))["total"], 0);
+    let before = r.commit("a", "original", "before");
+    git(&r.dir, &["commit", "--amend", "-qm", "after"]);
+    let log = r.call("reflog", json!({"ref":"HEAD"}));
+    assert_eq!(log["entries"][0]["previous"], before);
+    assert_eq!(log["entries"][0]["message"], "commit (amend): after");
+    assert_eq!(log["entries"][1]["unreachable"], true);
+    assert!(log["entries"][1]["previous"].is_null());
+}
+
+#[test]
+fn reflog_recovers_reset_without_moving_head() {
+    let r = Repo::new();
+    let base = r.commit("a", "base", "base");
+    let lost = r.commit("a", "lost", "change");
+    git(&r.dir, &["reset", "--hard", &base]);
+    let log = r.call("reflog", json!({"ref":"HEAD", "limit":2}));
+    assert_eq!(log["entries"][0]["previous"], lost);
+    assert_eq!(log["entries"][1]["target"], lost);
+    assert_eq!(log["entries"][1]["unreachable"], true);
+    assert_eq!(log["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(r.call("reflog.files", json!({"id":lost})), json!(["a"]));
+    r.call("reflog.restore", json!({"id":lost, "files":["a"]}));
+    assert_eq!(fs::read_to_string(r.dir.join("a")).unwrap(), "lost");
+    assert!(r.try_call("reflog.restore", json!({"id":lost, "files":["a"]})).is_err());
+    assert!(r.try_call("reflog.restore", json!({"id":lost, "files":["."]})).is_err());
+    assert!(git(&r.dir, &["diff", "--cached", "--name-only"]).is_empty());
+    r.call("branch.create", json!({"name":"saved", "start":lost, "checkout":false}));
+    assert_eq!(git(&r.dir, &["rev-parse", "HEAD"]), base);
+    let branch = r.call("reflog", json!({"ref":"refs/heads/main"}));
+    assert_eq!(branch["entries"][1]["target"], lost);
+    assert_eq!(branch["entries"][1]["unreachable"], false);
+}
+
+#[test]
 fn interactive_rebase_reword_squash_drop_reorder() {
     let r = Repo::new();
     let base = r.commit("a", "1", "base");
@@ -163,6 +200,27 @@ fn lfs_patterns_submodules_and_forge_detection() {
     git(&r.dir, &["remote", "add", "origin", "git@github.com:example/demo.git"]);
     assert_eq!(r.call("forge.status", json!({}))["provider"], "github");
     assert_eq!(r.call("pr.default_base", json!({}))["base"], "main");
+}
+
+#[test]
+fn full_file_diff_preserves_context_across_staging_and_commits() {
+    let r = Repo::new();
+    let text: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+    let base = r.commit("a", &text, "base");
+    let edited = text.replace("line 10\n", "first\n").replace("line 30\n", "second\n");
+    fs::write(r.dir.join("a"), &edited).unwrap();
+    let compact = r.call("diff.workdir", json!({"file": "a"}));
+    assert_eq!(compact["hunks"].as_array().unwrap().len(), 2);
+    let full = r.call("diff.workdir", json!({"file": "a", "full_file": true}));
+    let lines = full["hunks"][0]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 42);
+    assert_eq!(lines[0]["old_no"], 1);
+    assert_eq!(lines.last().unwrap()["new_no"], 40);
+    git(&r.dir, &["add", "a"]);
+    assert_eq!(full, r.call("diff.workdir", json!({"file": "a", "staged": true, "full_file": true})));
+    let id = r.commit("a", &edited, "edit");
+    assert_eq!(full, r.call("diff.commit", json!({"file": "a", "id": id, "full_file": true})));
+    assert_eq!(full, r.call("diff.compare", json!({"file": "a", "from": base, "to": id, "full_file": true})));
 }
 
 #[test]
