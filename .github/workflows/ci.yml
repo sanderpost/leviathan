@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Configure Git for fixture repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            bindings
+            desktop
+      - run: cargo test --manifest-path core/Cargo.toml -- --test-threads=1
+      - run: cargo test --locked --manifest-path bindings/Cargo.toml -- --test-threads=1
+      - if: runner.os == 'macOS'
+        run: ./scripts/build.sh debug
+      - if: runner.os == 'Linux'
+        run: bash packaging/linux-deps.sh
+      - if: runner.os != 'macOS'
+        run: cargo build --locked --manifest-path desktop/Cargo.toml
+      - if: runner.os != 'macOS'
+        run: cargo test --locked --manifest-path desktop/Cargo.toml -- --test-threads=1

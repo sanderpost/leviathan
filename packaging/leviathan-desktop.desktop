@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Leviathan (Experimental)
+Comment=Git client
+Exec=leviathan-desktop
+Icon=leviathan-desktop
+Terminal=false
+Categories=Development;RevisionControl;

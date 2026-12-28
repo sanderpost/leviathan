@@ -220,18 +220,18 @@ struct DiffContent: View {
                     if !picked.isEmpty {
                         Button("Stage \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
                             selectedLines.removeValue(forKey: index)
-                            store.applyLines("stage", file: f, hunk: index, lines: picked)
+                            store.applyLines(.stage, file: f, hunk: index, lines: picked)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Palette.added)
                         Button("Discard \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
                             selectedLines.removeValue(forKey: index)
-                            store.applyLines("discard", file: f, hunk: index, lines: picked)
+                            store.applyLines(.discard, file: f, hunk: index, lines: picked)
                         }
                         Button("Clear") { selectedLines.removeValue(forKey: index) }
                     } else {
-                        Button("Stage Hunk") { store.hunk("stage", file: f, index: index) }
-                        Button("Discard Hunk") { store.hunk("discard", file: f, index: index) }
+                        Button("Stage Hunk") { store.hunk(.stage, file: f, index: index) }
+                        Button("Discard Hunk") { store.hunk(.discard, file: f, index: index) }
                     }
                 }.controlSize(.mini).fixedSize())
             case .staged(let f):
@@ -239,12 +239,12 @@ struct DiffContent: View {
                     if !picked.isEmpty {
                         Button("Unstage \(picked.count) Line\(picked.count == 1 ? "" : "s")") {
                             selectedLines.removeValue(forKey: index)
-                            store.applyLines("unstage", file: f, hunk: index, lines: picked)
+                            store.applyLines(.unstage, file: f, hunk: index, lines: picked)
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Clear") { selectedLines.removeValue(forKey: index) }
                     } else {
-                        Button("Unstage Hunk") { store.hunk("unstage", file: f, index: index) }
+                        Button("Unstage Hunk") { store.hunk(.unstage, file: f, index: index) }
                     }
                 }.controlSize(.mini).fixedSize())
             case .commit, .compare:
@@ -315,7 +315,7 @@ struct DiffContent: View {
     }
 
     /// A line-number column just wide enough for `maxNumber`.
-    static func numberColumn(_ maxNumber: Int) -> GutterColumn {
+    static func numberColumn(_ maxNumber: some BinaryInteger) -> GutterColumn {
         let digits = max(2, String(maxNumber).count)
         let advance = ("8" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]).width
         return GutterColumn(width: ceil(CGFloat(digits) * advance))
@@ -376,11 +376,11 @@ struct HunkHeader: View {
                 switch source {
                 case .unstaged(let f):
                     if store.status?.conflicted.contains(where: { $0.path == f }) != true {
-                        Button("Stage Hunk") { store.hunk("stage", file: f, index: index) }
-                        Button("Discard Hunk") { store.hunk("discard", file: f, index: index) }
+                        Button("Stage Hunk") { store.hunk(.stage, file: f, index: index) }
+                        Button("Discard Hunk") { store.hunk(.discard, file: f, index: index) }
                     }
                 case .staged(let f):
-                    Button("Unstage Hunk") { store.hunk("unstage", file: f, index: index) }
+                    Button("Unstage Hunk") { store.hunk(.unstage, file: f, index: index) }
                 case .commit, .compare: EmptyView()
                 }
             }
@@ -433,7 +433,7 @@ struct SplitLine: View {
         .frame(width: width, height: diffRowHeight)
     }
 
-    private func side(_ l: DiffLine?, number: Int?, isLeft: Bool) -> some View {
+    private func side(_ l: DiffLine?, number: UInt64?, isLeft: Bool) -> some View {
         let changed = l.map { $0.origin != " " && $0.origin != "\\" } ?? false
         let bg: Color = l == nil ? Color.primary.opacity(0.04) : changed ? (isLeft ? Palette.removedBg : Palette.addedBg) : .clear
         return HStack(spacing: 0) {

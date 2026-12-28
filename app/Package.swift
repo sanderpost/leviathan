@@ -1,7 +1,7 @@
 // swift-tools-version:5.10
 import PackageDescription
 
-let coreTarget = "\(Context.packageDirectory)/../core/target"
+let bindingsTarget = "\(Context.packageDirectory)/../bindings/target"
 
 let package = Package(
     name: "Leviathan",
@@ -10,16 +10,16 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
-        .systemLibrary(name: "CLeviathan", path: "Sources/CLeviathan"),
+        .systemLibrary(name: "leviathan_bindingsFFI", path: "Sources/LeviathanFFI"),
         .executableTarget(
             name: "Leviathan",
-            dependencies: ["CLeviathan", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["leviathan_bindingsFFI", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/Leviathan",
             linkerSettings: [
-                .unsafeFlags(["-L\(coreTarget)/debug"], .when(configuration: .debug)),
-                .unsafeFlags(["-L\(coreTarget)/release"], .when(configuration: .release)),
+                .unsafeFlags(["-L\(bindingsTarget)/debug"], .when(configuration: .debug)),
+                .unsafeFlags(["-L\(bindingsTarget)/release"], .when(configuration: .release)),
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
-                .linkedLibrary("leviathan_core"),
+                .linkedLibrary("leviathan_bindings"),
                 .linkedLibrary("iconv"),
                 .linkedLibrary("z"),
                 .linkedFramework("Security"),

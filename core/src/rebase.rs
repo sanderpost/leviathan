@@ -1,15 +1,31 @@
 //! Interactive rebase driven by a prepared todo list (no editor round-trips).
 use crate::bail;
-use crate::cli::{git_env, shell_quote};
+use crate::cli::{git_env, git_path, shell_quote};
 use crate::error::Result;
+use crate::ops::OpOutput;
 use git2::{Oid, Repository, Sort};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::Path;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RebaseCommit {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub message: String,
+    pub author: String,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RebasePlan {
+    pub commits: Vec<RebaseCommit>,
+}
 
 /// Commits that an interactive rebase onto `base` would replay, oldest first.
 /// `base == None` means rebase from the root commit.
-pub fn plan(repo: &Repository, base: Option<&str>) -> Result<Value> {
+pub fn plan(repo: &Repository, base: Option<&str>) -> Result<RebasePlan> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::REVERSE)?;
     walk.push_head()?;
@@ -23,14 +39,14 @@ pub fn plan(repo: &Repository, base: Option<&str>) -> Result<Value> {
             bail!("the range contains merge commits ({}); interactive rebase of merges isn't supported", &c.id().to_string()[..7]);
         }
         let id = c.id().to_string();
-        commits.push(json!({
-            "id": id,
-            "short_id": &id[..7],
-            "summary": c.summary().unwrap_or(""),
-            "message": c.message().unwrap_or("").trim_end(),
-            "author": c.author().name().unwrap_or(""),
-            "time": c.time().seconds(),
-        }));
+        commits.push(RebaseCommit {
+            short_id: id[..7].to_string(),
+            id,
+            summary: c.summary().unwrap_or("").to_string(),
+            message: c.message().unwrap_or("").trim_end().to_string(),
+            author: c.author().name().unwrap_or("").to_string(),
+            time: c.time().seconds(),
+        });
         if commits.len() > 500 {
             bail!("more than 500 commits to rebase; pick a more recent base");
         }
@@ -38,17 +54,26 @@ pub fn plan(repo: &Repository, base: Option<&str>) -> Result<Value> {
     if commits.is_empty() {
         bail!("nothing to rebase: HEAD has no commits after the chosen base");
     }
-    Ok(json!({ "commits": commits }))
+    Ok(RebasePlan { commits })
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub action: String,
     pub id: String,
     pub message: Option<String>,
 }
 
-pub fn run(repo: &Repository, base: Option<&str>, steps: &[Step]) -> Result<Value> {
+// Git (including Git for Windows) appends the destination as a shell argument.
+// Use shell builtins so an external `cp` is not required on PATH.
+fn sequence_editor(todo_path: &Path) -> String {
+    format!(
+        r#"edit_todo() {{ while IFS= read -r line; do printf '%s\n' "$line" || return 1; done < {} > "$1"; }}; edit_todo"#,
+        shell_quote(&git_path(todo_path))
+    )
+}
+
+pub fn run(repo: &Repository, base: Option<&str>, steps: &[Step]) -> Result<OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     if steps.iter().all(|s| s.action == "drop") {
         bail!("all commits are dropped; use reset instead");
@@ -78,14 +103,14 @@ pub fn run(repo: &Repository, base: Option<&str>, steps: &[Step]) -> Result<Valu
                 fs::write(&file, msg)?;
                 todo.push_str(&format!(
                     "exec git commit --amend --allow-empty --no-verify --cleanup=strip -F {}\n",
-                    shell_quote(&file.to_string_lossy())
+                    shell_quote(&git_path(&file))
                 ));
             }
         }
     }
     let todo_path = dir.join("git-rebase-todo");
     fs::write(&todo_path, &todo)?;
-    let editor = format!("cp {}", shell_quote(&todo_path.to_string_lossy()));
+    let editor = sequence_editor(&todo_path);
 
     let mut args = vec!["rebase", "-i", "--autostash"];
     match base {
@@ -94,4 +119,22 @@ pub fn run(repo: &Repository, base: Option<&str>, steps: &[Step]) -> Result<Valu
     }
     let out = git_env(&wd, &args, &[("GIT_SEQUENCE_EDITOR", editor.as_str())])?;
     Ok(crate::ops::out(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_editor_preserves_quoted_paths_and_todo() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("user's todo");
+        let dest = dir.path().join("todo destination");
+        let todo = "pick 1234567\nexec git commit -F 'a $file'\n";
+        fs::write(&src, todo).unwrap();
+        // Exercise Git's own shell and argument passing without starting a rebase.
+        let alias = format!("alias.edit-todo=!{}", sequence_editor(&src));
+        crate::cli::git(dir.path(), &["-c", &alias, "edit-todo", &git_path(&dest)]).unwrap();
+        assert_eq!(fs::read_to_string(dest).unwrap(), todo);
+    }
 }

@@ -71,7 +71,7 @@ struct RepoView: View {
             } else {
                 Button("Check Out \(req.target) & Merge \(req.source)") {
                     if let b = store.refs?.local.first(where: { $0.name == req.target }) {
-                        store.act("checkout", ["target": b.name, "remote": false], label: "Checkout") { _ in nil } then: {
+                        store.act(.checkout(target: b.name, remote: false, autoStash: true), label: "Checkout") {
                             store.merge(req.source)
                         }
                     }
@@ -108,10 +108,10 @@ struct RepoView: View {
         }
         ToolbarItemGroup(placement: .principal) {
             Button { store.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                .help(store.undoStack.last.map { "Undo \($0.label) (⌥⌘Z)" } ?? "Nothing to undo")
+                .help(store.undoLabel.map { "Undo \($0) (⌥⌘Z)" } ?? "Nothing to undo")
                 .disabled(!store.canUndo)
             Button { store.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                .help(store.redoStack.last.map { "Redo \($0.label) (⇧⌥⌘Z)" } ?? "Nothing to redo")
+                .help(store.redoLabel.map { "Redo \($0) (⇧⌥⌘Z)" } ?? "Nothing to redo")
                 .disabled(!store.canRedo)
             Button { store.fetch() } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
                 .help("Fetch all remotes")

@@ -111,14 +111,11 @@ struct InteractiveRebaseSheet: View {
     }
 
     private func start() {
-        let steps: [[String: Any]] = items.reversed().map { item in
-            var s: [String: Any] = ["action": item.action, "id": item.id]
+        let steps = items.reversed().map { item in
             let original = item.commit.message.trimmingCharacters(in: .whitespacesAndNewlines)
             let edited = item.message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if item.action == "reword" || ((item.action == "squash" || item.action == "fixup") && edited != original) {
-                s["message"] = edited
-            }
-            return s
+            let useMessage = item.action == "reword" || ((item.action == "squash" || item.action == "fixup") && edited != original)
+            return RebaseStep(action: item.action, id: item.id, message: useMessage ? edited : nil)
         }
         store.runInteractiveRebase(base: request.base, steps: steps)
         dismiss()

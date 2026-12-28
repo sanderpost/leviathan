@@ -2,11 +2,11 @@
 name = "leviathan-core"
 version = "0.1.0"
 edition = "2021"
-description = "Git engine for the Leviathan Git client (libgit2 + git CLI), exposed over a C ABI"
+description = "Git engine for the Leviathan Git client (libgit2 + git CLI)"
 
 [lib]
 name = "leviathan_core"
-crate-type = ["staticlib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }

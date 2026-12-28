@@ -1,5 +1,9 @@
 /build/
 /core/target/
+/bindings/target/
+/desktop/target/
+/app/Sources/Leviathan/Generated/
+/app/Sources/LeviathanFFI/
 /app/.build/
 /app/.swiftpm/
 .DS_Store

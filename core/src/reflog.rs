@@ -1,14 +1,32 @@
 use crate::{cli, error::{Error, Result}, ops};
 use git2::{Oid, Repository};
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::collections::HashSet;
 
-pub fn entries(repo: &Repository, name: &str, limit: usize) -> Result<Value> {
+#[derive(Clone, Debug, Serialize)]
+pub struct ReflogResult {
+    pub entries: Vec<ReflogEntry>,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReflogEntry {
+    pub index: usize,
+    pub target: String,
+    pub previous: Option<String>,
+    pub message: String,
+    pub actor: String,
+    pub timestamp: i64,
+    pub available: bool,
+    pub unreachable: bool,
+}
+
+pub fn entries(repo: &Repository, name: &str, limit: usize) -> Result<ReflogResult> {
     if name != "HEAD" && !name.starts_with("refs/heads/") {
         return Err(Error("Expected HEAD or a local branch".into()));
     }
     if !repo.reference_has_log(name)? {
-        return Ok(json!({"entries": [], "total": 0}));
+        return Ok(ReflogResult { entries: vec![], total: 0 });
     }
     let log = repo.reflog(name)?;
     // Graph pagination and user filters say nothing about actual reachability.
@@ -20,15 +38,19 @@ pub fn entries(repo: &Repository, name: &str, limit: usize) -> Result<Value> {
         let old = entry.id_old();
         let actor = entry.committer();
         let message = String::from_utf8_lossy(entry.message_bytes().unwrap_or_default());
-        entries.push(json!({
-            "index": index, "target": id.to_string(),
-            "previous": (!old.is_zero() && old != id && repo.find_commit(old).is_ok()).then(|| old.to_string()),
-            "message": message, "actor": actor.name().unwrap_or_default(),
-            "timestamp": actor.when().seconds(), "available": repo.find_commit(id).is_ok(),
-            "unreachable": unreachable.contains(id.to_string().as_str())
-        }));
+        let target = id.to_string();
+        entries.push(ReflogEntry {
+            index,
+            unreachable: unreachable.contains(target.as_str()),
+            target,
+            previous: (!old.is_zero() && old != id && repo.find_commit(old).is_ok()).then(|| old.to_string()),
+            message: message.into_owned(),
+            actor: actor.name().unwrap_or_default().into(),
+            timestamp: actor.when().seconds(),
+            available: repo.find_commit(id).is_ok(),
+        });
     }
-    Ok(json!({"entries": entries, "total": log.len()}))
+    Ok(ReflogResult { entries, total: log.len() })
 }
 
 // Only offer files present in the source. Never remove paths absent from it.

@@ -152,7 +152,7 @@ enum Syntax {
         for s in spans {
             var a = AttributedString(s.text.replacingOccurrences(of: "\t", with: "    "))
             if let c = colors[s.cat] { a.foregroundColor = c }
-            if s.cat == 5 { a.font = .system(size: 12, weight: .semibold, design: .monospaced) }
+            if s.category == 5 { a.font = .system(size: 12, weight: .semibold, design: .monospaced) }
             out += a
         }
         return Text(out)

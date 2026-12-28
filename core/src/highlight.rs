@@ -2,11 +2,23 @@
 //! pick colors that suit light and dark mode. Uses Sublime grammars via syntect,
 //! with a small built-in tokenizer for languages syntect doesn't ship (Swift,
 //! Kotlin, TypeScript, Dart, TOML, ...).
+use serde::Serialize;
 use std::path::Path;
 use std::sync::OnceLock;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-pub type Span = (u8, String);
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "(u8, String)")]
+pub struct SyntaxSpan {
+    pub cat: u8,
+    pub text: String,
+}
+
+impl From<SyntaxSpan> for (u8, String) {
+    fn from(span: SyntaxSpan) -> Self {
+        (span.cat, span.text)
+    }
+}
 
 pub const PLAIN: u8 = 0;
 pub const COMMENT: u8 = 1;
@@ -69,17 +81,17 @@ fn categorize(stack: &ScopeStack) -> u8 {
     PLAIN
 }
 
-fn push(out: &mut Vec<Span>, cat: u8, text: &str) {
+fn push(out: &mut Vec<SyntaxSpan>, cat: u8, text: &str) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = out.last_mut() {
-        if last.0 == cat {
-            last.1.push_str(text);
+        if last.cat == cat {
+            last.text.push_str(text);
             return;
         }
     }
-    out.push((cat, text.to_string()));
+    out.push(SyntaxSpan { cat, text: text.into() });
 }
 
 // MARK: - Fallback tokenizer for C-like languages
@@ -154,7 +166,7 @@ struct Fallback {
 }
 
 impl Fallback {
-    fn line(&mut self, s: &str) -> Vec<Span> {
+    fn line(&mut self, s: &str) -> Vec<SyntaxSpan> {
         let mut out = Vec::new();
         let chars: Vec<char> = s.chars().collect();
         let n = chars.len();
@@ -305,7 +317,7 @@ impl Highlighter {
         self.engine.is_some()
     }
 
-    pub fn line(&mut self, text: &str) -> Option<Vec<Span>> {
+    pub fn line(&mut self, text: &str) -> Option<Vec<SyntaxSpan>> {
         let engine = self.engine.as_mut()?;
         if text.len() > MAX_LINE {
             return None;
@@ -342,22 +354,23 @@ mod tests {
     fn rust_keywords_and_strings() {
         let mut h = Highlighter::new("main.rs");
         let spans = h.line("fn main() { let s = \"hi\"; // done").unwrap();
-        assert!(spans.iter().any(|(c, t)| *c == KEYWORD && t.contains("fn")));
-        assert!(spans.iter().any(|(c, t)| *c == STRING && t.contains("hi")));
-        assert!(spans.iter().any(|(c, t)| *c == COMMENT && t.contains("done")));
-        assert_eq!(spans.iter().map(|s| s.1.as_str()).collect::<String>(), "fn main() { let s = \"hi\"; // done");
+        assert!(spans.iter().any(|s| s.cat == KEYWORD && s.text.contains("fn")));
+        assert!(spans.iter().any(|s| s.cat == STRING && s.text.contains("hi")));
+        assert!(spans.iter().any(|s| s.cat == COMMENT && s.text.contains("done")));
+        assert_eq!(spans.iter().map(|s| s.text.as_str()).collect::<String>(), "fn main() { let s = \"hi\"; // done");
     }
 
     #[test]
     fn swift_fallback_tracks_block_comments() {
         let mut h = Highlighter::new("App.swift");
         let a = h.line("@State private var count = 0 /* start").unwrap();
-        assert_eq!(a[0], (ATTRIBUTE, "@State".into()));
-        assert!(a.iter().any(|(c, t)| *c == KEYWORD && t == "private"));
-        assert!(a.iter().any(|(c, t)| *c == NUMBER && t == "0"));
+        assert_eq!(a[0], SyntaxSpan { cat: ATTRIBUTE, text: "@State".into() });
+        assert_eq!(serde_json::to_string(&a[0]).unwrap(), r#"[9,"@State"]"#);
+        assert!(a.iter().any(|s| s.cat == KEYWORD && s.text == "private"));
+        assert!(a.iter().any(|s| s.cat == NUMBER && s.text == "0"));
         let b = h.line("still comment */ func go() {}").unwrap();
-        assert_eq!(b[0].0, COMMENT);
-        assert!(b.iter().any(|(c, t)| *c == FUNCTION && t == "go"));
+        assert_eq!(b[0].cat, COMMENT);
+        assert!(b.iter().any(|s| s.cat == FUNCTION && s.text == "go"));
     }
 
     #[test]

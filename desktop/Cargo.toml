@@ -1,0 +1,29 @@
+[package]
+name = "leviathan-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+leviathan-core = { path = "../core" }
+git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
+notify = "7"
+async-channel = "2"
+dirs = "6"
+chrono = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+strip = false
+
+[profile.release]
+strip = false
+
+[profile.release.build-override]
+strip = false

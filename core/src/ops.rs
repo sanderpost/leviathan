@@ -4,31 +4,63 @@ use crate::bail;
 use crate::cli::{git, run};
 use crate::error::{Error, Result};
 use git2::{BranchType, Repository};
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub fn out(s: String) -> Value {
-    json!({ "output": s.trim() })
+#[derive(Clone, Debug, Serialize)]
+pub struct RepoInfo {
+    pub path: String,
+    pub name: String,
+    pub common_git_dir: Option<String>,
+    pub is_worktree: Option<bool>,
+}
+
+#[derive(Default, Clone, Debug, Serialize)]
+pub struct OpOutput {
+    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stashed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reapplied: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TagRemotesResult {
+    pub remotes: Vec<String>,
+}
+
+pub fn out(s: String) -> OpOutput {
+    OpOutput { output: s.trim().to_string(), ..Default::default() }
 }
 
 pub fn workdir(repo: &Repository) -> Result<PathBuf> {
     repo.workdir().map(|p| p.to_path_buf()).ok_or_else(|| Error::msg("bare repositories are not supported"))
 }
 
-pub fn open_repo(path: &str) -> Result<Value> {
+pub fn open_repo(path: &str) -> Result<RepoInfo> {
     let repo = Repository::discover(path)?;
     let wd = workdir(&repo)?;
-    let s = wd.to_string_lossy().trim_end_matches('/').to_string();
+    let s = crate::worktree::norm_path(&wd);
     let name = Path::new(&s).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.clone());
-    Ok(json!({
-        "path": s,
-        "name": name,
-        "common_git_dir": crate::worktree::common_git_dir(&repo),
-        "is_worktree": repo.is_worktree(),
-    }))
+    Ok(RepoInfo {
+        path: s,
+        name,
+        common_git_dir: crate::worktree::common_git_dir(&repo),
+        is_worktree: Some(repo.is_worktree()),
+    })
 }
 
-pub fn init_repo(path: &str, default_branch: Option<&str>) -> Result<Value> {
+pub fn init_repo(path: &str, default_branch: Option<&str>) -> Result<RepoInfo> {
     std::fs::create_dir_all(path)?;
     if let Some(branch) = default_branch.map(str::trim).filter(|s| !s.is_empty()) {
         git(Path::new(path), &["init", "-b", branch])?;
@@ -38,7 +70,7 @@ pub fn init_repo(path: &str, default_branch: Option<&str>) -> Result<Value> {
     open_repo(path)
 }
 
-pub fn clone(url: &str, dest: &str) -> Result<Value> {
+pub fn clone(url: &str, dest: &str) -> Result<RepoInfo> {
     let dest_p = Path::new(dest);
     if dest_p.exists() && dest_p.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
         bail!("destination {dest} already exists and is not empty");
@@ -51,17 +83,17 @@ pub fn clone(url: &str, dest: &str) -> Result<Value> {
 
 /// Commits via the CLI (hooks + signing). Returns the new commit's parents so a
 /// merge commit can be undone back into the in-progress merge.
-pub fn commit(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<Value> {
+pub fn commit(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<OpOutput> {
     let mut v = commit_cli(wd, message, amend, no_verify, sign)?;
     if let Ok(repo) = Repository::open(wd) {
         if let Ok(c) = repo.head().and_then(|h| h.peel_to_commit()) {
-            v["parents"] = json!(c.parent_ids().map(|p| p.to_string()).collect::<Vec<_>>());
+            v.parents = Some(c.parent_ids().map(|p| p.to_string()).collect());
         }
     }
     Ok(v)
 }
 
-fn commit_cli(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<Value> {
+fn commit_cli(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Option<bool>) -> Result<OpOutput> {
     let mut args = vec!["commit"];
     if amend {
         args.push("--amend");
@@ -85,7 +117,7 @@ fn commit_cli(wd: &Path, message: &str, amend: bool, no_verify: bool, sign: Opti
     Ok(out(run(wd, &args, Some(message))?))
 }
 
-pub fn checkout(repo: &Repository, target: &str, remote: bool, auto_stash: bool) -> Result<Value> {
+pub fn checkout(repo: &Repository, target: &str, remote: bool, auto_stash: bool) -> Result<OpOutput> {
     let wd = workdir(repo)?;
     let run_checkout = || -> Result<String> {
         if remote {
@@ -99,24 +131,20 @@ pub fn checkout(repo: &Repository, target: &str, remote: bool, auto_stash: bool)
     };
 
     match run_checkout() {
-        Ok(s) => Ok(json!({ "output": s.trim(), "stashed": false })),
+        Ok(s) => Ok(OpOutput { stashed: Some(false), ..out(s) }),
         Err(e) if auto_stash && is_dirty_checkout_error(&e.0) => {
             let stash_msg = format!("Auto-stash before checkout {target}");
             git(&wd, &["stash", "push", "--include-untracked", "-m", &stash_msg])?;
             match run_checkout() {
-                Ok(co_out) => match git(&wd, &["stash", "pop"]) {
-                    Ok(_) => Ok(json!({
-                        "output": co_out.trim(),
-                        "stashed": true,
-                        "reapplied": true,
-                    })),
-                    Err(pop_err) => Ok(json!({
-                        "output": co_out.trim(),
-                        "stashed": true,
-                        "reapplied": false,
-                        "stash_error": pop_err.0,
-                    })),
-                },
+                Ok(co_out) => {
+                    let pop = git(&wd, &["stash", "pop"]);
+                    Ok(OpOutput {
+                        stashed: Some(true),
+                        reapplied: Some(pop.is_ok()),
+                        stash_error: pop.err().map(|e| e.0),
+                        ..out(co_out)
+                    })
+                }
                 Err(co_err) => {
                     let _ = git(&wd, &["stash", "pop"]);
                     Err(co_err)
@@ -133,7 +161,7 @@ fn is_dirty_checkout_error(msg: &str) -> bool {
         || m.contains("commit your changes or stash them")
 }
 
-pub fn branch_create(wd: &Path, name: &str, start: Option<&str>, checkout: bool) -> Result<Value> {
+pub fn branch_create(wd: &Path, name: &str, start: Option<&str>, checkout: bool) -> Result<OpOutput> {
     let mut args: Vec<&str> = if checkout { vec!["checkout", "-b", name] } else { vec!["branch", name] };
     if let Some(s) = start {
         args.push(s);
@@ -141,7 +169,7 @@ pub fn branch_create(wd: &Path, name: &str, start: Option<&str>, checkout: bool)
     Ok(out(git(wd, &args)?))
 }
 
-pub fn branch_delete(wd: &Path, name: &str, force: bool, remote: Option<&str>) -> Result<Value> {
+pub fn branch_delete(wd: &Path, name: &str, force: bool, remote: Option<&str>) -> Result<OpOutput> {
     if let Some(r) = remote {
         let branch = name.strip_prefix(&format!("{r}/")).unwrap_or(name);
         return Ok(out(git(wd, &["push", r, "--delete", branch])?));
@@ -165,7 +193,7 @@ fn default_remote(repo: &Repository) -> Result<String> {
     remotes.iter().flatten().next().map(String::from).ok_or_else(|| Error::msg("this repository has no remotes"))
 }
 
-pub fn push(repo: &Repository, force: bool, skip_lease: bool) -> Result<Value> {
+pub fn push(repo: &Repository, force: bool, skip_lease: bool) -> Result<OpOutput> {
     let wd = workdir(repo)?;
     let branch = current_branch(repo)?;
     let has_upstream = repo.find_branch(&branch, BranchType::Local)?.upstream().is_ok();
@@ -181,7 +209,7 @@ pub fn push(repo: &Repository, force: bool, skip_lease: bool) -> Result<Value> {
     Ok(out(git(&wd, &args)?))
 }
 
-pub fn pull(repo: &Repository, mode: &str) -> Result<Value> {
+pub fn pull(repo: &Repository, mode: &str) -> Result<OpOutput> {
     let wd = workdir(repo)?;
     let branch = current_branch(repo)?;
     if repo.find_branch(&branch, BranchType::Local)?.upstream().is_err() {
@@ -195,7 +223,7 @@ pub fn pull(repo: &Repository, mode: &str) -> Result<Value> {
     Ok(out(git(&wd, &["pull", "--no-edit", flag])?))
 }
 
-pub fn continue_or_abort(repo: &Repository, abort: bool) -> Result<Value> {
+pub fn continue_or_abort(repo: &Repository, abort: bool) -> Result<OpOutput> {
     let wd = workdir(repo)?;
     let state = crate::status::state_name(repo.state());
     let args: Vec<&str> = match (state, abort) {
@@ -213,7 +241,7 @@ pub fn continue_or_abort(repo: &Repository, abort: bool) -> Result<Value> {
 
 /// Puts the repository back into an in-progress merge (used to undo a merge
 /// commit). Git refuses `update-ref MERGE_HEAD`, so write the state files directly.
-pub fn merge_resume(repo: &Repository, target: &str, message: Option<&str>) -> Result<Value> {
+pub fn merge_resume(repo: &Repository, target: &str, message: Option<&str>) -> Result<OpOutput> {
     let oid = git2::Oid::from_str(target)?;
     repo.find_commit(oid)?;
     std::fs::write(repo.path().join("MERGE_HEAD"), format!("{oid}\n"))?;
@@ -221,10 +249,10 @@ pub fn merge_resume(repo: &Repository, target: &str, message: Option<&str>) -> R
     if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
         std::fs::write(repo.path().join("MERGE_MSG"), format!("{}\n", m.trim_end()))?;
     }
-    Ok(json!({ "output": "" }))
+    Ok(OpOutput::default())
 }
 
-pub fn conflict_take(wd: &Path, file: &str, side: &str) -> Result<Value> {
+pub fn conflict_take(wd: &Path, file: &str, side: &str) -> Result<OpOutput> {
     let flag = match side {
         "ours" => "--ours",
         "theirs" => "--theirs",
@@ -234,7 +262,7 @@ pub fn conflict_take(wd: &Path, file: &str, side: &str) -> Result<Value> {
     Ok(out(git(wd, &["add", "--", file])?))
 }
 
-pub fn reset(wd: &Path, target: &str, mode: &str) -> Result<Value> {
+pub fn reset(wd: &Path, target: &str, mode: &str) -> Result<OpOutput> {
     let flag = match mode {
         "soft" => "--soft",
         "hard" => "--hard",
@@ -244,7 +272,7 @@ pub fn reset(wd: &Path, target: &str, mode: &str) -> Result<Value> {
     Ok(out(git(wd, &["reset", flag, target])?))
 }
 
-pub fn stash_save(wd: &Path, message: &str, untracked: bool) -> Result<Value> {
+pub fn stash_save(wd: &Path, message: &str, untracked: bool) -> Result<OpOutput> {
     let mut args = vec!["stash", "push"];
     if untracked {
         args.push("--include-untracked");
@@ -255,19 +283,19 @@ pub fn stash_save(wd: &Path, message: &str, untracked: bool) -> Result<Value> {
     Ok(out(git(wd, &args)?))
 }
 
-pub fn stash_op(wd: &Path, op: &str, index: usize) -> Result<Value> {
+pub fn stash_op(wd: &Path, op: &str, index: usize) -> Result<OpOutput> {
     let r = format!("stash@{{{index}}}");
     Ok(out(git(wd, &["stash", op, &r])?))
 }
 
-pub fn tag_create(wd: &Path, name: &str, target: &str, message: Option<&str>) -> Result<Value> {
+pub fn tag_create(wd: &Path, name: &str, target: &str, message: Option<&str>) -> Result<OpOutput> {
     match message.filter(|m| !m.trim().is_empty()) {
         Some(m) => Ok(out(git(wd, &["tag", "-a", name, "-m", m, target])?)),
         None => Ok(out(git(wd, &["tag", name, target])?)),
     }
 }
 
-pub fn tag_remotes(repo: &Repository, name: &str) -> Result<Value> {
+pub fn tag_remotes(repo: &Repository, name: &str) -> Result<TagRemotesResult> {
     let wd = workdir(repo)?;
     let ref_pattern = format!("refs/tags/{name}");
     let mut found = Vec::new();
@@ -278,14 +306,14 @@ pub fn tag_remotes(repo: &Repository, name: &str) -> Result<Value> {
             }
         }
     }
-    Ok(json!({ "remotes": found }))
+    Ok(TagRemotesResult { remotes: found })
 }
 
-pub fn tag_delete_remote(wd: &Path, name: &str, remote: &str) -> Result<Value> {
+pub fn tag_delete_remote(wd: &Path, name: &str, remote: &str) -> Result<OpOutput> {
     Ok(out(git(wd, &["push", remote, "--delete", &format!("refs/tags/{name}")])?))
 }
 
-pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<Value> {
+pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<OpOutput> {
     let args: Vec<&str> = match mode {
         "ff-only" => vec!["merge", "--ff-only", target],
         "no-ff" => vec!["merge", "--no-ff", "--no-edit", target],
@@ -295,7 +323,7 @@ pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<Value> {
     Ok(out(git(wd, &args)?))
 }
 
-pub fn cherry_pick(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
+pub fn cherry_pick(wd: &Path, id: &str, no_commit: bool) -> Result<OpOutput> {
     let args: Vec<&str> = if no_commit {
         vec!["cherry-pick", "--no-commit", id]
     } else {
@@ -304,7 +332,7 @@ pub fn cherry_pick(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
     Ok(out(git(wd, &args)?))
 }
 
-pub fn revert(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
+pub fn revert(wd: &Path, id: &str, no_commit: bool) -> Result<OpOutput> {
     let args: Vec<&str> = if no_commit {
         vec!["revert", "--no-commit", id]
     } else {
@@ -313,7 +341,7 @@ pub fn revert(wd: &Path, id: &str, no_commit: bool) -> Result<Value> {
     Ok(out(git(wd, &args)?))
 }
 
-pub fn fetch(wd: &Path, remote: Option<&str>, prune: bool) -> Result<Value> {
+pub fn fetch(wd: &Path, remote: Option<&str>, prune: bool) -> Result<OpOutput> {
     let mut args = vec!["fetch"];
     match remote.map(str::trim).filter(|s| !s.is_empty()) {
         Some(r) => {
@@ -357,16 +385,16 @@ pub fn delete_orig_files(repo: &Repository, specific_file: Option<&str>) {
     }
 }
 
-pub fn stash_branch(wd: &Path, name: &str, index: usize) -> Result<Value> {
+pub fn stash_branch(wd: &Path, name: &str, index: usize) -> Result<OpOutput> {
     let r = format!("stash@{{{index}}}");
     Ok(out(git(wd, &["stash", "branch", name, &r])?))
 }
 
-pub fn remote_set_url(wd: &Path, name: &str, url: &str) -> Result<Value> {
+pub fn remote_set_url(wd: &Path, name: &str, url: &str) -> Result<OpOutput> {
     Ok(out(git(wd, &["remote", "set-url", name, url])?))
 }
 
-pub fn branch_delete_both(wd: &Path, local: &str, remote: &str, remote_branch: &str, force: bool) -> Result<Value> {
+pub fn branch_delete_both(wd: &Path, local: &str, remote: &str, remote_branch: &str, force: bool) -> Result<OpOutput> {
     let b_short = remote_branch.strip_prefix(&format!("{remote}/")).unwrap_or(remote_branch);
     let mut parts = Vec::new();
     let local_out = git(wd, &["branch", if force { "-D" } else { "-d" }, local])?;
@@ -380,17 +408,17 @@ pub fn branch_delete_both(wd: &Path, local: &str, remote: &str, remote_branch: &
     Ok(out(parts.join("\n")))
 }
 
-pub fn create_patch(wd: &Path, id: &str, dest: &str) -> Result<Value> {
+pub fn create_patch(wd: &Path, id: &str, dest: &str) -> Result<OpOutput> {
     let patch = crate::cli::git_stdout(wd, &["format-patch", "-1", "--stdout", id])?;
     std::fs::write(dest, patch)?;
-    Ok(json!({ "output": "", "path": dest }))
+    Ok(OpOutput { path: Some(dest.to_string()), ..Default::default() })
 }
 
-pub fn apply_patch(wd: &Path, patch_path: &str) -> Result<Value> {
+pub fn apply_patch(wd: &Path, patch_path: &str) -> Result<OpOutput> {
     Ok(out(git(wd, &["apply", patch_path])?))
 }
 
-pub fn drop_commit(repo: &Repository, id: &str) -> Result<Value> {
+pub fn drop_commit(repo: &Repository, id: &str) -> Result<OpOutput> {
     let target = repo.find_commit(git2::Oid::from_str(id)?)?;
     if target.parent_count() > 1 {
         bail!("cannot drop a merge commit directly; use reset or interactive rebase");
@@ -400,11 +428,8 @@ pub fn drop_commit(repo: &Repository, id: &str) -> Result<Value> {
     } else {
         None
     };
-    let plan = crate::rebase::plan(repo, base.as_deref())?;
-    let commits = plan["commits"]
-        .as_array()
-        .ok_or_else(|| Error::msg("commit is not on the current branch history"))?;
-    if !commits.iter().any(|c| c["id"].as_str() == Some(id)) {
+    let commits = crate::rebase::plan(repo, base.as_deref())?.commits;
+    if !commits.iter().any(|c| c.id == id) {
         bail!("commit {} is not reachable on HEAD's linear history", &id[..7.min(id.len())]);
     }
     if commits.len() == 1 {
@@ -415,11 +440,10 @@ pub fn drop_commit(repo: &Repository, id: &str) -> Result<Value> {
         bail!("cannot drop the only root commit");
     }
     let steps: Vec<crate::rebase::Step> = commits
-        .iter()
-        .filter_map(|c| c["id"].as_str())
-        .map(|cid| crate::rebase::Step {
-            action: if cid == id { "drop".into() } else { "pick".into() },
-            id: cid.to_string(),
+        .into_iter()
+        .map(|c| crate::rebase::Step {
+            action: if c.id == id { "drop".into() } else { "pick".into() },
+            id: c.id,
             message: None,
         })
         .collect();

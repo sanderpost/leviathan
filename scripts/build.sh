@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Rust core and the Swift app, then assembles build/Leviathan.app
+# Builds the Rust bindings and the Swift app, then assembles build/Leviathan.app
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
@@ -23,29 +23,35 @@ BUNDLE_ID="dev.leviathan.app"
 if [[ "$CONFIG" == "debug" ]]; then
   NAME="Leviathan Dev"
   BUNDLE_ID="dev.leviathan.app.debug"
-  echo "==> Building Rust core (debug)"
-  (cd "$ROOT/core" && cargo build)
+  echo "==> Building Rust bindings (debug)"
+  "$ROOT/scripts/generate-bindings.sh" debug
 elif [[ "$UNIVERSAL" == "1" ]]; then
-  echo "==> Building Rust core (universal)"
-  (cd "$ROOT/core" \
+  echo "==> Building Rust bindings (universal)"
+  # Generate Swift sources from a host build first; lipo afterwards so the
+  # generator cannot overwrite the fat archive with a single-arch library.
+  "$ROOT/scripts/generate-bindings.sh" release
+  (cd "$ROOT/bindings" \
     && cargo build --release --target aarch64-apple-darwin \
     && cargo build --release --target x86_64-apple-darwin)
-  # Package.swift links from core/target/release, so put the fat lib there.
-  mkdir -p "$ROOT/core/target/release"
+  mkdir -p "$ROOT/bindings/target/release"
   lipo -create \
-    "$ROOT/core/target/aarch64-apple-darwin/release/libleviathan_core.a" \
-    "$ROOT/core/target/x86_64-apple-darwin/release/libleviathan_core.a" \
-    -output "$ROOT/core/target/release/libleviathan_core.a"
+    "$ROOT/bindings/target/aarch64-apple-darwin/release/libleviathan_bindings.a" \
+    "$ROOT/bindings/target/x86_64-apple-darwin/release/libleviathan_bindings.a" \
+    -output "$ROOT/bindings/target/release/libleviathan_bindings.a"
   SWIFT_ARCH_FLAGS=(--arch arm64 --arch x86_64)
 else
-  echo "==> Building Rust core"
-  (cd "$ROOT/core" && cargo build --release)
+  echo "==> Building Rust bindings"
+  "$ROOT/scripts/generate-bindings.sh" release
 fi
+
+# UniFFI generation needs the cdylib, but Swift must link the static archive.
+rm -f "$ROOT/bindings/target/debug/libleviathan_bindings.dylib" \
+      "$ROOT/bindings/target/release/libleviathan_bindings.dylib"
 
 echo "==> Building Swift app ($CONFIG)"
 BIN="$(cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"} --show-bin-path)/Leviathan"
 # SwiftPM doesn't track changes to the external Rust archive.
-if [[ "$CONFIG" == "debug" && "$ROOT/core/target/debug/libleviathan_core.a" -nt "$BIN" ]]; then
+if [[ "$CONFIG" == "debug" && "$ROOT/bindings/target/debug/libleviathan_bindings.a" -nt "$BIN" ]]; then
   rm -f "$BIN"
 fi
 (cd "$ROOT/app" && swift build -c "$CONFIG" ${SWIFT_ARCH_FLAGS[@]+"${SWIFT_ARCH_FLAGS[@]}"})

@@ -15,7 +15,13 @@ struct MergeEditorView: View {
     @State private var applying = false
     @State private var error: String?
 
-    private var conflictIndices: [Int] { data?.segments.indices.filter { data?.segments[$0].kind == "conflict" } ?? [] }
+    private var conflictIndices: [Int] {
+        guard let data else { return [] }
+        return data.segments.indices.filter { i in
+            if case .conflict = data.segments[i] { return true }
+            return false
+        }
+    }
     private var resolvedCount: Int { conflictIndices.filter { picks[$0] != nil }.count }
 
     var body: some View {
@@ -29,10 +35,12 @@ struct MergeEditorView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(Array(data.segments.enumerated()), id: \.offset) { i, seg in
-                                if seg.kind == "conflict" {
-                                    ConflictCard(segment: seg, number: (conflictIndices.firstIndex(of: i) ?? 0) + 1, pick: picks[i]) { choose(i, $0) }
-                                } else {
-                                    CommonBlock(lines: seg.lines ?? [])
+                                switch seg {
+                                case .common(let lines):
+                                    CommonBlock(lines: lines)
+                                case let .conflict(ours, base, theirs, oursLabel, theirsLabel):
+                                    ConflictCard(ours: ours, base: base, theirs: theirs, oursLabel: oursLabel, theirsLabel: theirsLabel,
+                                                 number: (conflictIndices.firstIndex(of: i) ?? 0) + 1, pick: picks[i]) { choose(i, $0) }
                                 }
                             }
                         }
@@ -117,24 +125,24 @@ struct MergeEditorView: View {
         guard let data else { return }
         var lines: [String] = []
         for (i, seg) in data.segments.enumerated() {
-            if seg.kind != "conflict" {
-                lines += seg.lines ?? []
-                continue
-            }
-            let ours = seg.ours ?? [], theirs = seg.theirs ?? []
-            switch picks[i] {
-            case .ours: lines += ours
-            case .theirs: lines += theirs
-            case .oursThenTheirs: lines += ours + theirs
-            case .theirsThenOurs: lines += theirs + ours
-            case .base: lines += seg.base ?? []
-            case nil:
-                lines.append("<<<<<<< \(seg.oursLabel ?? "ours")")
-                lines += ours
-                if let b = seg.base { lines.append("|||||||"); lines += b }
-                lines.append("=======")
-                lines += theirs
-                lines.append(">>>>>>> \(seg.theirsLabel ?? "theirs")")
+            switch seg {
+            case .common(let common):
+                lines += common
+            case let .conflict(ours, base, theirs, oursLabel, theirsLabel):
+                switch picks[i] {
+                case .ours: lines += ours
+                case .theirs: lines += theirs
+                case .oursThenTheirs: lines += ours + theirs
+                case .theirsThenOurs: lines += theirs + ours
+                case .base: lines += base ?? []
+                case nil:
+                    lines.append("<<<<<<< \(oursLabel)")
+                    lines += ours
+                    if let base { lines.append("|||||||"); lines += base }
+                    lines.append("=======")
+                    lines += theirs
+                    lines.append(">>>>>>> \(theirsLabel)")
+                }
             }
         }
         applying = true
@@ -184,7 +192,11 @@ private struct CommonBlock: View {
 }
 
 private struct ConflictCard: View {
-    let segment: ConflictSegment
+    let ours: [String]
+    let base: [String]?
+    let theirs: [String]
+    let oursLabel: String
+    let theirsLabel: String
     let number: Int
     let pick: MergePick?
     let choose: (MergePick) -> Void
@@ -199,7 +211,7 @@ private struct ConflictCard: View {
                     .background(pick == .oursThenTheirs ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
                 Button("Both: theirs first") { choose(.theirsThenOurs) }
                     .background(pick == .theirsThenOurs ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                if segment.base != nil {
+                if base != nil {
                     Button("Base") { choose(.base) }
                         .background(pick == .base ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
                 }
@@ -209,22 +221,22 @@ private struct ConflictCard: View {
             .background(.bar)
 
             HStack(alignment: .top, spacing: 0) {
-                side(title: "Ours", label: segment.oursLabel, lines: segment.ours ?? [], color: Palette.lane(0), selected: pick == .ours || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.ours) }
+                side(title: "Ours", label: oursLabel, lines: ours, color: Palette.lane(0), selected: pick == .ours || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.ours) }
                 Divider()
-                side(title: "Theirs", label: segment.theirsLabel, lines: segment.theirs ?? [], color: Palette.lane(1), selected: pick == .theirs || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.theirs) }
+                side(title: "Theirs", label: theirsLabel, lines: theirs, color: Palette.lane(1), selected: pick == .theirs || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.theirs) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(pick == nil ? Palette.removed.opacity(0.6) : Palette.added.opacity(0.6), lineWidth: 1.5))
     }
 
-    private func side(title: String, label: String?, lines: [String], color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func side(title: String, label: String, lines: [String], color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 6) {
                     Image(systemName: selected ? "checkmark.square.fill" : "square")
                     Text(title).fontWeight(.semibold)
-                    if let label, !label.isEmpty { Text(label).foregroundStyle(.secondary).lineLimit(1) }
+                    if !label.isEmpty { Text(label).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
                 }
                 .font(.callout)

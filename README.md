@@ -2,13 +2,15 @@
 
 # Leviathan
 
-A fast, native macOS Git client with a visual commit graph and built-in code insight.
-**SwiftUI** front end, **Rust** engine (libgit2 via `git2`, plus the system `git` CLI).
+A fast Git client with a visual commit graph and built-in code insight.
+**SwiftUI** on macOS, **GPUI** on Windows and Linux, shared **Rust** engine (libgit2 via `git2`, plus the system `git` CLI).
 
 ```
-core/   Rust crate `leviathan-core` → static lib exposing a C ABI (lev_call / lev_free)
-app/    Swift package: SwiftUI app linking the static lib through the CLeviathan module
-scripts/build.sh   builds both and assembles build/Leviathan.app
+core/       Rust crate `leviathan-core` with typed Git operations
+bindings/   UniFFI crate that exposes the core to Swift
+app/        Swift package: SwiftUI app linking the generated bindings
+desktop/    GPUI app for Windows and Linux (also builds on macOS for development)
+scripts/build.sh   builds the macOS app and assembles build/Leviathan.app
 ```
 
 ## Build & run
@@ -18,7 +20,8 @@ Requires Xcode 15+ (macOS 14+) and Rust (`rustup`).
 ```sh
 make dev        # build Rust + Swift in debug mode and open build/Leviathan Dev.app
 make run        # build core + app, assemble build/Leviathan.app, open it
-make test       # Rust unit + end-to-end workflow tests
+make test       # Rust unit + end-to-end workflow tests and Swift binding smoke test
+make desktop-dev  # GPUI client, including on macOS for development
 open build/Leviathan.app --args /path/to/repo   # open a repo directly
 ```
 
@@ -86,8 +89,10 @@ Set these [Actions secrets](https://github.com/sanderpost/leviathan/settings/sec
 
 - Reads (graph, status, diffs, blame, search) and index edits (staging, hunks) use libgit2: fast and no subprocesses.
 - Network and history-rewriting commands shell out to `git`, so SSH agents, credential helpers (osxkeychain), hooks, LFS and signing behave exactly like in the terminal. `LEVIATHAN_GIT` overrides the git binary.
-- Each FFI call is stateless JSON: `lev_call("graph", {"path": ..., "limit": 2000})` → `{"ok": ...}` or `{"error": "..."}`.
+- Swift talks to the core through generated UniFFI bindings. The GPUI client calls the same typed Rust operations directly.
+- Each repository tab keeps its own undo/redo journal in the core.
 - Developer aid: `LEVIATHAN_SNAPSHOT=/tmp/shot.png` renders the window to a PNG after launch.
+- Experimental Windows and Linux packages are described in [packaging/README.md](packaging/README.md).
 
 ## License
 

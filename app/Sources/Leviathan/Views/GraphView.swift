@@ -15,7 +15,7 @@ struct GraphMetrics: Equatable {
         StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: compact ? [1.2, 3] : [1.5, 4])
     }
 
-    func laneX(_ c: Int) -> CGFloat { CGFloat(c) * laneWidth + laneWidth / 2 + graphInset }
+    func laneX(_ c: UInt64) -> CGFloat { CGFloat(c) * laneWidth + laneWidth / 2 + graphInset }
 }
 
 private let maxLanes = 24
@@ -377,8 +377,8 @@ private struct ColumnResizeHandle: View {
 
 enum WIPConnector: Equatable {
     case none
-    case through(column: Int, color: Color)
-    case intoHead(column: Int, color: Color)
+    case through(column: UInt64, color: Color)
+    case intoHead(column: UInt64, color: Color)
 }
 
 struct WIPRow: View {
@@ -386,7 +386,7 @@ struct WIPRow: View {
     let store: RepoStore
     let status: StatusInfo
     let layout: GraphLayout
-    let column: Int
+    let column: UInt64
     let color: Color
 
     private var bandStartX: CGFloat {
@@ -473,13 +473,13 @@ struct CommitRow: View {
     private var rowContextMenu: some View {
         if let idx = row.stashIndex,
            let stash = store.refs?.stashes.first(where: { $0.index == idx || $0.target == row.id }) {
-            Button("Apply Stash") { store.stashOp("apply", stash) }
-            Button("Pop Stash") { store.stashOp("pop", stash) }
+            Button("Apply Stash") { store.applyStash(stash) }
+            Button("Pop Stash") { store.popStash(stash) }
             Button("Create Branch from Stash…") { store.branchFromStash(stash) }
             Divider()
             Button("Copy Stash SHA") { store.copy(row.id) }
             Divider()
-            Button("Drop Stash…", role: .destructive) { store.stashOp("drop", stash) }
+            Button("Drop Stash…", role: .destructive) { store.dropStash(stash) }
         } else {
             CommitMenu(store: store, row: row)
         }

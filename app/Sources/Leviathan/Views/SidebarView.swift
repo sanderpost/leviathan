@@ -437,11 +437,11 @@ private struct StashRow: View {
         .onTapGesture { store.jumpToCommit(stash.target) }
         .help("stash@{\(stash.index)}: \(stash.message)")
         .contextMenu {
-            Button("Apply") { store.stashOp("apply", stash) }
-            Button("Pop") { store.stashOp("pop", stash) }
+            Button("Apply") { store.applyStash(stash) }
+            Button("Pop") { store.popStash(stash) }
             Button("Create Branch from Stash…") { store.branchFromStash(stash) }
             Divider()
-            Button("Drop…", role: .destructive) { store.stashOp("drop", stash) }
+            Button("Drop…", role: .destructive) { store.dropStash(stash) }
         }
     }
 }

@@ -1,10 +1,10 @@
 //! Git worktree management (via the `git worktree` CLI).
 use crate::bail;
-use crate::cli::{git, git_stdout};
+use crate::cli::{git, git_path, git_stdout};
 use crate::error::{Error, Result};
+use crate::ops::OpOutput;
 use git2::Repository;
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -26,14 +26,21 @@ pub struct WorktreeInfo {
     pub main_path: String,
 }
 
-fn norm_path(p: &Path) -> String {
-    let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = canonical.to_string_lossy().to_string();
-    if s.len() > 1 { s.trim_end_matches('/').to_string() } else { s }
+#[derive(Clone, Debug, Serialize)]
+pub struct WorktreeList {
+    pub worktrees: Vec<WorktreeInfo>,
+    pub common_git_dir: Option<String>,
+    pub is_linked: bool,
 }
 
-fn norm_str(s: &str) -> String {
-    norm_path(Path::new(s))
+pub(crate) fn norm_path(p: &Path) -> String {
+    let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = git_path(&canonical);
+    if canonical.parent().is_some() { s.trim_end_matches('/').to_string() } else { s }
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
 }
 
 fn dir_name(p: &str) -> String {
@@ -77,12 +84,12 @@ pub fn parse_porcelain_z(raw: &str, current_workdir: &Path) -> Vec<WorktreeInfo>
             if self.path.is_empty() {
                 return None;
             }
-            let normalized = norm_str(&self.path);
+            let normalized = norm_path(Path::new(&self.path));
             let branch_short = self
                 .branch
                 .as_deref()
                 .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
-            let is_current = normalized == cur;
+            let is_current = same_path(&normalized, cur);
             Some(WorktreeInfo {
                 name: dir_name(&normalized),
                 path: normalized,
@@ -194,14 +201,14 @@ pub fn branch_worktree_map(repo: &Repository) -> HashMap<String, String> {
     map
 }
 
-pub fn list(repo: &Repository) -> Result<Value> {
+pub fn list(repo: &Repository) -> Result<WorktreeList> {
     let wd = crate::ops::workdir(repo)?;
     let entries = list_entries(&wd)?;
-    Ok(json!({
-        "worktrees": entries,
-        "common_git_dir": common_git_dir(repo),
-        "is_linked": repo.is_worktree(),
-    }))
+    Ok(WorktreeList {
+        worktrees: entries,
+        common_git_dir: common_git_dir(repo),
+        is_linked: repo.is_worktree(),
+    })
 }
 
 pub fn add(
@@ -211,7 +218,7 @@ pub fn add(
     new_branch: Option<&str>,
     detach: bool,
     no_track: bool,
-) -> Result<Value> {
+) -> Result<OpOutput> {
     let dest_trimmed = dest.trim();
     if dest_trimmed.is_empty() {
         bail!("worktree path cannot be empty");
@@ -233,7 +240,7 @@ pub fn add(
         }
     }
 
-    let dest_path = Path::new(dest_trimmed);
+    let dest_path = main_wd.join(dest_trimmed);
     if let Some(parent) = dest_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -255,17 +262,14 @@ pub fn add(
     }
 
     let out = git(&main_wd, &args)?;
-    Ok(json!({
-        "output": out.trim(),
-        "path": norm_str(dest_trimmed),
-    }))
+    Ok(OpOutput { path: Some(norm_path(&dest_path)), ..crate::ops::out(out) })
 }
 
-pub fn lock(repo: &Repository, target_path: &str, reason: Option<&str>) -> Result<Value> {
+pub fn lock(repo: &Repository, target_path: &str, reason: Option<&str>) -> Result<OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     let (main_wd, entries) = main_workdir(&wd)?;
-    let target_norm = norm_str(target_path);
-    if entries.iter().any(|e| e.is_main && e.path == target_norm) {
+    let target_norm = norm_path(&main_wd.join(target_path));
+    if entries.iter().any(|e| e.is_main && same_path(&e.path, &target_norm)) {
         bail!("cannot lock the main worktree");
     }
     let mut args = vec!["worktree", "lock"];
@@ -276,13 +280,13 @@ pub fn lock(repo: &Repository, target_path: &str, reason: Option<&str>) -> Resul
     Ok(crate::ops::out(git(&main_wd, &args)?))
 }
 
-pub fn unlock(repo: &Repository, target_path: &str) -> Result<Value> {
+pub fn unlock(repo: &Repository, target_path: &str) -> Result<OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     let (main_wd, _) = main_workdir(&wd)?;
     Ok(crate::ops::out(git(&main_wd, &["worktree", "unlock", target_path])?))
 }
 
-pub fn prune(repo: &Repository, dry_run: bool) -> Result<Value> {
+pub fn prune(repo: &Repository, dry_run: bool) -> Result<OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     let (main_wd, _) = main_workdir(&wd)?;
     let args: &[&str] = if dry_run {
@@ -293,13 +297,13 @@ pub fn prune(repo: &Repository, dry_run: bool) -> Result<Value> {
     Ok(crate::ops::out(git(&main_wd, args)?))
 }
 
-pub fn remove(repo: &Repository, target_path: &str, force: bool, delete_branch: bool) -> Result<Value> {
+pub fn remove(repo: &Repository, target_path: &str, force: bool, delete_branch: bool) -> Result<OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     let (main_wd, entries) = main_workdir(&wd)?;
-    let target_norm = norm_str(target_path);
+    let target_norm = norm_path(&main_wd.join(target_path));
     let entry = entries
         .iter()
-        .find(|e| e.path == target_norm || e.path == target_path.trim_end_matches('/'))
+        .find(|e| same_path(&e.path, &target_norm))
         .cloned()
         .ok_or_else(|| Error::msg(format!("worktree not found: {target_path}")))?;
     if entry.is_main {
@@ -331,6 +335,20 @@ pub fn remove(repo: &Repository, target_path: &str, force: bool, delete_branch: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_native_and_git_paths_for_current_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("work tree");
+        std::fs::create_dir(&native).unwrap();
+        let raw = format!("worktree {}/\0\0", git_path(&native));
+        let current = native.canonicalize().unwrap();
+        let list = parse_porcelain_z(&raw, &current);
+        assert!(list[0].is_current);
+        assert_eq!(list[0].name, "work tree");
+        assert_eq!(list[0].path, git_path(&current));
+        assert_eq!(same_path("C:/Repo", "c:/repo"), cfg!(windows));
+    }
 
     #[test]
     fn parses_porcelain_z_worktrees() {

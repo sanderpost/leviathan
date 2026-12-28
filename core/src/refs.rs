@@ -1,12 +1,81 @@
 //! Branches, remotes, tags and stashes for the sidebar.
 use crate::error::Result;
 use git2::{BranchType, Repository};
-use serde_json::{json, Value};
+use serde::Serialize;
 
-pub fn refs(repo: &mut Repository) -> Result<Value> {
+#[derive(Clone, Debug, Serialize)]
+pub struct BranchInfo {
+    pub name: String,
+    pub full_name: String,
+    pub target: String,
+    pub is_head: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub remote: Option<String>,
+    pub worktree_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TagInfo {
+    pub name: String,
+    pub target: String,
+    pub oid: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StashInfo {
+    pub index: usize,
+    pub message: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteInfo {
+    pub name: String,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RefsInfo {
+    pub local: Vec<BranchInfo>,
+    #[serde(serialize_with = "serialize_remote_branches")]
+    pub remote: Vec<BranchInfo>,
+    pub tags: Vec<TagInfo>,
+    pub stashes: Vec<StashInfo>,
+    pub remotes: Vec<RemoteInfo>,
+    pub detached: bool,
+}
+
+// Local branches include a nullable worktree_path; remote branches omit it.
+fn serialize_remote_branches<S: serde::Serializer>(branches: &[BranchInfo], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct RemoteBranch<'a> {
+        name: &'a str,
+        full_name: &'a str,
+        target: &'a str,
+        is_head: bool,
+        upstream: Option<&'a str>,
+        ahead: usize,
+        behind: usize,
+        remote: Option<&'a str>,
+    }
+    serializer.collect_seq(branches.iter().map(|b| RemoteBranch {
+        name: &b.name,
+        full_name: &b.full_name,
+        target: &b.target,
+        is_head: b.is_head,
+        upstream: b.upstream.as_deref(),
+        ahead: b.ahead,
+        behind: b.behind,
+        remote: b.remote.as_deref(),
+    }))
+}
+
+pub fn refs(repo: &mut Repository) -> Result<RefsInfo> {
     let mut stashes = Vec::new();
     let _ = repo.stash_foreach(|index, message, oid| {
-        stashes.push(json!({ "index": index, "message": message, "target": oid.to_string() }));
+        stashes.push(StashInfo { index, message: message.into(), target: oid.to_string() });
         true
     });
 
@@ -27,17 +96,17 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
                 }
             }
         }
-        local.push(json!({
-            "name": name,
-            "full_name": full_name,
-            "target": target.map(|t| t.to_string()).unwrap_or_default(),
-            "is_head": b.is_head(),
-            "upstream": upstream,
-            "ahead": ahead,
-            "behind": behind,
-            "remote": Value::Null,
-            "worktree_path": wt_map.get(full_name),
-        }));
+        local.push(BranchInfo {
+            name,
+            full_name: full_name.into(),
+            target: target.map(|t| t.to_string()).unwrap_or_default(),
+            is_head: b.is_head(),
+            upstream,
+            ahead,
+            behind,
+            remote: None,
+            worktree_path: wt_map.get(full_name).cloned(),
+        });
     }
 
     let mut remote = Vec::new();
@@ -49,22 +118,23 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
         }
         let remote_name = name.split_once('/').map(|(r, _)| r.to_string());
         let target = b.get().target().or_else(|| b.get().resolve().ok().and_then(|r| r.target()));
-        remote.push(json!({
-            "name": name,
-            "full_name": b.get().name().unwrap_or(""),
-            "target": target.map(|t| t.to_string()).unwrap_or_default(),
-            "is_head": false,
-            "upstream": Value::Null,
-            "ahead": 0,
-            "behind": 0,
-            "remote": remote_name,
-        }));
+        remote.push(BranchInfo {
+            name,
+            full_name: b.get().name().unwrap_or("").into(),
+            target: target.map(|t| t.to_string()).unwrap_or_default(),
+            is_head: false,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            remote: remote_name,
+            worktree_path: None,
+        });
     }
 
     let mut tag_names: Vec<String> = repo.tag_names(None)?.iter().flatten().map(String::from).collect();
     tag_names.sort_by(|a, b| compare_tag_names(a, b));
     let mut tags = Vec::with_capacity(tag_names.len());
-    for name in &tag_names {
+    for name in tag_names {
         let target = repo
             .revparse_single(&format!("refs/tags/{name}"))
             .ok()
@@ -72,23 +142,23 @@ pub fn refs(repo: &mut Repository) -> Result<Value> {
             .map(|c| c.id().to_string())
             .unwrap_or_default();
         let oid = repo.refname_to_id(&format!("refs/tags/{name}")).map(|o| o.to_string()).unwrap_or_default();
-        tags.push(json!({ "name": name, "target": target, "oid": oid }));
+        tags.push(TagInfo { name, target, oid });
     }
 
     let mut remotes = Vec::new();
     for name in repo.remotes()?.iter().flatten() {
         let url = repo.find_remote(name).ok().and_then(|r| r.url().map(String::from));
-        remotes.push(json!({ "name": name, "url": url }));
+        remotes.push(RemoteInfo { name: name.into(), url });
     }
 
-    Ok(json!({
-        "local": local,
-        "remote": remote,
-        "tags": tags,
-        "stashes": stashes,
-        "remotes": remotes,
-        "detached": repo.head_detached().unwrap_or(false),
-    }))
+    Ok(RefsInfo {
+        local,
+        remote,
+        tags,
+        stashes,
+        remotes,
+        detached: repo.head_detached().unwrap_or(false),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,6 +237,24 @@ pub fn compare_tag_names(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_branches_serialize_worktree_path() {
+        let local = BranchInfo {
+            name: "main".into(), full_name: "refs/heads/main".into(), target: String::new(),
+            is_head: true, upstream: None, ahead: 0, behind: 0, remote: None, worktree_path: None,
+        };
+        let remote = BranchInfo {
+            name: "origin/main".into(), full_name: "refs/remotes/origin/main".into(),
+            is_head: false, remote: Some("origin".into()), ..local.clone()
+        };
+        let refs = RefsInfo {
+            local: vec![local], remote: vec![remote], tags: vec![], stashes: vec![], remotes: vec![], detached: false,
+        };
+        let value = serde_json::to_value(refs).unwrap();
+        assert!(value["local"][0].get("worktree_path").unwrap().is_null());
+        assert!(value["remote"][0].get("worktree_path").is_none());
+    }
 
     #[test]
     fn sorts_tags_non_semver_alpha_then_semver_descending() {

@@ -2,24 +2,41 @@
 //! history-rewriting commands, so credential helpers, SSH agents, hooks and
 //! signing behave exactly like in the terminal) plus `gh` / `glab` / `git-lfs`.
 use crate::error::{Error, Result};
+use std::env;
+use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const TOOL_DIRS: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
-
-/// Locates an executable in the usual Homebrew / system locations, then $PATH.
+/// Honor PATH first, with fallbacks for GUI launches outside a login shell.
 pub fn find_tool(name: &str) -> Option<String> {
-    let home_local = std::env::var("HOME").map(|h| format!("{h}/.local/bin")).unwrap_or_default();
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    TOOL_DIRS
-        .iter()
-        .map(|d| d.to_string())
-        .chain(std::iter::once(home_local))
-        .chain(path_var.split(':').map(String::from))
-        .filter(|d| !d.is_empty())
-        .map(|d| format!("{d}/{name}"))
-        .find(|p| Path::new(p).is_file())
+    env::split_paths(&augmented_path())
+        .filter(|d| !d.as_os_str().is_empty())
+        .find_map(|d| executable(d.join(name)))
+        .and_then(|p| p.into_os_string().into_string().ok())
+}
+
+#[cfg(unix)]
+fn executable(path: PathBuf) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = path.metadata().ok()?;
+    (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
+}
+
+#[cfg(windows)]
+fn executable(path: PathBuf) -> Option<PathBuf> {
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    for ext in extensions.split(';').filter(|ext| ext.starts_with('.') && !ext.contains(['/', '\\'])) {
+        let mut candidate = path.as_os_str().to_owned();
+        if !path.to_string_lossy().to_ascii_lowercase().ends_with(&ext.to_ascii_lowercase()) {
+            candidate.push(ext);
+        }
+        let candidate = PathBuf::from(candidate);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn git_bin() -> String {
@@ -29,12 +46,27 @@ fn git_bin() -> String {
     find_tool("git").unwrap_or_else(|| "git".to_string())
 }
 
-fn augmented_path() -> String {
-    let base = std::env::var("PATH").unwrap_or_default();
-    let extra = TOOL_DIRS.join(":") + ":/usr/sbin:/sbin";
-    if base.is_empty() { extra } else { format!("{base}:{extra}") }
+fn augmented_path() -> OsString {
+    let base = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = env::split_paths(&base).filter(|p| !p.as_os_str().is_empty()).collect();
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty()) {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
+        #[cfg(target_os = "macos")]
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.extend(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    }
+    #[cfg(windows)]
+    if let Some(root) = env::var_os("ProgramFiles") {
+        let root = PathBuf::from(root);
+        dirs.extend(["Git/cmd", "GitHub CLI", "glab"].map(|p| root.join(p)));
+    }
+    env::join_paths(dirs).unwrap_or(base)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Output {
     pub stdout: String,
     pub stderr: String,
@@ -47,8 +79,8 @@ pub fn exec(bin: &str, cwd: &Path, args: &[&str], stdin: Option<&str>, envs: &[(
         .args(args)
         .env("PATH", augmented_path())
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("GIT_EDITOR", ":")
+        .env("GIT_SEQUENCE_EDITOR", ":")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
@@ -105,7 +137,50 @@ pub fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String> {
     exec(&git_bin(), cwd, args, None, &[]).map(|o| o.stdout)
 }
 
+/// Use Git's slash-separated paths, without Windows canonicalization prefixes.
+pub(crate) fn git_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let s = s.replace('\\', "/");
+        if let Some(unc) = s.strip_prefix("//?/UNC/") {
+            return format!("//{unc}");
+        }
+        s.strip_prefix("//?/").unwrap_or(&s).to_string()
+    }
+    #[cfg(not(windows))]
+    s.into_owned()
+}
+
 /// Quotes a value for the POSIX shell (used for GIT_SEQUENCE_EDITOR / exec lines).
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_non_executable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        std::fs::write(&path, "").unwrap();
+        assert!(executable(path.clone()).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(executable(path.clone()), Some(path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_exe_and_normalizes_verbatim_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("some tool");
+        std::fs::write(path.with_extension("exe"), "").unwrap();
+        assert!(executable(path).unwrap().is_file());
+        assert_eq!(git_path(Path::new(r"\\?\C:\a b\c")), "C:/a b/c");
+        assert_eq!(git_path(Path::new(r"\\?\UNC\server\share\repo")), "//server/share/repo");
+    }
 }

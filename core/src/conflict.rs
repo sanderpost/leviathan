@@ -2,13 +2,19 @@
 use crate::error::Result;
 use git2::Repository;
 use serde::Serialize;
-use serde_json::{json, Value};
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Segment {
     Common { lines: Vec<String> },
     Conflict { ours: Vec<String>, base: Option<Vec<String>>, theirs: Vec<String>, ours_label: String, theirs_label: String },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ConflictFile {
+    pub segments: Vec<Segment>,
+    pub trailing_newline: bool,
+    pub conflicts: usize,
 }
 
 pub fn parse_text(text: &str) -> (Vec<Segment>, bool) {
@@ -67,22 +73,22 @@ pub fn parse_text(text: &str) -> (Vec<Segment>, bool) {
     (segs, trailing_newline)
 }
 
-pub fn get(repo: &Repository, file: &str) -> Result<Value> {
+pub fn get(repo: &Repository, file: &str) -> Result<ConflictFile> {
     let wd = crate::ops::workdir(repo)?;
     let bytes = std::fs::read(wd.join(file))?;
     let text = String::from_utf8_lossy(&bytes);
     let (segments, trailing_newline) = parse_text(&text);
     let conflicts = segments.iter().filter(|s| matches!(s, Segment::Conflict { .. })).count();
-    Ok(json!({ "segments": segments, "trailing_newline": trailing_newline, "conflicts": conflicts }))
+    Ok(ConflictFile { segments, trailing_newline, conflicts })
 }
 
-pub fn save(repo: &Repository, file: &str, content: &str, stage: bool) -> Result<Value> {
+pub fn save(repo: &Repository, file: &str, content: &str, stage: bool) -> Result<crate::ops::OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     std::fs::write(wd.join(file), content)?;
     if stage {
         crate::status::stage(repo, &[file.to_string()])?;
     }
-    Ok(json!({ "output": "" }))
+    Ok(crate::ops::out(String::new()))
 }
 
 #[cfg(test)]

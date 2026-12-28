@@ -2,14 +2,28 @@
 use crate::error::Result;
 use git2::{BranchType, IndexAddOption, Repository, RepositoryState, ResetType, StatusOptions};
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::path::Path;
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FileEntry {
     pub path: String,
     pub old_path: Option<String>,
     pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StatusInfo {
+    pub staged: Vec<FileEntry>,
+    pub unstaged: Vec<FileEntry>,
+    pub conflicted: Vec<FileEntry>,
+    pub state: String,
+    pub branch: Option<String>,
+    pub head_id: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub prepared_message: Option<String>,
+    pub gpg_sign: Option<bool>,
 }
 
 pub fn state_name(s: RepositoryState) -> &'static str {
@@ -29,7 +43,7 @@ fn p2s(p: Option<&Path>) -> Option<String> {
     p.map(|p| p.to_string_lossy().to_string())
 }
 
-pub fn status(repo: &Repository) -> Result<Value> {
+pub fn status(repo: &Repository) -> Result<StatusInfo> {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -101,19 +115,19 @@ pub fn status(repo: &Repository) -> Result<Value> {
     let prepared_message = if state != "clean" { repo.message().ok() } else { None };
     let gpg_sign = repo.config().ok().and_then(|c| c.get_bool("commit.gpgsign").ok()).unwrap_or(false);
 
-    Ok(json!({
-        "staged": staged,
-        "unstaged": unstaged,
-        "conflicted": conflicted,
-        "state": state,
-        "branch": branch,
-        "head_id": head_id,
-        "upstream": upstream,
-        "ahead": ahead,
-        "behind": behind,
-        "prepared_message": prepared_message,
-        "gpg_sign": gpg_sign,
-    }))
+    Ok(StatusInfo {
+        staged,
+        unstaged,
+        conflicted,
+        state: state.into(),
+        branch,
+        head_id,
+        upstream,
+        ahead,
+        behind,
+        prepared_message,
+        gpg_sign: Some(gpg_sign),
+    })
 }
 
 pub fn stage(repo: &Repository, files: &[String]) -> Result<()> {

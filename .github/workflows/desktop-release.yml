@@ -1,0 +1,82 @@
+name: Experimental desktop release
+
+# Dispatch on an existing desktop-vX.Y.Z tag, never the macOS v* channel.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: desktop-release-${{ github.ref }}
+
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    environment: desktop-experimental
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Validate version
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "VERSION=${GITHUB_REF_NAME#desktop-v}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: bash packaging/linux-deps.sh
+      - if: runner.os == 'Windows'
+        run: choco install innosetup --yes --no-progress
+      - run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - if: runner.os == 'Linux'
+        run: bash packaging/deb.sh "$VERSION"
+      - name: Sign Windows application and installer
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: ./packaging/windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: build/desktop/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    environment: desktop-experimental
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+      - name: Sign checksums for both packages
+        env:
+          DESKTOP_GPG_KEY_BASE64: ${{ secrets.DESKTOP_GPG_KEY_BASE64 }}
+          DESKTOP_GPG_PASSPHRASE: ${{ secrets.DESKTOP_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#desktop-v}
+          sha256sum "leviathan-desktop_${version}_amd64.deb" "leviathan-desktop-${version}-x64-setup.exe" > SHA256SUMS.txt
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s' "${DESKTOP_GPG_KEY_BASE64:?}" | base64 -d | gpg --batch --import
+          printf '%s\n' "${DESKTOP_GPG_PASSPHRASE:?}" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS.txt
+          gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+      - name: Publish desktop prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" == "$GITHUB_SHA" ]]
+          version=${GITHUB_REF_NAME#desktop-v}
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
+            --title "Leviathan Desktop $version (experimental)" \
+            --notes "Windows and Linux only. Installation and upgrades: https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/packaging/README.md" \
+            "leviathan-desktop_${version}_amd64.deb" "leviathan-desktop-${version}-x64-setup.exe" SHA256SUMS.txt SHA256SUMS.txt.asc

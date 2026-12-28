@@ -1,12 +1,43 @@
 //! Submodules and Git LFS.
 use crate::cli::{git, git_stdout};
 use crate::error::Result;
+use crate::ops::OpOutput;
 use git2::{Repository, SubmoduleIgnore};
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub fn submodules(repo: &Repository) -> Result<Value> {
+#[derive(Clone, Debug, Serialize)]
+pub struct Submodule {
+    pub name: String,
+    pub path: String,
+    pub url: Option<String>,
+    pub branch: Option<String>,
+    pub head_id: Option<String>,
+    pub workdir_id: Option<String>,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SubmoduleList {
+    pub submodules: Vec<Submodule>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LfsFile {
+    pub oid: String,
+    pub downloaded: bool,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LfsInfo {
+    pub installed: bool,
+    pub patterns: Vec<String>,
+    pub files: Vec<LfsFile>,
+}
+
+pub fn submodules(repo: &Repository) -> Result<SubmoduleList> {
     let mut list = Vec::new();
     for sm in repo.submodules()? {
         let name = sm.name().unwrap_or("").to_string();
@@ -19,20 +50,20 @@ pub fn submodules(repo: &Repository) -> Result<Value> {
             Some(_) => "clean",
             None => "unknown",
         };
-        list.push(json!({
-            "name": name,
-            "path": path,
-            "url": sm.url(),
-            "branch": sm.branch(),
-            "head_id": sm.head_id().map(|o| o.to_string()),
-            "workdir_id": sm.workdir_id().map(|o| o.to_string()),
-            "state": state,
-        }));
+        list.push(Submodule {
+            name,
+            path,
+            url: sm.url().map(String::from),
+            branch: sm.branch().map(String::from),
+            head_id: sm.head_id().map(|o| o.to_string()),
+            workdir_id: sm.workdir_id().map(|o| o.to_string()),
+            state: state.to_string(),
+        });
     }
-    Ok(json!({ "submodules": list }))
+    Ok(SubmoduleList { submodules: list })
 }
 
-pub fn submodule_update(wd: &Path, path: Option<&str>) -> Result<Value> {
+pub fn submodule_update(wd: &Path, path: Option<&str>) -> Result<OpOutput> {
     let mut args = vec!["submodule", "update", "--init", "--recursive"];
     if let Some(p) = path {
         args.extend(["--", p]);
@@ -46,7 +77,7 @@ fn lfs_installed(wd: &Path) -> bool {
 }
 
 /// Patterns tracked by LFS according to .gitattributes, and the LFS files at HEAD.
-pub fn lfs_info(wd: &Path) -> Result<Value> {
+pub fn lfs_info(wd: &Path) -> Result<LfsInfo> {
     let attrs = std::fs::read_to_string(wd.join(".gitattributes")).unwrap_or_default();
     let patterns: Vec<String> = attrs
         .lines()
@@ -62,15 +93,15 @@ pub fn lfs_info(wd: &Path) -> Result<Value> {
             for line in out.lines() {
                 let mut parts = line.splitn(3, ' ');
                 if let (Some(oid), Some(mark), Some(path)) = (parts.next(), parts.next(), parts.next()) {
-                    files.push(json!({ "oid": oid, "downloaded": mark == "*", "path": path }));
+                    files.push(LfsFile { oid: oid.to_string(), downloaded: mark == "*", path: path.to_string() });
                 }
             }
         }
     }
-    Ok(json!({ "installed": installed, "patterns": patterns, "files": files }))
+    Ok(LfsInfo { installed, patterns, files })
 }
 
-pub fn lfs(wd: &Path, args: &[&str]) -> Result<Value> {
+pub fn lfs(wd: &Path, args: &[&str]) -> Result<OpOutput> {
     let mut full = vec!["lfs"];
     full.extend_from_slice(args);
     Ok(crate::ops::out(git(wd, &full)?))
