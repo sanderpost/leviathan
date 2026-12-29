@@ -16,6 +16,7 @@ pub mod ops;
 pub mod refs;
 pub mod reflog;
 pub mod status;
+pub mod upstream;
 pub mod worktree;
 
 pub fn open(path: &str) -> error::Result<git2::Repository> {

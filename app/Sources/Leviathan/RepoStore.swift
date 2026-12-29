@@ -68,6 +68,18 @@ struct ConfirmRequest: Identifiable {
     let action: () -> Void
 }
 
+struct UpstreamSyncRequest: Identifiable {
+    let id = UUID()
+    let remote: String
+    let local: String
+    let remoteTarget: String
+    let previousTarget: String
+    let diverged: Bool
+    let dirty: Bool
+    let checkedOut: Bool
+    let lost: [String]
+}
+
 struct RebaseRequest: Identifiable {
     let id = UUID()
     /// nil = rebase from the root commit.
@@ -148,6 +160,7 @@ final class RepoStore {
     var errorMessage: String?
     var prompt: PromptRequest?
     var confirm: ConfirmRequest?
+    var upstreamSync: UpstreamSyncRequest?
     var pushRejectedBranch: String?
     var pushRejectedReason: String?
     var pushRejectedStaleLease = false
@@ -751,6 +764,50 @@ final class RepoStore {
             openWorktree(wt)
             return
         }
+        if b.remote != nil {
+            offerUpstreamSync(b)
+            return
+        }
+        checkoutNow(b)
+    }
+
+    /// Double-clicking a remote branch asks to update the local branch that tracks it
+    /// when that local branch is behind or has diverged. Otherwise checkout proceeds.
+    func offerUpstreamSync(_ remote: BranchInfo) {
+        let path = self.path
+        Task {
+            let plan: UpstreamSyncPlan
+            do {
+                plan = try await Core.call { try readUpstreamSync(path: path, remote: remote.name) }
+            } catch {
+                await MainActor.run { self.checkoutNow(remote) }
+                return
+            }
+            await MainActor.run {
+                guard let local = plan.local, plan.relation == "behind" || plan.relation == "diverged" else {
+                    self.checkoutNow(remote)
+                    return
+                }
+                let previous = self.refs?.local.first(where: { $0.name == local })?.target ?? ""
+                self.upstreamSync = UpstreamSyncRequest(
+                    remote: plan.remote, local: local, remoteTarget: remote.target, previousTarget: previous,
+                    diverged: plan.relation == "diverged", dirty: plan.dirty, checkedOut: plan.checkedOut,
+                    lost: plan.lost.map { "\($0.shortId) \($0.summary)" }
+                )
+            }
+        }
+    }
+
+    func applyUpstreamSync(_ request: UpstreamSyncRequest, stash: Bool) {
+        let undo: [GitAction] = request.checkedOut
+            ? [.reset(target: request.previousTarget, mode: "hard")]
+            : [.refSet(name: "refs/heads/\(request.local)", target: request.previousTarget)]
+        let label = request.diverged ? "Reset \(request.local)" : "Fast-forward \(request.local)"
+        act(.upstreamSync(remote: request.remote, hard: request.diverged, stash: stash),
+            label: label, success: "\(label) to \(request.remote)", undo: undo)
+    }
+
+    private func checkoutNow(_ b: BranchInfo) {
         let prev = headRef
         let target = b.name
         let isRemote = b.remote != nil
