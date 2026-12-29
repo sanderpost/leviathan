@@ -23,12 +23,22 @@ private enum WIPFileViewMode: String {
     case path, tree
 }
 
-private struct WIPTreeNode: Identifiable {
+private final class WIPTreeNode: Identifiable {
     let id: String
     let name: String
     let fullPath: String
     var folders: [WIPTreeNode]
     var files: [FileEntry]
+    let fileCount: Int
+
+    init(id: String, name: String, fullPath: String, folders: [WIPTreeNode], files: [FileEntry], fileCount: Int) {
+        self.id = id
+        self.name = name
+        self.fullPath = fullPath
+        self.folders = folders
+        self.files = files
+        self.fileCount = fileCount
+    }
 
     var allFiles: [FileEntry] {
         files + folders.flatMap(\.allFiles)
@@ -53,7 +63,8 @@ private struct WIPTreeNode: Identifiable {
                     .sorted { cmp($0.name, $1.name) }
                     .map { $0.freeze(descending: descending) }
                 let sortedFiles = files.sorted { cmp($0.path.fileName, $1.path.fileName) }
-                return WIPTreeNode(id: fullPath, name: name, fullPath: fullPath, folders: sortedFolders, files: sortedFiles)
+                let fileCount = sortedFiles.count + sortedFolders.reduce(0) { $0 + $1.fileCount }
+                return WIPTreeNode(id: fullPath, name: name, fullPath: fullPath, folders: sortedFolders, files: sortedFiles, fileCount: fileCount)
             }
         }
 
@@ -88,8 +99,9 @@ struct WorkingTreePanel: View {
     @AppStorage("wip.sortDescending") private var sortDescending = false
     @State private var unstagedExpanded = true
     @State private var stagedExpanded = true
-    @State private var collapsedUnstaged: Set<String> = []
-    @State private var collapsedStaged: Set<String> = []
+    /// `nil` means “use the default”: collapse folders when the list is huge.
+    @State private var collapsedUnstaged: Set<String>?
+    @State private var collapsedStaged: Set<String>?
 
     private var viewMode: WIPFileViewMode {
         WIPFileViewMode(rawValue: viewModeRaw) ?? .tree
@@ -242,6 +254,14 @@ struct WorkingTreePanel: View {
             Divider()
             CommitComposer(store: store)
         }
+        .onChange(of: store.status?.headId) { _, _ in
+            collapsedUnstaged = nil
+            collapsedStaged = nil
+        }
+        .onChange(of: store.status?.branch) { _, _ in
+            collapsedUnstaged = nil
+            collapsedStaged = nil
+        }
     }
 
     private func modeButton(_ mode: WIPFileViewMode, icon: String, label: String) -> some View {
@@ -279,6 +299,38 @@ struct WorkingTreePanel: View {
     }
 }
 
+/// Above this many files, folders start collapsed so SwiftUI never materializes
+/// tens of thousands of rows (cargo target dirs after a branch switch, etc.).
+private let wipAutoCollapseLimit = 120
+
+private enum WIPVisibleRow: Identifiable {
+    case folder(WIPTreeNode, depth: Int, expanded: Bool)
+    case file(FileEntry, depth: Int)
+
+    var id: String {
+        switch self {
+        case .folder(let node, _, _): return "d:\(node.id)"
+        case .file(let file, _): return "f:\(file.path)"
+        }
+    }
+}
+
+private func wipVisibleTreeRows(root: WIPTreeNode, collapsed: Set<String>) -> [WIPVisibleRow] {
+    var rows: [WIPVisibleRow] = []
+    func walk(_ node: WIPTreeNode, depth: Int) {
+        for folder in node.folders {
+            let expanded = !collapsed.contains(folder.id)
+            rows.append(.folder(folder, depth: depth, expanded: expanded))
+            if expanded { walk(folder, depth: depth + 1) }
+        }
+        for file in node.files {
+            rows.append(.file(file, depth: depth))
+        }
+    }
+    walk(root, depth: 0)
+    return rows
+}
+
 private struct WIPFileSection<MenuContent: View>: View {
     @Environment(\.appColors) private var colors
     let title: String
@@ -287,7 +339,7 @@ private struct WIPFileSection<MenuContent: View>: View {
     let viewMode: WIPFileViewMode
     let sortDescending: Bool
     @Binding var expanded: Bool
-    @Binding var collapsedFolders: Set<String>
+    @Binding var collapsedFolders: Set<String>?
     let store: RepoStore
     let actionTitle: String
     let actionTint: Color
@@ -297,7 +349,8 @@ private struct WIPFileSection<MenuContent: View>: View {
     var body: some View {
         let rootNode = WIPTreeNode.build(from: files, descending: sortDescending).first
         let folderIDs = rootNode.map { $0.folders.flatMap(\.allFolderIDs) } ?? []
-        let allCollapsed = !folderIDs.isEmpty && folderIDs.allSatisfy { collapsedFolders.contains($0) }
+        let collapsed = collapsedFolders ?? (files.count > wipAutoCollapseLimit ? Set(folderIDs) : [])
+        let allCollapsed = !folderIDs.isEmpty && folderIDs.allSatisfy { collapsed.contains($0) }
 
         VStack(spacing: 0) {
             // Section header
@@ -338,15 +391,11 @@ private struct WIPFileSection<MenuContent: View>: View {
                     Spacer(minLength: 0)
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             if viewMode == .tree, !folderIDs.isEmpty {
                                 HStack {
                                     Button(allCollapsed ? "Expand All" : "Collapse All") {
-                                        if allCollapsed {
-                                            collapsedFolders.removeAll()
-                                        } else {
-                                            collapsedFolders = Set(folderIDs)
-                                        }
+                                        collapsedFolders = allCollapsed ? [] : Set(folderIDs)
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 11))
@@ -358,18 +407,24 @@ private struct WIPFileSection<MenuContent: View>: View {
                             }
 
                             if viewMode == .tree, let root = rootNode {
-                                ForEach(root.folders) { folder in
-                                    WIPFolderBranch(
-                                        node: folder,
-                                        depth: 0,
-                                        staged: staged,
-                                        collapsedFolders: $collapsedFolders,
-                                        store: store,
-                                        fileMenu: fileMenu
-                                    )
-                                }
-                                ForEach(root.files.keyed(staged ? "st-tree" : "un-tree")) { k in
-                                    wipTreeFileRow(k.file, depth: 0)
+                                ForEach(wipVisibleTreeRows(root: root, collapsed: collapsed)) { row in
+                                    switch row {
+                                    case .folder(let node, let depth, let isExpanded):
+                                        WIPFolderRow(
+                                            node: node,
+                                            depth: depth,
+                                            expanded: isExpanded,
+                                            staged: staged,
+                                            store: store,
+                                            onToggle: {
+                                                var next = collapsed
+                                                if isExpanded { next.insert(node.id) } else { next.remove(node.id) }
+                                                collapsedFolders = next
+                                            }
+                                        )
+                                    case .file(let file, let depth):
+                                        wipTreeFileRow(file, depth: depth)
+                                    }
                                 }
                             } else {
                                 ForEach(files.keyed(staged ? "staged" : "unstaged")) { k in
@@ -393,6 +448,22 @@ private struct WIPFileSection<MenuContent: View>: View {
                 }
             }
         }
+        .onChange(of: files.count) { old, new in
+            // A jump into a large change set (checkout, leftover untracked trees)
+            // must not keep a previously expanded tree fully open.
+            if new > wipAutoCollapseLimit && old <= wipAutoCollapseLimit {
+                collapsedFolders = nil
+            }
+        }
+        .onChange(of: folderIDs) { old, new in
+            guard files.count > wipAutoCollapseLimit else { return }
+            let known = Set(old)
+            let newcomers = new.filter { !known.contains($0) }
+            guard !newcomers.isEmpty else { return }
+            var next = collapsedFolders ?? Set(old)
+            next.formUnion(newcomers)
+            collapsedFolders = next
+        }
     }
 
     private func isSelected(_ f: FileEntry) -> Bool {
@@ -411,84 +482,57 @@ private struct WIPFileSection<MenuContent: View>: View {
     }
 }
 
-private struct WIPFolderBranch<MenuContent: View>: View {
+private struct WIPFolderRow: View {
     let node: WIPTreeNode
     let depth: Int
+    let expanded: Bool
     let staged: Bool
-    @Binding var collapsedFolders: Set<String>
     let store: RepoStore
-    @ViewBuilder let fileMenu: (FileEntry) -> MenuContent
+    let onToggle: () -> Void
     @State private var hovering = false
 
-    private var isExpanded: Bool { !collapsedFolders.contains(node.id) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 10)
-                Text(node.name)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if hovering {
-                    Button {
-                        if staged {
-                            store.unstageFiles(node.allFiles, folderName: node.name)
-                        } else {
-                            store.stageFiles(node.allFiles, folderName: node.name)
-                        }
-                    } label: {
-                        Image(systemName: staged ? "minus.circle.fill" : "plus.circle.fill")
-                            .font(.system(size: 11))
+        HStack(spacing: 5) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 10)
+            Text(node.name)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("\(node.fileCount)")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            if hovering {
+                Button {
+                    if staged {
+                        store.unstageFiles(node.allFiles, folderName: node.name)
+                    } else {
+                        store.stageFiles(node.allFiles, folderName: node.name)
                     }
-                    .buttonStyle(.borderless)
-                    .help(staged ? "Unstage folder" : "Stage folder")
+                } label: {
+                    Image(systemName: staged ? "minus.circle.fill" : "plus.circle.fill")
+                        .font(.system(size: 11))
                 }
+                .buttonStyle(.borderless)
+                .help(staged ? "Unstage folder" : "Stage folder")
             }
-            .padding(.leading, 12 + CGFloat(depth) * 14)
-            .padding(.trailing, 10)
-            .frame(height: 22)
-            .contentShape(Rectangle())
-            .background(hovering ? Color.primary.opacity(0.05) : .clear)
-            .onHover { hovering = $0 }
-            .onTapGesture {
-                if isExpanded { collapsedFolders.insert(node.id) } else { collapsedFolders.remove(node.id) }
-            }
-            .contextMenu {
-                if staged {
-                    Button("Unstage Folder (\(node.allFiles.count))") { store.unstageFiles(node.allFiles, folderName: node.name) }
-                } else {
-                    Button("Stage Folder (\(node.allFiles.count))") { store.stageFiles(node.allFiles, folderName: node.name) }
-                    Button("Discard Folder Changes…", role: .destructive) { store.discardFiles(node.allFiles, folderName: node.name) }
-                }
-            }
-
-            if isExpanded {
-                ForEach(node.folders) { sub in
-                    WIPFolderBranch(
-                        node: sub,
-                        depth: depth + 1,
-                        staged: staged,
-                        collapsedFolders: $collapsedFolders,
-                        store: store,
-                        fileMenu: fileMenu
-                    )
-                }
-                ForEach(node.files.keyed(staged ? "st-sub-\(node.id)" : "un-sub-\(node.id)")) { k in
-                    let f = k.file
-                    WIPTreeFileRow(
-                        file: f,
-                        depth: depth + 1,
-                        staged: staged,
-                        selected: store.center == .diff && store.diffSource == (staged ? .staged(f.path) : .unstaged(f.path)),
-                        store: store
-                    )
-                    .contextMenu { fileMenu(f) }
-                }
+        }
+        .padding(.leading, 12 + CGFloat(depth) * 14)
+        .padding(.trailing, 10)
+        .frame(height: 22)
+        .contentShape(Rectangle())
+        .background(hovering ? Color.primary.opacity(0.05) : .clear)
+        .onHover { hovering = $0 }
+        .onTapGesture(perform: onToggle)
+        .contextMenu {
+            if staged {
+                Button("Unstage Folder (\(node.fileCount))") { store.unstageFiles(node.allFiles, folderName: node.name) }
+            } else {
+                Button("Stage Folder (\(node.fileCount))") { store.stageFiles(node.allFiles, folderName: node.name) }
+                Button("Discard Folder Changes…", role: .destructive) { store.discardFiles(node.allFiles, folderName: node.name) }
             }
         }
     }
@@ -894,7 +938,7 @@ struct CommitFileBrowser: View {
         .onChange(of: commitID, initial: true) { _, id in
             guard preparedFor != id else { return }
             preparedFor = id
-            expanded = directoryPaths(in: files)
+            expanded = files.count > wipAutoCollapseLimit ? [] : directoryPaths(in: files)
         }
     }
 
