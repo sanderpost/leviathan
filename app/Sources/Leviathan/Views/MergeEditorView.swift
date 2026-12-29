@@ -1,67 +1,111 @@
 import SwiftUI
 
-enum MergePick: Hashable { case ours, theirs, oursThenTheirs, theirsThenOurs, base }
+private enum MergeSide: Hashable { case a, b }
 
-/// Conflict editor: pick a side per conflict (or both), review and edit the
-/// result, then save and mark the file resolved.
+private enum MergeColors {
+    // Matches GitKraken's 3-pane merge conflict editor palette.
+    static let sideA = Color(red: 0.082, green: 0.627, blue: 0.749)       // #15a0bf
+    static let sideB = Color(red: 0.949, green: 0.792, blue: 0.200)       // #f2ca33
+    static let unresolved = Color(red: 0.659, green: 0.220, blue: 0.624)  // #a8389f
+}
+
+private struct SidePaneRow: Identifiable {
+    let id: Int
+    let lineNumber: Int?
+    let text: String
+    let conflictSegIndex: Int?
+    let conflictOrdinal: Int?
+    let isFirstInConflict: Bool
+    let isPlaceholder: Bool
+}
+
+private struct OutputPaneRow: Identifiable {
+    enum Source { case common, a, b, unresolved }
+    let id: Int
+    let lineNumber: Int?
+    let text: String
+    let source: Source
+    let conflictOrdinal: Int?
+    let isFirstInConflict: Bool
+    let isPlaceholder: Bool
+}
+
+/// GitKraken-style 3-pane merge conflict editor: full-file A (ours) and B (theirs)
+/// side-by-side on top with per-conflict gutter checkboxes, and live color-coded
+/// full-file Output on the bottom with conflict navigation and optional manual editing.
 struct MergeEditorView: View {
     let store: RepoStore
     let file: String
 
     @State private var data: ConflictFile?
-    @State private var picks: [Int: MergePick] = [:]
-    @State private var output = ""
+    /// Per conflict segment index, ordered list of selected sides (e.g. [.a], [.b], [.a, .b], [.b, .a]).
+    @State private var selections: [Int: [MergeSide]] = [:]
+    @State private var leftRows: [SidePaneRow] = []
+    @State private var rightRows: [SidePaneRow] = []
+    @State private var outputRows: [OutputPaneRow] = []
+    @State private var outputText = ""
+    @State private var manualEditMode = false
     @State private var editedByHand = false
-    @State private var applying = false
+    @State private var applyingText = false
+    @State private var currentConflict = 0
+    @State private var scrollToken = 0
     @State private var error: String?
 
-    private var conflictIndices: [Int] { data?.segments.indices.filter { data?.segments[$0].kind == "conflict" } ?? [] }
-    private var resolvedCount: Int { conflictIndices.filter { picks[$0] != nil }.count }
+    private var conflictIndices: [Int] {
+        data?.segments.indices.filter { data?.segments[$0].kind == "conflict" } ?? []
+    }
+
+    private var unresolvedCount: Int {
+        conflictIndices.filter { (selections[$0] ?? []).isEmpty }.count
+    }
+
+    private var allASelected: Bool {
+        !conflictIndices.isEmpty && conflictIndices.allSatisfy { (selections[$0] ?? []).contains(.a) }
+    }
+
+    private var allBSelected: Bool {
+        !conflictIndices.isEmpty && conflictIndices.allSatisfy { (selections[$0] ?? []).contains(.b) }
+    }
+
+    private var hasAnyChanges: Bool {
+        editedByHand || conflictIndices.contains { !(selections[$0] ?? []).isEmpty }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            topBar
             Divider()
             if let error {
                 ContentUnavailableView("Can't open merge editor", systemImage: "exclamationmark.triangle", description: Text(error))
             } else if let data {
                 VSplitView {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(data.segments.enumerated()), id: \.offset) { i, seg in
-                                if seg.kind == "conflict" {
-                                    ConflictCard(segment: seg, number: (conflictIndices.firstIndex(of: i) ?? 0) + 1, pick: picks[i]) { choose(i, $0) }
-                                } else {
-                                    CommonBlock(lines: seg.lines ?? [])
-                                }
-                            }
-                        }
-                        .padding(12)
-                    }
-                    .frame(minHeight: 200)
-                    .background(Color(nsColor: .textBackgroundColor))
+                    HSplitView {
+                        sidePane(
+                            side: .a,
+                            badge: "A",
+                            accent: MergeColors.sideA,
+                            commit: data.oursCommit,
+                            branch: data.oursBranch ?? firstLabel(ours: true) ?? "HEAD",
+                            allSelected: allASelected,
+                            rows: leftRows
+                        )
+                        .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text("Output").font(.headline)
-                            if editedByHand {
-                                Text("edited by hand; choosing a side above regenerates it").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            let remaining = output.split(separator: "\n", omittingEmptySubsequences: false).filter { $0.hasPrefix("<<<<<<<") }.count
-                            if remaining > 0 {
-                                Label("\(remaining) unresolved", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Palette.modified).font(.caption)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        TextEditor(text: $output)
-                            .font(.system(size: 12, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .background(Color(nsColor: .textBackgroundColor))
-                            .onChange(of: output) { _, _ in if !applying { editedByHand = true } }
+                        sidePane(
+                            side: .b,
+                            badge: "B",
+                            accent: MergeColors.sideB,
+                            commit: data.theirsCommit,
+                            branch: data.theirsBranch ?? firstLabel(ours: false) ?? "theirs",
+                            allSelected: allBSelected,
+                            rows: rightRows
+                        )
+                        .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(minHeight: 160)
+                    .frame(minHeight: 180)
+
+                    outputPane
+                        .frame(minHeight: 160)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,185 +114,535 @@ struct MergeEditorView: View {
         .task(id: file) { await load() }
     }
 
-    private var header: some View {
+    // MARK: - Top Toolbar
+
+    private var topBar: some View {
         HStack(spacing: 10) {
-            Button { store.center = .graph } label: { Label("Graph", systemImage: "chevron.left") }
+            Button { store.center = .graph } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(.borderless)
                 .help("Back to graph")
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.removed)
-            Text("Merge Conflict").font(.headline)
-            Text(file).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(MergeColors.sideB)
+                .font(.system(size: 13))
+
+            Text(file.fileName)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .help(file)
+
             if data != nil {
-                Text("\(resolvedCount) of \(conflictIndices.count) resolved").font(.callout).foregroundStyle(.secondary)
+                let total = conflictIndices.count
+                Text("(\(total) \(total == 1 ? "conflict" : "conflicts"))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
+
             Spacer()
-            Button("All Ours") { conflictIndices.forEach { picks[$0] = .ours }; regenerate() }
-            Button("All Theirs") { conflictIndices.forEach { picks[$0] = .theirs }; regenerate() }
-            Button("Reload") { Task { await load() } }
-            Button("Save") { save(resolve: false) }
-            Button("Save & Mark Resolved") { save(resolve: true) }
-                .buttonStyle(.borderedProminent)
-                .tint(Palette.added)
-                .keyboardShortcut("s", modifiers: .command)
+
+            Button {
+                store.openFile(file)
+            } label: {
+                Label("Open in external editor", systemImage: "arrow.up.forward.square")
+            }
+            .help("Open \(file) in default external editor")
+
+            Button {
+                Task { await load() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .help("Reload file from disk")
+
+            Button {
+                save(resolve: true)
+            } label: {
+                Label("Save", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Palette.added)
+            .keyboardShortcut("s", modifiers: .command)
+            .help("Save output and mark file resolved")
+
             CloseCenterButton(store: store)
         }
         .controlSize(.small)
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: 36)
         .background(.bar)
     }
 
+    // MARK: - Side Pane (A / B)
+
+    private func sidePane(
+        side: MergeSide,
+        badge: String,
+        accent: Color,
+        commit: String?,
+        branch: String,
+        allSelected: Bool,
+        rows: [SidePaneRow]
+    ) -> some View {
+        VStack(spacing: 0) {
+            // Pane header: [checkbox] [A/B] Commit <sha> on <branch>
+            HStack(spacing: 8) {
+                Button {
+                    toggleAll(side)
+                } label: {
+                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 13))
+                        .foregroundStyle(allSelected ? accent : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(allSelected ? "Unselect all \(badge) hunks" : "Select all \(badge) hunks")
+
+                Text(badge)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .frame(width: 20, height: 20)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(accent, lineWidth: 1.2))
+
+                HStack(spacing: 4) {
+                    if let commit, !commit.isEmpty {
+                        Text("Commit \(commit) on")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary.opacity(0.85))
+                    } else {
+                        Text("Side \(badge):")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(branch)
+                        .font(.system(size: 12, weight: .semibold))
+                        .italic()
+                        .foregroundStyle(accent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(.bar)
+
+            Divider()
+
+            ScrollViewReader { proxy in
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { row in
+                            sideRowView(row: row, side: side, accent: accent)
+                                .id(row.isFirstInConflict && row.conflictOrdinal != nil ? "c-\(row.conflictOrdinal!)" : "r-\(row.id)")
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 260, alignment: .leading)
+                }
+                .background(Color(nsColor: .textBackgroundColor))
+                .onChange(of: scrollToken) { _, _ in
+                    scrollToCurrentConflict(proxy)
+                }
+            }
+        }
+    }
+
+    private func sideRowView(row: SidePaneRow, side: MergeSide, accent: Color) -> some View {
+        let isConflict = row.conflictSegIndex != nil
+        let isSelected = row.conflictSegIndex.map { (selections[$0] ?? []).contains(side) } ?? false
+        let isCurrent = row.conflictOrdinal == currentConflict
+
+        return HStack(spacing: 0) {
+            // Left accent stripe
+            Rectangle()
+                .fill(isConflict ? accent : Color.clear)
+                .frame(width: 3)
+
+            // Conflict checkbox gutter (shown on first line of each conflict hunk)
+            ZStack {
+                if let segIdx = row.conflictSegIndex, row.isFirstInConflict {
+                    Button {
+                        toggleSide(segIdx, side)
+                        if let ord = row.conflictOrdinal { currentConflict = ord }
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 12))
+                            .foregroundStyle(isSelected ? accent : accent.opacity(0.85))
+                            .frame(width: 22, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isSelected ? "Remove from output" : "Include in output")
+                }
+            }
+            .frame(width: 22)
+
+            // Line number
+            Text(row.lineNumber.map(String.init) ?? "")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary.opacity(0.75))
+                .frame(width: 44, alignment: .trailing)
+                .padding(.trailing, 10)
+
+            // Code text
+            Text(row.isPlaceholder ? "(no lines on this side)" : displayLine(row.text))
+                .font(.system(size: 12, design: .monospaced))
+                .italic(row.isPlaceholder)
+                .foregroundStyle(row.isPlaceholder ? .secondary : .primary)
+                .lineLimit(1)
+                .padding(.trailing, 16)
+
+            Spacer(minLength: 0)
+        }
+        .frame(height: 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isConflict
+                ? accent.opacity(isSelected ? 0.25 : (isCurrent ? 0.17 : 0.12))
+                : Color.clear
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let segIdx = row.conflictSegIndex {
+                toggleSide(segIdx, side)
+                if let ord = row.conflictOrdinal { currentConflict = ord }
+            }
+        }
+    }
+
+    // MARK: - Output Pane
+
+    private var outputPane: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                HStack(spacing: 8) {
+                    Text("Output")
+                        .font(.system(size: 13, weight: .semibold))
+                    if editedByHand {
+                        Text("edited")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Spacer()
+
+                    Button {
+                        manualEditMode.toggle()
+                    } label: {
+                        Label(manualEditMode ? "Preview" : "Edit", systemImage: manualEditMode ? "eye" : "pencil")
+                    }
+                    .help(manualEditMode ? "Return to color-coded output preview" : "Edit output text directly")
+
+                    if hasAnyChanges {
+                        Button("Reset") { resetAll() }
+                            .help("Reset all conflict selections and edits")
+                    }
+                }
+
+                // Centered conflict counter + prev/next buttons (matches GitKraken)
+                if !conflictIndices.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("conflict \(min(currentConflict + 1, conflictIndices.count)) of \(conflictIndices.count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(MergeColors.sideA)
+
+                        HStack(spacing: 2) {
+                            Button { navigateConflict(-1) } label: {
+                                Image(systemName: "chevron.up")
+                                    .frame(width: 20, height: 18)
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Previous conflict")
+
+                            Button { navigateConflict(1) } label: {
+                                Image(systemName: "chevron.down")
+                                    .frame(width: 20, height: 18)
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Next conflict")
+                        }
+                    }
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(.bar)
+
+            Divider()
+
+            if manualEditMode {
+                TextEditor(text: $outputText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .onChange(of: outputText) { _, _ in
+                        if !applyingText { editedByHand = true }
+                    }
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(outputRows) { row in
+                                outputRowView(row)
+                                    .id(row.isFirstInConflict && row.conflictOrdinal != nil ? "c-\(row.conflictOrdinal!)" : "o-\(row.id)")
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .frame(minWidth: 320, alignment: .leading)
+                    }
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .onChange(of: scrollToken) { _, _ in
+                        scrollToCurrentConflict(proxy)
+                    }
+                }
+            }
+        }
+    }
+
+    private func outputRowView(_ row: OutputPaneRow) -> some View {
+        let accent: Color? = switch row.source {
+        case .common: nil
+        case .a: MergeColors.sideA
+        case .b: MergeColors.sideB
+        case .unresolved: MergeColors.unresolved
+        }
+
+        return HStack(spacing: 0) {
+            Rectangle()
+                .fill(accent ?? .clear)
+                .frame(width: 3)
+
+            Text(row.lineNumber.map(String.init) ?? "")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary.opacity(0.75))
+                .frame(width: 52, alignment: .trailing)
+                .padding(.trailing, 12)
+
+            Text(row.isPlaceholder ? "(unresolved conflict)" : displayLine(row.text))
+                .font(.system(size: 12, design: .monospaced))
+                .italic(row.isPlaceholder)
+                .foregroundStyle(row.isPlaceholder ? .secondary : .primary)
+                .lineLimit(1)
+                .padding(.trailing, 16)
+
+            Spacer(minLength: 0)
+        }
+        .frame(height: 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(accent.map { $0.opacity(row.source == .unresolved ? 0.26 : 0.18) } ?? Color.clear)
+    }
+
+    // MARK: - Actions & Model Building
+
     private func load() async {
         do {
-            data = try await store.loadConflict(file)
-            picks = [:]
+            let loaded = try await store.loadConflict(file)
+            data = loaded
+            selections = [:]
+            editedByHand = false
+            manualEditMode = false
+            currentConflict = 0
             error = nil
-            regenerate()
+            rebuildSideRows()
+            rebuildOutput()
+            // Jump all 3 panes to the first conflict right after layout.
+            if !conflictIndices.isEmpty {
+                DispatchQueue.main.async { scrollToken += 1 }
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func choose(_ i: Int, _ p: MergePick) {
-        picks[i] = picks[i] == p ? nil : p
-        regenerate()
+    private func toggleSide(_ segIdx: Int, _ side: MergeSide) {
+        var list = selections[segIdx] ?? []
+        if let idx = list.firstIndex(of: side) {
+            list.remove(at: idx)
+        } else {
+            list.append(side)
+        }
+        selections[segIdx] = list
+        rebuildOutput()
     }
 
-    private func regenerate() {
-        guard let data else { return }
-        var lines: [String] = []
-        for (i, seg) in data.segments.enumerated() {
-            if seg.kind != "conflict" {
-                lines += seg.lines ?? []
-                continue
+    private func toggleAll(_ side: MergeSide) {
+        let shouldRemove = (side == .a) ? allASelected : allBSelected
+        for segIdx in conflictIndices {
+            var list = selections[segIdx] ?? []
+            if shouldRemove {
+                list.removeAll { $0 == side }
+            } else if !list.contains(side) {
+                list.append(side)
             }
-            let ours = seg.ours ?? [], theirs = seg.theirs ?? []
-            switch picks[i] {
-            case .ours: lines += ours
-            case .theirs: lines += theirs
-            case .oursThenTheirs: lines += ours + theirs
-            case .theirsThenOurs: lines += theirs + ours
-            case .base: lines += seg.base ?? []
-            case nil:
-                lines.append("<<<<<<< \(seg.oursLabel ?? "ours")")
-                lines += ours
-                if let b = seg.base { lines.append("|||||||"); lines += b }
-                lines.append("=======")
-                lines += theirs
-                lines.append(">>>>>>> \(seg.theirsLabel ?? "theirs")")
+            selections[segIdx] = list
+        }
+        rebuildOutput()
+    }
+
+    private func resetAll() {
+        selections = [:]
+        editedByHand = false
+        manualEditMode = false
+        rebuildOutput()
+    }
+
+    private func navigateConflict(_ delta: Int) {
+        let count = conflictIndices.count
+        guard count > 0 else { return }
+        currentConflict = ((currentConflict + delta) % count + count) % count
+        scrollToken += 1
+    }
+
+    private func scrollToCurrentConflict(_ proxy: ScrollViewProxy) {
+        guard !conflictIndices.isEmpty else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            proxy.scrollTo("c-\(currentConflict)", anchor: .center)
+        }
+    }
+
+    private func firstLabel(ours: Bool) -> String? {
+        guard let data else { return nil }
+        for seg in data.segments where seg.kind == "conflict" {
+            let label = ours ? seg.oursLabel : seg.theirsLabel
+            if let label, !label.isEmpty { return label }
+        }
+        return nil
+    }
+
+    private func rebuildSideRows() {
+        guard let data else { leftRows = []; rightRows = []; return }
+        var aRows: [SidePaneRow] = []
+        var bRows: [SidePaneRow] = []
+        var aLine = 1, bLine = 1
+        var aId = 0, bId = 0
+        var conflictOrd = 0
+
+        for (segIdx, seg) in data.segments.enumerated() {
+            if seg.kind != "conflict" {
+                for l in seg.lines ?? [] {
+                    aRows.append(SidePaneRow(id: aId, lineNumber: aLine, text: l, conflictSegIndex: nil, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
+                    bRows.append(SidePaneRow(id: bId, lineNumber: bLine, text: l, conflictSegIndex: nil, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
+                    aLine += 1; bLine += 1; aId += 1; bId += 1
+                }
+            } else {
+                let ours = seg.ours ?? []
+                let theirs = seg.theirs ?? []
+                if ours.isEmpty {
+                    aRows.append(SidePaneRow(id: aId, lineNumber: nil, text: "", conflictSegIndex: segIdx, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: true))
+                    aId += 1
+                } else {
+                    for (idx, l) in ours.enumerated() {
+                        aRows.append(SidePaneRow(id: aId, lineNumber: aLine, text: l, conflictSegIndex: segIdx, conflictOrdinal: conflictOrd, isFirstInConflict: idx == 0, isPlaceholder: false))
+                        aLine += 1; aId += 1
+                    }
+                }
+                if theirs.isEmpty {
+                    bRows.append(SidePaneRow(id: bId, lineNumber: nil, text: "", conflictSegIndex: segIdx, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: true))
+                    bId += 1
+                } else {
+                    for (idx, l) in theirs.enumerated() {
+                        bRows.append(SidePaneRow(id: bId, lineNumber: bLine, text: l, conflictSegIndex: segIdx, conflictOrdinal: conflictOrd, isFirstInConflict: idx == 0, isPlaceholder: false))
+                        bLine += 1; bId += 1
+                    }
+                }
+                conflictOrd += 1
             }
         }
-        applying = true
-        output = lines.joined(separator: "\n") + (data.trailingNewline ? "\n" : "")
+        leftRows = aRows
+        rightRows = bRows
+    }
+
+    private func rebuildOutput() {
+        guard let data else { outputRows = []; outputText = ""; return }
+        var rows: [OutputPaneRow] = []
+        var textLines: [String] = []
+        var lineNum = 1
+        var rowId = 0
+        var conflictOrd = 0
+
+        for (segIdx, seg) in data.segments.enumerated() {
+            if seg.kind != "conflict" {
+                for l in seg.lines ?? [] {
+                    rows.append(OutputPaneRow(id: rowId, lineNumber: lineNum, text: l, source: .common, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
+                    textLines.append(l)
+                    lineNum += 1; rowId += 1
+                }
+                continue
+            }
+
+            let chosen = selections[segIdx] ?? []
+            let ours = seg.ours ?? []
+            let theirs = seg.theirs ?? []
+            if chosen.isEmpty {
+                // Unresolved: display ancestor/base lines in purple if available (GitKraken style),
+                // otherwise show a purple unresolved block; keep standard conflict markers in textLines.
+                if let base = seg.base, !base.isEmpty {
+                    for (idx, l) in base.enumerated() {
+                        rows.append(OutputPaneRow(id: rowId, lineNumber: lineNum, text: l, source: .unresolved, conflictOrdinal: conflictOrd, isFirstInConflict: idx == 0, isPlaceholder: false))
+                        lineNum += 1; rowId += 1
+                    }
+                } else {
+                    rows.append(OutputPaneRow(id: rowId, lineNumber: nil, text: "", source: .unresolved, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: true))
+                    rowId += 1
+                }
+                textLines.append("<<<<<<< \(seg.oursLabel ?? "HEAD")")
+                textLines += ours
+                if let base = seg.base {
+                    textLines.append("|||||||")
+                    textLines += base
+                }
+                textLines.append("=======")
+                textLines += theirs
+                textLines.append(">>>>>>> \(seg.theirsLabel ?? "theirs")")
+            } else {
+                var first = true
+                for side in chosen {
+                    let sideLines = (side == .a) ? ours : theirs
+                    let source: OutputPaneRow.Source = (side == .a) ? .a : .b
+                    for l in sideLines {
+                        rows.append(OutputPaneRow(id: rowId, lineNumber: lineNum, text: l, source: source, conflictOrdinal: conflictOrd, isFirstInConflict: first, isPlaceholder: false))
+                        textLines.append(l)
+                        lineNum += 1; rowId += 1; first = false
+                    }
+                }
+                if first {
+                    // User selected a side that deleted all lines in this hunk; keep a scroll anchor.
+                    let deletedSource: OutputPaneRow.Source = (chosen.first == .a) ? .a : .b
+                    rows.append(OutputPaneRow(id: rowId, lineNumber: nil, text: "(deleted)", source: deletedSource, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: false))
+                    rowId += 1
+                }
+            }
+            conflictOrd += 1
+        }
+
+        outputRows = rows
+        applyingText = true
+        outputText = textLines.joined(separator: "\n") + (data.trailingNewline ? "\n" : "")
         editedByHand = false
-        DispatchQueue.main.async { applying = false }
+        DispatchQueue.main.async { applyingText = false }
+    }
+
+    private func displayLine(_ l: String) -> String {
+        l.isEmpty ? " " : l.replacingOccurrences(of: "\t", with: "    ")
     }
 
     private func save(resolve: Bool) {
-        let hasMarkers = output.split(separator: "\n", omittingEmptySubsequences: false).contains { $0.hasPrefix("<<<<<<<") || $0.hasPrefix(">>>>>>>") }
-        let go = { Task { _ = await store.saveMerge(file, content: output, resolve: resolve) } }
+        let hasMarkers = outputText.split(separator: "\n", omittingEmptySubsequences: false).contains {
+            $0.hasPrefix("<<<<<<<") || $0.hasPrefix(">>>>>>>")
+        }
+        let go = { Task { _ = await store.saveMerge(file, content: outputText, resolve: resolve) } }
         if resolve && hasMarkers {
-            store.ask("Conflict markers remain", "The output still contains conflict markers. Mark the file resolved anyway?", confirm: "Mark Resolved") { _ = go() }
+            store.ask(
+                "Unresolved conflicts remain",
+                "Some conflicts have not been resolved yet. Save and mark the file resolved anyway?",
+                confirm: "Save & Resolve"
+            ) { _ = go() }
         } else {
             _ = go()
         }
-    }
-}
-
-private struct CommonBlock: View {
-    let lines: [String]
-    @State private var expanded = false
-
-    var body: some View {
-        let collapsible = lines.count > 8 && !expanded
-        VStack(alignment: .leading, spacing: 0) {
-            if collapsible {
-                ForEach(Array(lines.prefix(3).enumerated()), id: \.offset) { _, l in codeLine(l) }
-                Button("⋯ \(lines.count - 6) unchanged lines") { expanded = true }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 3)
-                ForEach(Array(lines.suffix(3).enumerated()), id: \.offset) { _, l in codeLine(l) }
-            } else {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in codeLine(l) }
-            }
-        }
-        .opacity(0.75)
-    }
-
-    private func codeLine(_ l: String) -> some View {
-        Text(l.isEmpty ? " " : l.replacingOccurrences(of: "\t", with: "    "))
-            .font(.system(size: 12, design: .monospaced))
-            .lineLimit(1)
-    }
-}
-
-private struct ConflictCard: View {
-    let segment: ConflictSegment
-    let number: Int
-    let pick: MergePick?
-    let choose: (MergePick) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Conflict \(number)").font(.callout.weight(.semibold))
-                if pick != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.added) }
-                Spacer()
-                Button("Both: ours first") { choose(.oursThenTheirs) }
-                    .background(pick == .oursThenTheirs ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                Button("Both: theirs first") { choose(.theirsThenOurs) }
-                    .background(pick == .theirsThenOurs ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                if segment.base != nil {
-                    Button("Base") { choose(.base) }
-                        .background(pick == .base ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                }
-            }
-            .controlSize(.small)
-            .padding(8)
-            .background(.bar)
-
-            HStack(alignment: .top, spacing: 0) {
-                side(title: "Ours", label: segment.oursLabel, lines: segment.ours ?? [], color: Palette.lane(0), selected: pick == .ours || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.ours) }
-                Divider()
-                side(title: "Theirs", label: segment.theirsLabel, lines: segment.theirs ?? [], color: Palette.lane(1), selected: pick == .theirs || pick == .oursThenTheirs || pick == .theirsThenOurs) { choose(.theirs) }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(pick == nil ? Palette.removed.opacity(0.6) : Palette.added.opacity(0.6), lineWidth: 1.5))
-    }
-
-    private func side(title: String, label: String?, lines: [String], color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: action) {
-                HStack(spacing: 6) {
-                    Image(systemName: selected ? "checkmark.square.fill" : "square")
-                    Text(title).fontWeight(.semibold)
-                    if let label, !label.isEmpty { Text(label).foregroundStyle(.secondary).lineLimit(1) }
-                    Spacer()
-                }
-                .font(.callout)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Use \(title.lowercased())")
-            VStack(alignment: .leading, spacing: 0) {
-                if lines.isEmpty {
-                    Text("(no lines)").font(.caption).foregroundStyle(.tertiary).padding(6)
-                }
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                    Text(l.isEmpty ? " " : l.replacingOccurrences(of: "\t", with: "    "))
-                        .font(.system(size: 12, design: .monospaced))
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(.bottom, 6)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(selected ? 0.20 : 0.07))
     }
 }

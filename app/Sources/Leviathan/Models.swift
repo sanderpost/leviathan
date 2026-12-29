@@ -251,6 +251,10 @@ struct ConflictFile: Decodable {
     let segments: [ConflictSegment]
     let trailingNewline: Bool
     let conflicts: Int
+    let oursCommit: String?
+    let oursBranch: String?
+    let theirsCommit: String?
+    let theirsBranch: String?
 }
 
 // MARK: - Submodules and LFS
