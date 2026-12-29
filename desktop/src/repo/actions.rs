@@ -1,0 +1,323 @@
+use super::*;
+
+enum Operation {
+    Run(Git, bool),
+    PushBranch(String, String),
+    Undo,
+    Redo,
+}
+
+enum Guard {
+    Patch(String, bool, u64),
+    Stash(usize, String),
+    Head(String),
+}
+
+impl Guard {
+    fn capture(s: &Repo, op: &Operation) -> Option<Self> {
+        use Git::*;
+        let Operation::Run(action, _) = op else { return None };
+        match action {
+            LinesStage { .. } | LinesUnstage { .. } | LinesDiscard { .. }
+            | HunkStage { .. } | HunkUnstage { .. } | HunkDiscard { .. } => {
+                let patch = s.patch.as_ref()?;
+                let Source::Work(staged) = patch.source else { return None };
+                Some(Self::Patch(patch.file.path.clone(), staged, patch.version))
+            }
+            StashApply { index } | StashPop { index } | StashDrop { index } | StashBranch { index, .. } => {
+                let st = s.data.as_ref()?.refs.stashes.get(*index as usize)?;
+                Some(Self::Stash(st.index, st.target.clone()))
+            }
+            RebaseInteractive { .. } | Reset { .. } | Commit { amend: true, .. } | CommitDrop { .. } =>
+                s.data.as_ref()?.status.head_id.clone().map(Self::Head),
+            _ => None,
+        }
+    }
+
+    fn validate(self, path: &str) -> Result<()> {
+        let mut repo = Repository::open(path)?;
+        let current = match self {
+            Self::Patch(file, staged, version) =>
+                changes::version(&diff::workdir_diff(&repo, &file, staged, false, false, false)?) == version,
+            Self::Stash(index, target) =>
+                refs::refs(&mut repo)?.stashes.get(index).is_some_and(|st| st.target == target),
+            Self::Head(id) => repo.head()?.peel_to_commit()?.id().to_string() == id,
+        };
+        if !current { return Err(Error::msg("The repository changed. Review the refreshed selection and try again.")); }
+        Ok(())
+    }
+}
+
+fn inverse(action: &Git, path: &str) -> Result<Vec<Git>> {
+    use Git::*;
+    let repo = Repository::open(path)?;
+    let head = || repo.head().ok().and_then(|h| h.target()).map(|id| id.to_string());
+    let restore_ref = |name: String| repo.refname_to_id(&name).ok()
+        .map(|id| RefSet { name, target: id.to_string() });
+    let inverse = match action {
+        Checkout { .. } => repo.head().ok().and_then(|h| {
+            if h.is_branch() { h.shorthand().map(str::to_owned) } else { head() }
+        }).map(|target| Checkout { target, remote: false, auto_stash: true }),
+        Merge { mode, .. } if mode == "squash" => None,
+        Rebase { .. } | RebaseInteractive { .. } | Merge { .. } | Pull { .. }
+        | Revert { no_commit: false, .. } | CherryPick { no_commit: false, .. } =>
+            head().map(|target| Reset { target, mode: "keep".into() }),
+        BranchDelete { name, remote: None, .. } => restore_ref(format!("refs/heads/{name}")),
+        TagDelete { name } => restore_ref(format!("refs/tags/{name}")),
+        StashDrop { index } => refs::refs(&mut Repository::open(path)?)?.stashes.into_iter()
+            .find(|s| s.index as u64 == *index)
+            .map(|s| StashStore { message: s.message, target: s.target }),
+        _ => None,
+    };
+    Ok(inverse.into_iter().collect())
+}
+
+fn head(path: &str) -> Option<(String, String)> {
+    let repo = Repository::open(path).ok()?;
+    let head = repo.head().ok()?;
+    Some((head.name()?.into(), head.target()?.to_string()))
+}
+
+struct Outcome {
+    output: ops::OpOutput,
+    warning: Option<String>,
+}
+
+fn execute(op: Operation, path: &str, label: String, journal: &mut Journal) -> Result<Outcome> {
+    let mut warning = None;
+    let output = match op {
+        Operation::Run(action, push) => {
+            if matches!(action, Git::PrCreate { .. }) {
+                ops::push(&Repository::open(path)?, false, false)?;
+            }
+            let inverse = inverse(&action, path)?;
+            let mut result = journal.run(action, label, inverse)?;
+            if push {
+                match ops::push(&Repository::open(path)?, false, false) {
+                    Ok(out) => result.output.push_str(&format!("\n{}", out.output)),
+                    Err(e) => warning = Some(format!("Committed locally. Push failed: {}", e.0)),
+                }
+            }
+            Ok(result)
+        }
+        Operation::Undo => journal.undo(),
+        Operation::Redo => journal.redo(),
+        Operation::PushBranch(branch, remote) => {
+            let wd = ops::workdir(&Repository::open(path)?)?;
+            let reference = format!("refs/heads/{branch}");
+            leviathan_core::cli::git(&wd, &["push", "-u", "--", &remote, &reference]).map(ops::out)
+        }
+    }?;
+    Ok(Outcome { output, warning })
+}
+
+fn confirmation(action: &Git) -> Option<String> {
+    use Git::*;
+    Some(match action {
+        Discard { files } if files.len() > 1 => format!("Discard unstaged changes in {} files, including untracked files?", files.len()),
+        Discard { files } => format!("Discard unstaged changes to {}?", files.join(", ")),
+        DiscardAll => "Reset all staged, unstaged, conflicted and untracked files to HEAD?".into(),
+        LinesDiscard { file, .. } | HunkDiscard { file, .. } => format!("Discard the selected changes from {file}?"),
+        Reset { target, mode } => format!("Reset the current branch to {target} ({mode})? A hard reset discards all tracked changes."),
+        CommitDrop { id } => format!("Drop commit {id} and rewrite history?"),
+        Commit { amend: true, .. } => "Replace the most recent commit?".into(),
+        BranchDelete { name, remote, force } => format!("{}delete {}branch {name}?",
+            if *force { "Force " } else { "" }, if remote.is_some() { "remote " } else { "local " }),
+        BranchDeleteBoth { local, remote_branch, .. } => format!("Delete local branch {local} and remote branch {remote_branch}?"),
+        PatchCreate { dest, .. } => format!("Write a patch to {dest}? An existing file will be overwritten."),
+        TagDelete { name } => format!("Delete local tag {name}?"),
+        TagDeleteRemote { name, remote } => format!("Delete tag {name} on {remote}?"),
+        RemoteRemove { name } => format!("Remove remote {name}?"),
+        WorktreeRemove { target, force, delete_branch } => format!("Remove worktree {target}?{}{}",
+            if *force { " Local files and locked worktrees may be lost." } else { "" },
+            if *delete_branch { " Also delete its branch." } else { "" }),
+        WorktreePrune { dry_run: false } => "Prune stale worktree registrations?".into(),
+        OpAbort => "Abort the current operation and discard resolution work?".into(),
+        ConflictTake { file, side, .. } => format!("Replace {file} with {side} and stage it?"),
+        Push { force: true, .. } => "Force push with lease? This can replace remote history.".into(),
+        StashDrop { index } => format!("Drop stash #{index}?"),
+        LfsPrune => "Prune unused local LFS objects?".into(),
+        RebaseInteractive { .. } => "Start interactive rebase and rewrite the listed commits?".into(),
+        Rebase { onto } => format!("Rebase the current branch onto {onto}?"),
+        Merge { target, mode, .. } => format!("Merge {target} into the current branch ({mode})?"),
+        ReflogRestore { files, .. } => format!("Restore {} to the working tree?", files.join(", ")),
+        _ => return None,
+    })
+}
+
+impl Repo {
+    pub(super) fn push_branch(&mut self, branch: String, remote: String, w: &mut Window, cx: &mut Context<Self>) {
+        let question = format!("Push {branch} to {remote} and set its upstream?");
+        self.start("Push branch".into(), Operation::PushBranch(branch, remote), Some(question), w, cx);
+    }
+
+    pub(super) fn action(&self, cx: &Context<Self>, title: &'static str, action: Git) -> Stateful<Div> {
+        button(cx, title, move |this, w, cx| this.run(title, action.clone(), w, cx))
+    }
+
+    pub(super) fn run(&mut self, title: &str, action: Git, w: &mut Window, cx: &mut Context<Self>) {
+        let question = confirmation(&action);
+        self.start(title.into(), Operation::Run(action, false), question, w, cx);
+    }
+
+    pub(super) fn undo(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(j) = self.journal.as_ref() else { return };
+        let name = if redo { j.redo_label() } else { j.undo_label() };
+        let Some(name) = name else { return };
+        let title = format!("{} {name}", if redo { "Redo" } else { "Undo" });
+        let question = format!("{title}? This will change the current repository state.");
+        self.start(title, if redo { Operation::Redo } else { Operation::Undo }, Some(question), w, cx);
+    }
+
+    fn start(&mut self, label: String, op: Operation, question: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() { return; }
+        let guard = Guard::capture(self, &op);
+        if let Some(text) = question {
+            let answer = w.prompt(PromptLevel::Warning, &text, Some(&self.info.path), &["Cancel", "Proceed"], cx);
+            cx.spawn_in(w, async move |view, cx| {
+                if let Ok(1) = answer.await {
+                    let _ = view.update_in(cx, |this, w, cx| this.perform(label, op, guard, w, cx));
+                }
+            }).detach();
+            return;
+        }
+        self.perform(label, op, guard, w, cx);
+    }
+
+    fn perform(&mut self, label: String, op: Operation, guard: Option<Guard>, w: &Window, cx: &mut Context<Self>) {
+        let Some(mut journal) = self.journal.take() else { return };
+        self.cancel_read();
+        self.refresh_id += 1;
+        self.loading = false;
+        self.busy = Some(label.clone());
+        self.notice = None;
+        let path = self.info.path.clone();
+        let committed = matches!(op, Operation::Run(Git::Commit { .. }, _));
+        let draft = self.message(cx);
+        let expected = self.journal_head.take();
+        let job = cx.background_executor().spawn(async move {
+            let before = head(&path);
+            if before != expected { journal = Journal::new(path.clone()); }
+            // Never replay a previous branch's soft reset after a non-journaled HEAD change.
+            let reset_history = matches!(op, Operation::Run(
+                Git::Reset { .. } | Git::BranchCreate { checkout: true, .. } | Git::PrCheckout { .. }
+                | Git::CommitDrop { .. } | Git::StashBranch { .. } | Git::OpContinue { .. }
+                | Git::OpAbort | Git::BranchRename { .. }, _));
+            let result = guard.map_or(Ok(()), |g| g.validate(&path))
+                .and_then(|_| execute(op, &path, label, &mut journal));
+            let after = head(&path);
+            if after != before && (reset_history || result.is_err()) {
+                journal = Journal::new(path);
+            }
+            (journal, after, result)
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let (journal, head, result) = job.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.journal = Some(journal);
+                this.journal_head = head;
+                let label = this.busy.take().unwrap_or_default();
+                match result {
+                    Ok(Outcome { output: out, warning }) => {
+                        if committed && this.message(cx) == draft {
+                            this.set_message("", w, cx);
+                            this.amend = false;
+                            this.no_verify = false;
+                            this.sign = None;
+                        }
+                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER)) }
+                            else if !out.output.is_empty() { Some((out.output, GREEN)) }
+                            else { Some((format!("{label} complete"), GREEN)) };
+                        if let Some(url) = out.url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
+                            cx.open_url(&url);
+                        }
+                        if this.focus.contains_focused(w, cx) { this.focus.focus(w); }
+                        this.screen = Screen::Main;
+                        this.patch = None;
+                        this.selection = Selection::Worktree;
+                        this.selected_id = None;
+                    }
+                    Err(e) => this.notice = Some((e.0, RED)),
+                }
+                this.refresh(w, cx);
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn message(&self, cx: &App) -> String {
+        format!("{}\n\n{}", self.summary.read(cx).value(), self.description.read(cx).value()).trim().into()
+    }
+
+    pub(super) fn set_message(&mut self, message: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
+        self.summary.update(cx, |s, cx| s.set_value(subject.to_owned(), w, cx));
+        self.description.update(cx, |s, cx| s.set_value(body.trim().to_owned(), w, cx));
+    }
+
+    pub(super) fn commit(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let action = Git::Commit {
+            message: self.message(cx), amend: self.amend, no_verify: self.no_verify, sign: self.sign,
+        };
+        let question = confirmation(&action);
+        self.start(if push { "Commit & push" } else { "Commit" }.into(), Operation::Run(action, push), question, w, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{changes, diff, execute, ops, snapshot, Filter, Git, Guard, Journal, Operation, Repository};
+    use std::{fs, process::Command};
+
+    #[test]
+    fn clone_stage_commit_undo_redo_push() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote = temp.path().join("remote.git");
+        let clone = temp.path().join("clone");
+        let bare = Repository::init_bare(&remote).unwrap();
+        let info = crate::workspace::Open::Clone(remote.to_str().unwrap().into(), clone.to_str().unwrap().into()).run().unwrap();
+        let mut journal = Journal::new(info.path.clone());
+        for (key, value) in [("user.name", "Tester"), ("user.email", "test@example.org"), ("commit.gpgsign", "false")] {
+            assert!(Command::new("git").current_dir(&clone).args(["config", key, value]).status().unwrap().success());
+        }
+        for message in ["first", "second"] {
+            fs::write(clone.join("note.txt"), message).unwrap();
+            execute(Operation::Run(Git::StageAll, false), &info.path, "Stage".into(), &mut journal).unwrap();
+            let commit = Git::Commit { message: message.into(), amend: false, no_verify: false, sign: None };
+            execute(Operation::Run(commit, false), &info.path, "Commit".into(), &mut journal).unwrap();
+        }
+        execute(Operation::Undo, &info.path, String::new(), &mut journal).unwrap();
+        assert_eq!(snapshot(&info.path, 50, &Filter::default()).unwrap().status.staged.len(), 1);
+        execute(Operation::Redo, &info.path, String::new(), &mut journal).unwrap();
+        execute(Operation::Run(Git::Push { force: false, skip_lease: false }, false), &info.path, "Push".into(), &mut journal).unwrap();
+        let data = snapshot(&info.path, 50, &Filter::default()).unwrap();
+        assert_eq!(data.graph.rows.len(), 2);
+        let branch = data.status.branch.unwrap();
+        assert_eq!(bare.refname_to_id(&format!("refs/heads/{branch}")).unwrap().to_string(), data.graph.rows[0].id);
+
+        let linked = temp.path().join("other worktree");
+        Git::WorktreeAdd {
+            dest: linked.to_string_lossy().into(), target: Some("HEAD".into()), new_branch: Some("topic".into()),
+            detach: false, no_track: false,
+        }.run(&info.path).unwrap();
+        let other = ops::open_repo(linked.to_str().unwrap()).unwrap();
+        assert_eq!(info.common_git_dir, other.common_git_dir);
+        let snapshot = snapshot(&other.path, 50, &Filter::default()).unwrap();
+        assert_eq!(snapshot.trees.len(), 2);
+        assert_eq!(snapshot.status.branch.as_deref(), Some("topic"));
+    }
+
+    #[test]
+    fn stale_patch_cannot_apply_to_a_different_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let path = temp.path().to_str().unwrap();
+        let file = temp.path().join("new.txt");
+        fs::write(&file, "first change\n").unwrap();
+        let patch = diff::workdir_diff(&repo, "new.txt", false, true, false, false).unwrap();
+        let guard = || Guard::Patch("new.txt".into(), false, changes::version(&patch));
+        guard().validate(path).unwrap();
+        fs::write(&file, "different change\n").unwrap();
+        assert!(guard().validate(path).is_err());
+    }
+}

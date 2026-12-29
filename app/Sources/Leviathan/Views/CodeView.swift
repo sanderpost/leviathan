@@ -343,7 +343,7 @@ final class CodeScrollView: NSScrollView {
                 for s in spans {
                     var a = base
                     if let c = Syntax.nsColors[s.cat] { a[.foregroundColor] = c }
-                    if s.cat == 5 { a[.font] = CodeMetrics.bold }
+                    if s.category == 5 { a[.font] = CodeMetrics.bold }
                     out.append(NSAttributedString(string: s.text.replacingOccurrences(of: "\t", with: "    "), attributes: a))
                 }
             } else {

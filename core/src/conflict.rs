@@ -2,13 +2,23 @@
 use crate::error::Result;
 use git2::Repository;
 use serde::Serialize;
-use serde_json::{json, Value};
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Segment {
     Common { lines: Vec<String> },
     Conflict { ours: Vec<String>, base: Option<Vec<String>>, theirs: Vec<String>, ours_label: String, theirs_label: String },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ConflictFile {
+    pub segments: Vec<Segment>,
+    pub trailing_newline: bool,
+    pub conflicts: usize,
+    pub ours_commit: Option<String>,
+    pub ours_branch: Option<String>,
+    pub theirs_commit: Option<String>,
+    pub theirs_branch: Option<String>,
 }
 
 pub fn parse_text(text: &str) -> (Vec<Segment>, bool) {
@@ -160,7 +170,7 @@ fn find_subslice(haystack: &[String], needle: &[String], from: usize) -> Option<
     (from..=haystack.len() - needle.len()).find(|&i| haystack[i..i + needle.len()] == *needle)
 }
 
-pub fn get(repo: &Repository, file: &str) -> Result<Value> {
+pub fn get(repo: &Repository, file: &str) -> Result<ConflictFile> {
     let wd = crate::ops::workdir(repo)?;
     let bytes = std::fs::read(wd.join(file))?;
     let text = String::from_utf8_lossy(&bytes);
@@ -192,24 +202,24 @@ pub fn get(repo: &Repository, file: &str) -> Result<Value> {
         .or_else(|| theirs_oid.and_then(|oid| branch_for_oid(repo, oid)))
         .or(theirs_commit.clone());
 
-    Ok(json!({
-        "segments": segments,
-        "trailing_newline": trailing_newline,
-        "conflicts": conflicts,
-        "ours_commit": ours_commit,
-        "ours_branch": ours_branch,
-        "theirs_commit": theirs_commit,
-        "theirs_branch": theirs_branch,
-    }))
+    Ok(ConflictFile {
+        segments,
+        trailing_newline,
+        conflicts,
+        ours_commit,
+        ours_branch,
+        theirs_commit,
+        theirs_branch,
+    })
 }
 
-pub fn save(repo: &Repository, file: &str, content: &str, stage: bool) -> Result<Value> {
+pub fn save(repo: &Repository, file: &str, content: &str, stage: bool) -> Result<crate::ops::OpOutput> {
     let wd = crate::ops::workdir(repo)?;
     std::fs::write(wd.join(file), content)?;
     if stage {
         crate::status::stage(repo, &[file.to_string()])?;
     }
-    Ok(json!({ "output": "" }))
+    Ok(crate::ops::out(String::new()))
 }
 
 #[cfg(test)]
@@ -268,13 +278,15 @@ mod tests {
 
         let repo = Repository::open(p).unwrap();
         let res = get(&repo, "pkg.json").unwrap();
-        assert_eq!(res["conflicts"].as_u64(), Some(1));
-        assert_eq!(res["ours_branch"].as_str(), Some("develop"));
-        assert_eq!(res["theirs_branch"].as_str(), Some("main"));
-        assert!(res["ours_commit"].as_str().unwrap().len() == 6);
-        assert!(res["theirs_commit"].as_str().unwrap().len() == 6);
-        let segs = res["segments"].as_array().unwrap();
-        let conflict_seg = segs.iter().find(|s| s["kind"] == "conflict").unwrap();
-        assert_eq!(conflict_seg["base"], json!(["  \"version\": \"2.31.1\""]));
+        assert_eq!(res.conflicts, 1);
+        assert_eq!(res.ours_branch.as_deref(), Some("develop"));
+        assert_eq!(res.theirs_branch.as_deref(), Some("main"));
+        assert_eq!(res.ours_commit.as_ref().map(|s| s.len()), Some(6));
+        assert_eq!(res.theirs_commit.as_ref().map(|s| s.len()), Some(6));
+        let conflict_seg = res.segments.iter().find(|s| matches!(s, Segment::Conflict { .. })).unwrap();
+        match conflict_seg {
+            Segment::Conflict { base, .. } => assert_eq!(base.as_deref(), Some(["  \"version\": \"2.31.1\"".to_string()].as_slice())),
+            Segment::Common { .. } => panic!("expected conflict segment"),
+        }
     }
 }

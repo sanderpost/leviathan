@@ -6,7 +6,6 @@
 use crate::error::Result;
 use git2::{Oid, Repository, Sort};
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::HashMap;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +27,7 @@ pub struct RefLabel {
     pub worktree_path: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct GraphRow {
     pub id: String,
     pub short_id: String,
@@ -329,13 +328,20 @@ pub fn group_branches(commits: &[(Oid, Vec<Oid>)], first_tip: Option<Oid>) -> Ve
     order
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct GraphResult {
+    pub rows: Vec<GraphRow>,
+    pub max_width: usize,
+    pub has_more: bool,
+}
+
 pub fn graph(
     repo: &mut Repository,
     limit: usize,
     include_refs: &[String],
     exclude_refs: &[String],
     pin_ref: Option<&str>,
-) -> Result<Value> {
+) -> Result<GraphResult> {
     let mut stash_entries: Vec<(usize, String, Oid)> = Vec::new();
     let _ = repo.stash_foreach(|index, message, oid| {
         stash_entries.push((index, message.to_string(), *oid));
@@ -482,7 +488,7 @@ pub fn graph(
             stash_index: stash.map(|(i, _, _)| *i),
         });
     }
-    Ok(json!({ "rows": rows, "max_width": max_width, "has_more": has_more }))
+    Ok(GraphResult { rows, max_width, has_more })
 }
 
 #[cfg(test)]

@@ -84,9 +84,9 @@ enum Palette {
         Color(red: 0.28, green: 0.60, blue: 1.00),
         Color(red: 1.00, green: 0.30, blue: 0.30),
     ]
-    static func lane(_ i: Int) -> Color {
+    static func lane(_ i: UInt64) -> Color {
         let palette = Prefs.theme.isHighContrast ? highContrastLanes : lanes
-        return palette[((i % palette.count) + palette.count) % palette.count]
+        return palette[Int(i % UInt64(palette.count))]
     }
 
     static let added = Color(red: 0.30, green: 0.75, blue: 0.40)
@@ -119,7 +119,7 @@ struct Avatar: View {
     let name: String
     var email: String? = nil
     var size: CGFloat = 22
-    var color: Color { Palette.lane(abs(name.hashValue) % Palette.lanes.count) }
+    var color: Color { Palette.lane(UInt64(name.hashValue.magnitude)) }
 
     var body: some View {
         if Prefs.avatars, let email, let img = AvatarStore.shared.image(for: email) {

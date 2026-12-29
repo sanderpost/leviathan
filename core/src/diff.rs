@@ -3,28 +3,63 @@ use crate::bail;
 use crate::error::Result;
 use git2::{ApplyLocation, ApplyOptions, Commit, Delta, Diff, DiffFindOptions, DiffOptions, Oid, Patch, Repository};
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::path::Path;
 
 const MAX_LINES: usize = 20_000;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
+pub struct FileStat {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommitDetail {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub message: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub committer: String,
+    pub committer_email: String,
+    pub commit_time: i64,
+    pub parents: Vec<String>,
+    pub files: Vec<FileStat>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CompareResult {
+    pub from_id: String,
+    pub from_short_id: String,
+    pub from_summary: String,
+    pub to_id: String,
+    pub to_short_id: String,
+    pub to_summary: String,
+    pub files: Vec<FileStat>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct DiffLine {
     pub origin: String,
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub spans: Option<Vec<crate::highlight::Span>>,
+    pub spans: Option<Vec<crate::highlight::SyntaxSpan>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Hunk {
     pub header: String,
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FileDiff {
     pub path: String,
     pub old_path: Option<String>,
@@ -151,7 +186,7 @@ fn commit_diff<'r>(repo: &'r Repository, c: &Commit, ignore_whitespace: bool, fu
     Ok(d)
 }
 
-fn diff_files_summary(d: &Diff) -> Vec<Value> {
+fn diff_files_summary(d: &Diff) -> Vec<FileStat> {
     let n = d.deltas().len();
     let mut files = Vec::with_capacity(n);
     for (i, delta) in d.deltas().enumerate() {
@@ -166,51 +201,54 @@ fn diff_files_summary(d: &Diff) -> Vec<Value> {
                 }
             }
         }
-        files.push(json!({
-            "path": path,
-            "old_path": if old.as_deref() != Some(path.as_str()) { old } else { None },
-            "status": delta_status(delta.status()),
-            "additions": adds,
-            "deletions": dels,
-        }));
+        files.push(FileStat {
+            old_path: if old.as_deref() != Some(path.as_str()) { old } else { None },
+            path,
+            status: delta_status(delta.status()).into(),
+            additions: adds,
+            deletions: dels,
+        });
     }
     files
 }
 
-pub fn commit_detail(repo: &Repository, id: &str) -> Result<Value> {
+pub fn commit_detail(repo: &Repository, id: &str) -> Result<CommitDetail> {
     let c = repo.find_commit(Oid::from_str(id)?)?;
     let d = commit_diff(repo, &c, false, false)?;
     let files = diff_files_summary(&d);
     let a = c.author();
     let cm = c.committer();
     let full = c.id().to_string();
-    Ok(json!({
-        "id": full,
-        "short_id": &full[..7],
-        "summary": c.summary().unwrap_or(""),
-        "message": c.message().unwrap_or(""),
-        "author": a.name().unwrap_or(""),
-        "email": a.email().unwrap_or(""),
-        "time": a.when().seconds(),
-        "committer": cm.name().unwrap_or(""),
-        "committer_email": cm.email().unwrap_or(""),
-        "commit_time": cm.when().seconds(),
-        "parents": c.parent_ids().map(|p| p.to_string()).collect::<Vec<_>>(),
-        "files": files,
-    }))
+    Ok(CommitDetail {
+        short_id: full[..7].into(),
+        id: full,
+        summary: c.summary().unwrap_or("").into(),
+        message: c.message().unwrap_or("").into(),
+        author: a.name().unwrap_or("").into(),
+        email: a.email().unwrap_or("").into(),
+        time: a.when().seconds(),
+        committer: cm.name().unwrap_or("").into(),
+        committer_email: cm.email().unwrap_or("").into(),
+        commit_time: cm.when().seconds(),
+        parents: c.parent_ids().map(|p| p.to_string()).collect(),
+        files,
+    })
 }
 
-pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
+pub fn commit_file_diff(repo: &Repository, id: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<FileDiff> {
     let c = repo.find_commit(Oid::from_str(id)?)?;
     let d = commit_diff(repo, &c, ignore_whitespace, full_file)?;
+    file_diff(&d, file, highlight)
+}
+
+fn file_diff(d: &Diff, file: &str, highlight: bool) -> Result<FileDiff> {
+    let matches = |p: &Path| Path::new(p.to_string_lossy().as_ref()) == Path::new(file);
     for (i, delta) in d.deltas().enumerate() {
-        let np = path_str(delta.new_file().path());
-        let op = path_str(delta.old_file().path());
-        if np.as_deref() == Some(file) || op.as_deref() == Some(file) {
-            return Ok(serde_json::to_value(patch_to_file(&d, i, highlight)?)?);
+        if delta.new_file().path().is_some_and(matches) || delta.old_file().path().is_some_and(matches) {
+            return patch_to_file(d, i, highlight);
         }
     }
-    Ok(serde_json::to_value(empty_diff(file))?)
+    Ok(empty_diff(file))
 }
 
 fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitespace: bool, full_file: bool) -> Result<(Commit<'r>, Commit<'r>, Diff<'r>)> {
@@ -226,39 +264,32 @@ fn tree_pair_diff<'r>(repo: &'r Repository, from: &str, to: &str, ignore_whitesp
     Ok((c_from, c_to, d))
 }
 
-pub fn compare(repo: &Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<Value> {
+pub fn compare(repo: &Repository, from: &str, to: &str, ignore_whitespace: bool) -> Result<CompareResult> {
     let (c_from, c_to, d) = tree_pair_diff(repo, from, to, ignore_whitespace, false)?;
     let files = diff_files_summary(&d);
     let from_id = c_from.id().to_string();
     let to_id = c_to.id().to_string();
-    Ok(json!({
-        "from_id": from_id,
-        "from_short_id": &from_id[..7],
-        "from_summary": c_from.summary().unwrap_or(""),
-        "to_id": to_id,
-        "to_short_id": &to_id[..7],
-        "to_summary": c_to.summary().unwrap_or(""),
-        "files": files,
-    }))
+    Ok(CompareResult {
+        from_short_id: from_id[..7].into(),
+        from_id,
+        from_summary: c_from.summary().unwrap_or("").into(),
+        to_short_id: to_id[..7].into(),
+        to_id,
+        to_summary: c_to.summary().unwrap_or("").into(),
+        files,
+    })
 }
 
-pub fn compare_file_diff(repo: &Repository, from: &str, to: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
+pub fn compare_file_diff(repo: &Repository, from: &str, to: &str, file: &str, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<FileDiff> {
     let (_, _, d) = tree_pair_diff(repo, from, to, ignore_whitespace, full_file)?;
-    for (i, delta) in d.deltas().enumerate() {
-        let np = path_str(delta.new_file().path());
-        let op = path_str(delta.old_file().path());
-        if np.as_deref() == Some(file) || op.as_deref() == Some(file) {
-            return Ok(serde_json::to_value(patch_to_file(&d, i, highlight)?)?);
-        }
-    }
-    Ok(serde_json::to_value(empty_diff(file))?)
+    file_diff(&d, file, highlight)
 }
 
 fn head_tree(repo: &Repository) -> Option<git2::Tree<'_>> {
     repo.head().ok().and_then(|h| h.peel_to_tree().ok())
 }
 
-pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<Value> {
+pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool, ignore_whitespace: bool, full_file: bool) -> Result<FileDiff> {
     let mut o = base_opts(ignore_whitespace, full_file);
     o.pathspec(file).disable_pathspec_match(true);
     let d = if staged {
@@ -268,12 +299,12 @@ pub fn workdir_diff(repo: &Repository, file: &str, staged: bool, highlight: bool
         repo.diff_index_to_workdir(None, Some(&mut o))?
     };
     if d.deltas().len() == 0 {
-        return Ok(serde_json::to_value(empty_diff(file))?);
+        return Ok(empty_diff(file));
     }
-    Ok(serde_json::to_value(patch_to_file(&d, 0, highlight)?)?)
+    patch_to_file(&d, 0, highlight)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub enum HunkAction {
     Stage,
     Unstage,

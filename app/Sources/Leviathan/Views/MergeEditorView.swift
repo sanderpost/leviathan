@@ -52,7 +52,11 @@ struct MergeEditorView: View {
     @State private var error: String?
 
     private var conflictIndices: [Int] {
-        data?.segments.indices.filter { data?.segments[$0].kind == "conflict" } ?? []
+        guard let data else { return [] }
+        return data.segments.indices.filter { i in
+            if case .conflict = data.segments[i] { return true }
+            return false
+        }
     }
 
     private var unresolvedCount: Int {
@@ -506,9 +510,11 @@ struct MergeEditorView: View {
 
     private func firstLabel(ours: Bool) -> String? {
         guard let data else { return nil }
-        for seg in data.segments where seg.kind == "conflict" {
-            let label = ours ? seg.oursLabel : seg.theirsLabel
-            if let label, !label.isEmpty { return label }
+        for seg in data.segments {
+            if case let .conflict(_, _, _, oursLabel, theirsLabel) = seg {
+                let label = ours ? oursLabel : theirsLabel
+                if !label.isEmpty { return label }
+            }
         }
         return nil
     }
@@ -522,15 +528,13 @@ struct MergeEditorView: View {
         var conflictOrd = 0
 
         for (segIdx, seg) in data.segments.enumerated() {
-            if seg.kind != "conflict" {
-                for l in seg.lines ?? [] {
+            if case let .common(lines) = seg {
+                for l in lines {
                     aRows.append(SidePaneRow(id: aId, lineNumber: aLine, text: l, conflictSegIndex: nil, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
                     bRows.append(SidePaneRow(id: bId, lineNumber: bLine, text: l, conflictSegIndex: nil, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
                     aLine += 1; bLine += 1; aId += 1; bId += 1
                 }
-            } else {
-                let ours = seg.ours ?? []
-                let theirs = seg.theirs ?? []
+            } else if case let .conflict(ours, _, theirs, _, _) = seg {
                 if ours.isEmpty {
                     aRows.append(SidePaneRow(id: aId, lineNumber: nil, text: "", conflictSegIndex: segIdx, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: true))
                     aId += 1
@@ -565,22 +569,21 @@ struct MergeEditorView: View {
         var conflictOrd = 0
 
         for (segIdx, seg) in data.segments.enumerated() {
-            if seg.kind != "conflict" {
-                for l in seg.lines ?? [] {
+            if case let .common(lines) = seg {
+                for l in lines {
                     rows.append(OutputPaneRow(id: rowId, lineNumber: lineNum, text: l, source: .common, conflictOrdinal: nil, isFirstInConflict: false, isPlaceholder: false))
                     textLines.append(l)
                     lineNum += 1; rowId += 1
                 }
                 continue
             }
+            guard case let .conflict(ours, base, theirs, oursLabel, theirsLabel) = seg else { continue }
 
             let chosen = selections[segIdx] ?? []
-            let ours = seg.ours ?? []
-            let theirs = seg.theirs ?? []
             if chosen.isEmpty {
                 // Unresolved: display ancestor/base lines in purple if available (GitKraken style),
                 // otherwise show a purple unresolved block; keep standard conflict markers in textLines.
-                if let base = seg.base, !base.isEmpty {
+                if let base, !base.isEmpty {
                     for (idx, l) in base.enumerated() {
                         rows.append(OutputPaneRow(id: rowId, lineNumber: lineNum, text: l, source: .unresolved, conflictOrdinal: conflictOrd, isFirstInConflict: idx == 0, isPlaceholder: false))
                         lineNum += 1; rowId += 1
@@ -589,15 +592,15 @@ struct MergeEditorView: View {
                     rows.append(OutputPaneRow(id: rowId, lineNumber: nil, text: "", source: .unresolved, conflictOrdinal: conflictOrd, isFirstInConflict: true, isPlaceholder: true))
                     rowId += 1
                 }
-                textLines.append("<<<<<<< \(seg.oursLabel ?? "HEAD")")
+                textLines.append("<<<<<<< \(oursLabel.isEmpty ? "HEAD" : oursLabel)")
                 textLines += ours
-                if let base = seg.base {
+                if let base {
                     textLines.append("|||||||")
                     textLines += base
                 }
                 textLines.append("=======")
                 textLines += theirs
-                textLines.append(">>>>>>> \(seg.theirsLabel ?? "theirs")")
+                textLines.append(">>>>>>> \(theirsLabel.isEmpty ? "theirs" : theirsLabel)")
             } else {
                 var first = true
                 for side in chosen {

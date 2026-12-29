@@ -107,10 +107,10 @@ struct RepoCommands: Commands {
             }
         }
         CommandMenu("Repository") {
-            Button(store?.undoStack.last.map { "Undo \($0.label)" } ?? "Undo Git Action") { store?.undo() }
+            Button(store?.undoLabel.map { "Undo \($0)" } ?? "Undo Git Action") { store?.undo() }
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.canUndo != true)
-            Button(store?.redoStack.last.map { "Redo \($0.label)" } ?? "Redo Git Action") { store?.redo() }
+            Button(store?.redoLabel.map { "Redo \($0)" } ?? "Redo Git Action") { store?.redo() }
                 .keyboardShortcut("z", modifiers: [.command, .option, .shift])
                 .disabled(store?.canRedo != true)
             Button("Show Reflog…") { store?.openReflog() }

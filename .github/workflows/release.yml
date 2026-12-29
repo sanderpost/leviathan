@@ -47,7 +47,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
+          workspaces: |
+            core
+            bindings
 
       - name: Test core
         run: |

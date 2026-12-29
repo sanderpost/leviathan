@@ -12,7 +12,7 @@ final class RepoTab: Identifiable {
     let savedPath: String?
     var isLoading = false
 
-    // Keep the split view and toolbar mounted while repo.open validates the saved path.
+    // Keep the split view and toolbar mounted while readRepoOpen validates the saved path.
     @ObservationIgnored private lazy var pendingStore = savedPath.map { RepoStore(path: $0, name: $0.fileName) }
     var displayStore: RepoStore? { store ?? pendingStore }
     var isOpening: Bool { store == nil || (isLoading && store?.status == nil && store?.errorMessage == nil) }
@@ -57,7 +57,7 @@ final class TabManager {
         Task {
             defer { tab.isLoading = false }
             do {
-                let info: RepoInfo = try await Core.call("repo.open", ["path": path])
+                let info = try await Core.call { try readRepoOpen(path: path) }
                 guard tabs.contains(where: { $0 === tab }), tab.store == nil else { return }
                 if let existing = tabs.first(where: { $0 !== tab && $0.path == info.path }) {
                     tabs.removeAll { $0 === tab }
@@ -150,7 +150,7 @@ final class TabManager {
 
     func openRepo(_ path: String, inNewTab: Bool = false) async {
         do {
-            let info: RepoInfo = try await Core.call("repo.open", ["path": path])
+            let info = try await Core.call { try readRepoOpen(path: path) }
             // Focus existing tab if this repository/worktree is already open.
             if let existing = tabs.first(where: { $0.path == info.path }) {
                 // Drop empty placeholder tab if we came from one.

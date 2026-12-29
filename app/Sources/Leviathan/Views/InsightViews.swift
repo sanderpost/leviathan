@@ -31,8 +31,9 @@ struct BlameModel {
         result = r
         var map = Array(repeating: -1, count: r.lines.count)
         for (hi, h) in r.hunks.enumerated() {
-            for l in h.startLine..<(h.startLine + h.lineCount) where l - 1 < map.count && l >= 1 {
-                map[l - 1] = hi
+            let start = Int(h.startLine) - 1
+            for i in start..<(start + Int(h.lineCount)) where map.indices.contains(i) {
+                map[i] = hi
             }
         }
         lineToHunk = map
@@ -53,7 +54,7 @@ struct BlameModel {
         var lines: [CodeLine] = []
         for i in 0..<result.lines.count {
             let h = hunk(forLine: i)
-            let start = h.map { $0.startLine == i + 1 } ?? false
+            let start = h.map { $0.startLine == UInt64(i + 1) } ?? false
             lines.append(CodeLine(
                 text: result.lines[i],
                 spans: result.spans?[safe: i],

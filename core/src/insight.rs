@@ -2,12 +2,51 @@
 use crate::bail;
 use crate::cli;
 use crate::error::Result;
+use crate::highlight::{Highlighter, SyntaxSpan, PLAIN};
 use git2::{BlameOptions, Oid, Repository, Sort};
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
 
-pub fn blame(repo: &Repository, file: &str, highlight: bool) -> Result<Value> {
+#[derive(Clone, Debug, Serialize)]
+pub struct BlameHunk {
+    pub id: String,
+    pub short_id: String,
+    pub author: String,
+    pub time: i64,
+    pub summary: String,
+    pub start_line: usize,
+    pub line_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BlameResult {
+    pub lines: Vec<String>,
+    pub hunks: Vec<BlameHunk>,
+    pub spans: Option<Vec<Vec<SyntaxSpan>>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub short_id: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryResult {
+    pub entries: Vec<HistoryEntry>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchResult {
+    pub ids: Vec<String>,
+}
+
+pub fn blame(repo: &Repository, file: &str, highlight: bool) -> Result<BlameResult> {
     let head = repo.head()?.peel_to_commit()?;
     let entry = head.tree()?.get_path(Path::new(file))?;
     let blob = repo.find_blob(entry.id())?;
@@ -31,27 +70,27 @@ pub fn blame(repo: &Repository, file: &str, highlight: bool) -> Result<Value> {
             .clone();
         let sig = h.final_signature();
         let full = id.to_string();
-        hunks.push(json!({
-            "id": full,
-            "short_id": &full[..7],
-            "author": sig.name().unwrap_or(""),
-            "time": sig.when().seconds(),
-            "summary": summary,
-            "start_line": h.final_start_line(),
-            "line_count": h.lines_in_hunk(),
-        }));
+        hunks.push(BlameHunk {
+            short_id: full[..7].into(),
+            id: full,
+            author: sig.name().unwrap_or("").into(),
+            time: sig.when().seconds(),
+            summary,
+            start_line: h.final_start_line(),
+            line_count: h.lines_in_hunk(),
+        });
     }
-    let spans: Option<Vec<Vec<crate::highlight::Span>>> = if highlight && lines.len() <= 30_000 {
-        let mut h = crate::highlight::Highlighter::new(file);
-        h.enabled().then(|| lines.iter().map(|l| h.line(l).unwrap_or_else(|| vec![(0, l.clone())])).collect())
+    let spans = if highlight && lines.len() <= 30_000 {
+        let mut h = Highlighter::new(file);
+        h.enabled().then(|| lines.iter().map(|l| h.line(l).unwrap_or_else(|| vec![SyntaxSpan { cat: PLAIN, text: l.clone() }])).collect())
     } else {
         None
     };
-    Ok(json!({ "lines": lines, "hunks": hunks, "spans": spans }))
+    Ok(BlameResult { lines, hunks, spans })
 }
 
 /// History of a single file, following renames (via `git log --follow`).
-pub fn file_history(workdir: &Path, file: &str, limit: usize) -> Result<Value> {
+pub fn file_history(workdir: &Path, file: &str, limit: usize) -> Result<HistoryResult> {
     let n = limit.to_string();
     let out = cli::git(
         workdir,
@@ -67,22 +106,22 @@ pub fn file_history(workdir: &Path, file: &str, limit: usize) -> Result<Value> {
         if f.len() < 5 {
             continue;
         }
-        entries.push(json!({
-            "id": f[0],
-            "short_id": &f[0][..7.min(f[0].len())],
-            "author": f[1],
-            "email": f[2],
-            "time": f[3].parse::<i64>().unwrap_or(0),
-            "summary": f[4],
-        }));
+        entries.push(HistoryEntry {
+            id: f[0].into(),
+            short_id: f[0][..7.min(f[0].len())].into(),
+            author: f[1].into(),
+            email: f[2].into(),
+            time: f[3].parse::<i64>().unwrap_or(0),
+            summary: f[4].into(),
+        });
     }
-    Ok(json!({ "entries": entries }))
+    Ok(HistoryResult { entries })
 }
 
-pub fn search(repo: &Repository, query: &str, max_scan: usize) -> Result<Value> {
+pub fn search(repo: &Repository, query: &str, max_scan: usize) -> Result<SearchResult> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return Ok(json!({ "ids": [] }));
+        return Ok(SearchResult { ids: vec![] });
     }
     let is_hex = q.chars().all(|c| c.is_ascii_hexdigit()) && q.len() >= 4;
     let mut walk = repo.revwalk()?;
@@ -112,5 +151,5 @@ pub fn search(repo: &Repository, query: &str, max_scan: usize) -> Result<Value> 
             }
         }
     }
-    Ok(json!({ "ids": ids }))
+    Ok(SearchResult { ids })
 }

@@ -150,7 +150,7 @@ struct CloneSheet: View {
         error = nil
         Task {
             do {
-                let info: RepoInfo = try await Core.call("repo.clone", ["url": url, "dest": dest])
+                let info = try await Core.call { [url] in try readRepoClone(url: url, dest: dest) }
                 done(info.path)
             } catch { self.error = error.localizedDescription }
             working = false
@@ -184,10 +184,8 @@ struct InitSheet: View {
                 Button("Create") {
                     Task {
                         do {
-                            var params: [String: Any] = ["path": dir]
                             let branch = Prefs.defaultBranchName.trimmingCharacters(in: .whitespaces)
-                            if !branch.isEmpty { params["default_branch"] = branch }
-                            let info: RepoInfo = try await Core.call("repo.init", params)
+                            let info = try await Core.call { [dir] in try readRepoInit(path: dir, defaultBranch: branch.isEmpty ? nil : branch) }
                             done(info.path)
                         } catch { self.error = error.localizedDescription }
                     }

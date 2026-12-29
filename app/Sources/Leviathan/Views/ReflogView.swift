@@ -1,21 +1,8 @@
 import SwiftUI
 
-private struct ReflogResult: Decodable {
-    let entries: [ReflogEntry]
-    let total: Int
-}
-
-private struct ReflogEntry: Decodable, Identifiable {
-    let index: Int
-    let target: String
-    let previous: String?
-    let message: String
-    let actor: String
-    let timestamp: TimeInterval
-    let available: Bool
-    let unreachable: Bool
-    var id: Int { index }
-    var date: Date { Date(timeIntervalSince1970: timestamp) }
+extension ReflogEntry: Identifiable {
+    public var id: Int { Int(index) }
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(timestamp)) }
 
     // Only the start of a HEAD rebase reliably points back to the original tip.
     var recovery: String? {
@@ -70,10 +57,10 @@ struct ReflogView: View {
                     List(selection: $selection) {
                         ForEach(result.entries) { entry in
                             row(entry)
-                                .tag(entry.index)
+                                .tag(entry.id)
                                 .contextMenu { actions(entry) }
                         }
-                        if result.total > result.entries.count {
+                        if result.total > UInt64(result.entries.count) {
                             Button("Load More") {
                                 store.reflogLimit += 500
                                 store.reflogRevision += 1
@@ -96,12 +83,12 @@ struct ReflogView: View {
         .task(id: store.reflogRevision) {
             failure = nil
             do {
-                let log: ReflogResult = try await Core.call("reflog", [
-                    "path": store.path, "ref": ref, "limit": store.reflogLimit
-                ])
+                let log = try await Core.call { [path = store.path, ref, limit = store.reflogLimit] in
+                    try readReflog(path: path, refName: ref, limit: UInt64(limit))
+                }
                 guard !Task.isCancelled else { return }
-                if let selection, let old = result?.entries.first(where: { $0.index == selection }),
-                   log.entries.first(where: { $0.index == selection })?.target != old.target {
+                if let selection, let old = result?.entries.first(where: { $0.id == selection }),
+                   log.entries.first(where: { $0.id == selection })?.target != old.target {
                     self.selection = nil
                 }
                 rewritten = Set(log.entries.compactMap { entry in
@@ -223,7 +210,7 @@ private struct RestoreFilesView: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Restore Selected") {
-                    store.act("reflog.restore", ["id": entry.target, "files": Array(selected)],
+                    store.act(.reflogRestore(id: entry.target, files: Array(selected)),
                               label: "Restore files", success: "Restored \(selected.count) files")
                     dismiss()
                 }
@@ -233,7 +220,7 @@ private struct RestoreFilesView: View {
         .padding(20)
         .frame(width: 480, height: 380)
         .task {
-            do { files = try await Core.call("reflog.files", ["path": store.path, "id": entry.target]) }
+            do { files = try await Core.call { [path = store.path, id = entry.target] in try readReflogFiles(path: path, id: id) } }
             catch { failure = error.localizedDescription }
         }
     }

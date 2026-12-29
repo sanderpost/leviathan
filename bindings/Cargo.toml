@@ -1,0 +1,29 @@
+[package]
+name = "leviathan-bindings"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[[bin]]
+name = "bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["generator"]
+
+[features]
+generator = ["uniffi/cli"]
+
+[dependencies]
+leviathan-core = { path = "../core" }
+uniffi = "=0.29.4"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = false
+
+[profile.release.build-override]
+strip = false

@@ -177,7 +177,7 @@ struct CreatePRSheet: View {
             base = await store.defaultBase()
             if title.isEmpty {
                 title = store.headRow?.summary ?? branch
-                if let d: CommitDetail = try? await Core.call("commit.detail", ["path": store.path, "id": store.headID ?? ""]) { bodyText = d.body }
+                if let id = store.headID, let d = try? await Core.call({ [path = store.path] in try readCommitDetail(path: path, id: id) }) { bodyText = d.body }
             }
         }
     }
@@ -261,7 +261,7 @@ struct SubmoduleSection: View {
 
 struct LFSSection: View {
     let store: RepoStore
-    let info: LFSInfo
+    let info: LfsInfo
     @AppStorage("sidebarExpanded.lfs") private var expanded = false
 
     var body: some View {
@@ -275,11 +275,11 @@ struct LFSSection: View {
                 Menu {
                     Button("Track Pattern…") { store.lfsTrack() }
                     Divider()
-                    Button("Pull LFS Objects") { store.lfsOp("pull") }
-                    Button("Fetch LFS Objects") { store.lfsOp("fetch") }
-                    Button("Prune Old Objects") { store.lfsOp("prune") }
+                    Button("Pull LFS Objects") { store.act(.lfsPull, label: "LFS pull") }
+                    Button("Fetch LFS Objects") { store.act(.lfsFetch, label: "LFS fetch") }
+                    Button("Prune Old Objects") { store.act(.lfsPrune, label: "LFS prune") }
                     Divider()
-                    Button("Install LFS Hooks in This Repo") { store.lfsOp("install") }
+                    Button("Install LFS Hooks in This Repo") { store.act(.lfsInstall, label: "Install LFS hooks") }
                 } label: { Image(systemName: "ellipsis.circle").font(.system(size: 10)) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
@@ -307,7 +307,7 @@ struct LFSSection: View {
                     Text("\(info.files.count) LFS file\(info.files.count == 1 ? "" : "s")" + (missing > 0 ? " · \(missing) not downloaded" : ""))
                         .font(.caption).foregroundStyle(missing > 0 ? Palette.modified : .secondary)
                     Spacer()
-                    if missing > 0 { Button("Pull") { store.lfsOp("pull") }.controlSize(.mini) }
+                    if missing > 0 { Button("Pull") { store.act(.lfsPull, label: "LFS pull") }.controlSize(.mini) }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 4)
