@@ -76,6 +76,134 @@ struct GraphLayout {
         case .sha: shaWidth
         }
     }
+
+    /// Left edge of the selection highlight: GitKraken starts the streak at the
+    /// commit-node center, with the node itself forming the rounded cap.
+    func selectionHighlightStartX(in size: CGSize, nodeColumn: UInt64?) -> CGFloat? {
+        guard showGraph, let nodeColumn else { return nil }
+        let gear: CGFloat = 24
+        let fixed = columns.reduce(CGFloat(0)) { $0 + (width(for: $1) ?? 0) }
+        let messageWidth = max(0, size.width - fixed - gear)
+        var x: CGFloat = 0
+        for col in columns {
+            if col == .graph { return x + metrics.laneX(nodeColumn) }
+            x += col == .message ? messageWidth : (width(for: col) ?? 0)
+        }
+        return nil
+    }
+
+    /// Selection highlight covers every visible column except BRANCH / TAG,
+    /// and begins at the commit node when the graph column is visible.
+    func selectionHighlightRects(in size: CGSize, nodeColumn: UInt64?) -> [CGRect] {
+        let gear: CGFloat = 24
+        let fixed = columns.reduce(CGFloat(0)) { $0 + (width(for: $1) ?? 0) }
+        let messageWidth = max(0, size.width - fixed - gear)
+        func colWidth(_ col: GraphColumnID) -> CGFloat {
+            col == .message ? messageWidth : (width(for: col) ?? 0)
+        }
+        var rects: [CGRect] = []
+        var x: CGFloat = 0
+        var spanStart: CGFloat?
+        func closeSpan(at end: CGFloat) {
+            if let start = spanStart, end > start {
+                rects.append(CGRect(x: start, y: 0, width: end - start, height: size.height))
+            }
+            spanStart = nil
+        }
+        for col in columns {
+            if col == .refs {
+                closeSpan(at: x)
+            } else if spanStart == nil {
+                spanStart = x
+            }
+            x += colWidth(col)
+        }
+        if spanStart == nil { spanStart = x }
+        closeSpan(at: x + gear)
+
+        guard let startX = selectionHighlightStartX(in: size, nodeColumn: nodeColumn) else { return rects }
+        var graphX: CGFloat = 0
+        for col in columns {
+            if col == .graph { break }
+            graphX += colWidth(col)
+        }
+        let graphMaxX = graphX + graphWidth
+        return rects.compactMap { r in
+            if r.maxX <= graphX || r.minX >= graphMaxX { return r }
+            let start = max(r.minX, startX)
+            guard start < r.maxX else { return nil }
+            return CGRect(x: start, y: r.minY, width: r.maxX - start, height: r.height)
+        }
+    }
+}
+
+private struct GraphSelectionShape: View {
+    @Environment(\.appColors) private var colors
+    let layout: GraphLayout
+    let nodeColumn: UInt64?
+    let fill: Bool
+    let stroke: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let rects = layout.selectionHighlightRects(in: geo.size, nodeColumn: nodeColumn)
+            let startX = layout.selectionHighlightStartX(in: geo.size, nodeColumn: nodeColumn)
+            let radius = layout.metrics.nodeRadius
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(rects.enumerated()), id: \.offset) { _, r in
+                    let roundLeading = startX.map { abs(r.minX - $0) < 0.5 } ?? false
+                    let shape = UnevenRoundedRectangle(
+                        topLeadingRadius: roundLeading ? radius : 0,
+                        bottomLeadingRadius: roundLeading ? radius : 0
+                    )
+                    if fill {
+                        shape
+                            .fill(Color.accentColor.opacity(0.16))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                    }
+                    if stroke {
+                        shape
+                            .strokeBorder(Color.accentColor, lineWidth: colors.highContrast ? 2 : 1)
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct GraphRowHighlight: ViewModifier {
+    @Environment(\.appColors) private var colors
+    let selected: Bool
+    let layout: GraphLayout
+    let nodeColumn: UInt64?
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if selected {
+                    GraphSelectionShape(layout: layout, nodeColumn: nodeColumn, fill: true, stroke: false)
+                } else if hovering {
+                    Color.primary.opacity(colors.highContrast ? 0.12 : 0.05)
+                }
+            }
+            .overlay {
+                if selected {
+                    GraphSelectionShape(layout: layout, nodeColumn: nodeColumn, fill: false, stroke: true)
+                }
+            }
+            .onHover { hovering = $0 }
+    }
+}
+
+private extension View {
+    func graphRowHighlight(selected: Bool, layout: GraphLayout, nodeColumn: UInt64?) -> some View {
+        modifier(GraphRowHighlight(selected: selected, layout: layout, nodeColumn: nodeColumn))
+    }
 }
 
 struct GraphView: View {
@@ -454,7 +582,7 @@ struct WIPRow: View {
         }
         .overlay(alignment: .bottom) { Rectangle().fill(colors.separator).frame(height: 1) }
         .contentShape(Rectangle())
-        .rowHighlight(selected: selected)
+        .graphRowHighlight(selected: selected, layout: layout, nodeColumn: column)
         .onTapGesture { store.selectWIP() }
     }
 }
@@ -504,7 +632,7 @@ struct CommitRow: View {
             }
         }
         .overlay(alignment: .bottom) { Rectangle().fill(colors.separator).frame(height: 1).allowsHitTesting(false) }
-        .rowHighlight(selected: selected)
+        .graphRowHighlight(selected: selected, layout: layout, nodeColumn: row.column)
         .zIndex(refsExpanded ? 100 : 0)
     }
 

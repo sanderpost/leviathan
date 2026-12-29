@@ -718,7 +718,7 @@ final class RepoStore {
             self.commitSummary = ""
             self.commitBody = ""
             self.amend = false
-            if self.status?.isDirty == false, let first = self.rows.first { self.selectCommit(first.id) }
+            if let id = self.status?.headId { self.jumpToCommit(id) }
             if andPush { self.push() }
         }
     }
