@@ -253,6 +253,7 @@ impl Repo {
         let commit_label = if self.amend { "Amend Commit".to_string() }
             else if staged == 0 { "Stage changes to commit".to_string() }
             else { format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" }) };
+        let dirty = self.dirty();
         col().p_3().gap_2().flex_none().border_t_1().border_color(rgb(LINE())).bg(rgb(PANEL()))
             .child(row()
                 .child(label("Commit", TEXT()).font_weight(FontWeight::SEMIBOLD).flex_1())
@@ -275,6 +276,8 @@ impl Repo {
                 .child(label(format!("{}", 72i32 - len as i32), if len > 72 { REMOVED() } else { DIM() }).flex_none().text_xs()))
             .child(Input::new(&self.description).h(px(70.)))
             .child(row().gap_2()
+                .when(dirty, |s| s.child(button(cx, "Reset", |s, w, cx| s.reset_worktree(w, cx))
+                    .text_color(rgb(REMOVED()))))
                 .child(button(cx, commit_label, |s, w, cx| s.commit(false, w, cx))
                     .bg(rgb(if can { mix(SURFACE(), ADDED(), 0.55) } else { HOVER() })).flex_1()
                     .when(!can, |s| s.opacity(0.55)))
@@ -435,7 +438,7 @@ impl Repo {
                 let branch = st.branch.clone().unwrap_or_else(|| "detached HEAD".into());
                 return panel
                     .child(row().flex_none().h(px(36.)).px_2().gap_2().border_b_1().border_color(rgb(LINE()))
-                        .child(icon_button(cx, "discard-all", "icons/trash-2.svg", "Discard all changes", |s, w, cx| s.run("Discard all", Git::DiscardAll, w, cx)))
+                        .when(changes > 0, |s| s.child(icon_button(cx, "discard-all", "icons/trash-2.svg", "Discard all changes", |s, w, cx| s.reset_worktree(w, cx))))
                         .child(label(format!("{changes} file change{} on", if changes == 1 { "" } else { "s" }), DIM()).text_xs())
                         .child(pill(branch, lane(0), true)))
                     .child(row().flex_none().h(px(32.)).px_2().gap_2().border_b_1().border_color(rgb(LINE()))

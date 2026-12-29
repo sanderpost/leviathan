@@ -97,6 +97,9 @@ pub struct Repo {
     hovered_refs: Option<String>,
     layout: crate::columns::GraphLayout,
     resize: Option<(crate::columns::GraphCol, f32, f32)>,
+    column_settings_open: bool,
+    reset_confirm: Option<usize>,
+    reset_focus: FocusHandle,
     demo_applied: bool,
     jump_head_pending: bool,
     summary: Entity<InputState>,
@@ -132,17 +135,33 @@ impl Repo {
             split: false, ignore: false, full: false, highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
-            hovered_refs: None, layout: crate::columns::load(), resize: None,
+            hovered_refs: None, layout: crate::columns::load(), resize: None, column_settings_open: false,
+            reset_confirm: None, reset_focus: cx.focus_handle(),
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
         };
         let prefs = crate::prefs::get();
         this.highlight = prefs.highlight;
-        this.compact = prefs.compact;
+        this.compact = if this.layout.compact { true } else { prefs.compact };
+        this.layout.compact = this.compact;
         this.watch(w, cx);
         this.auto_fetch(w, cx);
         this.refresh(w, cx);
+        let repo = cx.entity().downgrade();
+        let handle = w.window_handle();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle { return; }
+            let Some(repo) = repo.upgrade() else { return };
+            repo.update(cx, |this, cx| {
+                if this.reset_confirm.is_none() { return; }
+                if !matches!(event.keystroke.key.as_str(), "enter" | "escape") { return; }
+                this.reset_confirm = None;
+                this.focus.focus(window);
+                cx.notify();
+                cx.stop_propagation();
+            });
+        }).detach();
         this
     }
 
@@ -311,6 +330,18 @@ impl Repo {
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let main = matches!(self.screen, Screen::Main);
+        if self.reset_confirm.is_some() {
+            match k.key.as_str() {
+                "escape" | "enter" => {
+                    self.reset_confirm = None;
+                    self.focus.focus(w);
+                }
+                _ => return,
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         match (k.modifiers.secondary(), k.key.as_str()) {
             (_, "escape") => self.back(w),
             (true, "r") => self.refresh(w, cx),
@@ -448,6 +479,7 @@ impl Repo {
         let Some(data) = &self.data else { return };
         for row in data.graph.rows.iter().take(120) {
             let email = row.email.clone();
+            if crate::avatars::is_bot(&row.author, &email) { continue; }
             if crate::avatars::cached(&email).is_some() || !crate::avatars::take_pending(&email) { continue; }
             let fetch_email = email.clone();
             let job = cx.background_executor().spawn(async move { crate::avatars::fetch(&fetch_email) });
@@ -491,6 +523,9 @@ impl Render for Repo {
         }
         if matches!(self.screen, Screen::Form(_) | Screen::Menu(_)) {
             root = root.child(self.sheet_overlay(cx));
+        }
+        if let Some(count) = self.reset_confirm {
+            root = root.child(self.reset_confirm_overlay(count, cx));
         }
         if let Some((message, color)) = &self.notice {
             let full = message.clone();

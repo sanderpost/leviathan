@@ -60,9 +60,11 @@ pub struct GraphLayout {
     pub date: f32,
     pub sha: f32,
     pub show_refs: bool,
+    pub show_graph: bool,
     pub show_author: bool,
     pub show_date: bool,
     pub show_sha: bool,
+    pub compact: bool,
 }
 
 impl Default for GraphLayout {
@@ -70,7 +72,7 @@ impl Default for GraphLayout {
         Self {
             order: GraphCol::DEFAULT_ORDER.to_vec(),
             refs: 190., graph: 0., author: 115., date: 88., sha: 72.,
-            show_refs: true, show_author: true, show_date: false, show_sha: true,
+            show_refs: true, show_graph: true, show_author: true, show_date: false, show_sha: true, compact: false,
         }
     }
 }
@@ -83,7 +85,8 @@ impl GraphLayout {
     pub fn is_visible(&self, col: GraphCol) -> bool {
         match col {
             GraphCol::Refs => self.show_refs,
-            GraphCol::Graph | GraphCol::Message => true,
+            GraphCol::Graph => self.show_graph,
+            GraphCol::Message => true,
             GraphCol::Author => self.show_author,
             GraphCol::Date => self.show_date,
             GraphCol::Sha => self.show_sha,
@@ -104,7 +107,7 @@ impl GraphLayout {
     pub fn set_width(&mut self, col: GraphCol, width: f32) {
         let (min, max) = match col {
             GraphCol::Refs => (80., 420.),
-            GraphCol::Graph => (48., 520.),
+            GraphCol::Graph => (108., 520.),
             GraphCol::Author => (60., 260.),
             GraphCol::Date => (60., 180.),
             GraphCol::Sha => (54., 140.),
@@ -131,6 +134,7 @@ impl GraphLayout {
 
     pub fn reset(&mut self, compact: bool) {
         *self = Self::default();
+        self.compact = compact;
         if compact {
             self.refs = 150.;
             self.author = 90.;
@@ -162,6 +166,8 @@ pub fn load() -> GraphLayout {
             "date" => layout.date = v.trim().parse().unwrap_or(layout.date),
             "sha" => layout.sha = v.trim().parse().unwrap_or(layout.sha),
             "show_refs" => layout.show_refs = v.trim() != "0",
+            "show_graph" => layout.show_graph = v.trim() != "0",
+            "compact" => layout.compact = v.trim() == "1",
             "show_author" => layout.show_author = v.trim() != "0",
             "show_date" => layout.show_date = v.trim() == "1",
             "show_sha" => layout.show_sha = v.trim() != "0",
@@ -176,9 +182,10 @@ pub fn save(layout: &GraphLayout) {
     if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
     let order = layout.order.iter().map(|c| c.id()).collect::<Vec<_>>().join(",");
     let body = format!(
-        "order={order}\nrefs={}\ngraph={}\nauthor={}\ndate={}\nsha={}\nshow_refs={}\nshow_author={}\nshow_date={}\nshow_sha={}\n",
+        "order={order}\nrefs={}\ngraph={}\nauthor={}\ndate={}\nsha={}\nshow_refs={}\nshow_graph={}\nshow_author={}\nshow_date={}\nshow_sha={}\ncompact={}\n",
         layout.refs, layout.graph, layout.author, layout.date, layout.sha,
-        layout.show_refs as u8, layout.show_author as u8, layout.show_date as u8, layout.show_sha as u8,
+        layout.show_refs as u8, layout.show_graph as u8, layout.show_author as u8, layout.show_date as u8, layout.show_sha as u8,
+        layout.compact as u8,
     );
     let _ = fs::write(path, body);
 }
@@ -209,5 +216,24 @@ mod tests {
         assert_eq!(layout.sha, 54.);
         layout.set_width(GraphCol::Refs, 900.);
         assert_eq!(layout.refs, 420.);
+        layout.set_width(GraphCol::Graph, 10.);
+        assert_eq!(layout.graph, 108.);
+        layout.set_width(GraphCol::Graph, 900.);
+        assert_eq!(layout.graph, 520.);
+    }
+
+    #[test]
+    fn reset_restores_visibility_order_and_widths() {
+        let mut layout = GraphLayout::default();
+        layout.show_graph = false;
+        layout.show_sha = false;
+        layout.compact = true;
+        layout.graph = 200.;
+        layout.move_before(GraphCol::Sha, GraphCol::Refs);
+        layout.reset(false);
+        assert!(layout.show_graph && layout.show_refs && layout.show_sha);
+        assert!(!layout.compact);
+        assert_eq!(layout.graph, 0.);
+        assert_eq!(layout.order, GraphCol::DEFAULT_ORDER);
     }
 }

@@ -636,28 +636,35 @@ impl Repo {
     pub(super) fn column_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         let layout = self.layout.clone();
         let mut menu = menu.min_w(px(220.));
-        menu = menu.item(act(repo.clone(), if layout.show_refs { "Hide Branch / Tag" } else { "Show Branch / Tag" }, |s, _, _| {
+        menu = menu.item(act(repo.clone(), "Graph", |s, _, _| {
+            s.layout.show_graph = !s.layout.show_graph; crate::columns::save(&s.layout);
+        }).checked(layout.show_graph));
+        menu = menu.item(act(repo.clone(), "Branch / Tag", |s, _, _| {
             s.layout.show_refs = !s.layout.show_refs; crate::columns::save(&s.layout);
         }).checked(layout.show_refs));
-        menu = menu.item(act(repo.clone(), if layout.show_author { "Hide Author" } else { "Show Author" }, |s, _, _| {
+        menu = menu.item(act(repo.clone(), "Commit Message", |_, _, _| {}).checked(true).disabled(true));
+        menu = menu.item(act(repo.clone(), "Author", |s, _, _| {
             s.layout.show_author = !s.layout.show_author; crate::columns::save(&s.layout);
         }).checked(layout.show_author));
-        menu = menu.item(act(repo.clone(), if layout.show_date { "Hide Date" } else { "Show Date" }, |s, _, _| {
+        menu = menu.item(act(repo.clone(), "Date", |s, _, _| {
             s.layout.show_date = !s.layout.show_date; crate::columns::save(&s.layout);
         }).checked(layout.show_date));
-        menu = menu.item(act(repo.clone(), if layout.show_sha { "Hide SHA" } else { "Show SHA" }, |s, _, _| {
+        menu = menu.item(act(repo.clone(), "SHA", |s, _, _| {
             s.layout.show_sha = !s.layout.show_sha; crate::columns::save(&s.layout);
         }).checked(layout.show_sha));
         menu = menu.separator();
-        menu = menu.item(act(repo.clone(), if self.compact { "Comfortable Graph Column" } else { "Compact Graph Column" }, |s, _, _| {
+        menu = menu.item(act(repo.clone(), "Compact Graph", |s, _, _| {
             s.compact = !s.compact;
+            s.layout.compact = s.compact;
+            crate::columns::save(&s.layout);
+            crate::prefs::update(|p| p.compact = s.compact);
         }).checked(self.compact));
         menu = menu.separator();
-        menu = menu.item(act(repo.clone(), "Reset Columns to Default Layout", |s, _, _| {
-            s.layout.reset(false); s.compact = false; crate::columns::save(&s.layout);
-        }));
-        menu.item(act(repo, "Reset Columns to Compact Layout", |s, _, _| {
-            s.layout.reset(true); s.compact = true; crate::columns::save(&s.layout);
+        menu.item(act(repo, "Reset Columns", |s, _, _| {
+            s.layout.reset(false);
+            s.compact = false;
+            crate::columns::save(&s.layout);
+            crate::prefs::update(|p| p.compact = false);
         }))
     }
 

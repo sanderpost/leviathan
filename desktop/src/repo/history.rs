@@ -73,17 +73,33 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
     });
     let node = px(node_r * 2.);
     let initials = initials(&author);
-    let avatar = (!compact && crate::prefs::get().avatars).then(|| crate::avatars::cached(email)).flatten();
+    let bot = crate::avatars::is_bot(&author, email);
+    let avatar = (!compact && !merge && !stash && !bot && crate::prefs::get().avatars)
+        .then(|| crate::avatars::cached(email)).flatten();
     let mut mark = div().absolute().left(lane_x(column, compact) - node / 2.).top(px(height / 2.) - node / 2.)
-        .size(node).rounded_full()
-        .bg(if merge || stash { rgb(SURFACE()) } else { rgb(color) })
-        .border_2().border_color(rgb(color))
-        .when(merge, |s| s.child(div().m(px(3.)).size(px(node_r)).rounded_full().bg(rgb(SURFACE()))));
-    if let Some(path) = avatar {
-        mark = mark.overflow_hidden().child(img(path).size(node).rounded_full());
-    } else if !compact && !merge && !stash {
-        mark = mark.flex().items_center().justify_center()
-            .child(div().text_color(rgb(NODE_INK())).text_size(px(8.)).font_weight(FontWeight::BOLD).child(initials));
+        .size(node).rounded_full();
+    if merge {
+        // Same clean lane-colour ring the Mac app draws. Avatars stay off merge nodes.
+        let hole = px((node_r - 3.).max(2.) * 2.);
+        mark = mark.bg(rgb(color)).flex().items_center().justify_center()
+            .child(div().size(hole).rounded_full().bg(rgb(SURFACE())));
+    } else if stash {
+        mark = mark.bg(rgb(SURFACE())).border_2().border_color(rgb(color));
+    } else if let Some(path) = avatar {
+        let inner = px((node_r - 1.6).max(2.) * 2.);
+        mark = mark.bg(rgb(color)).flex().items_center().justify_center().child(
+            div().size(inner).rounded_full().overflow_hidden()
+                .child(img(path).size(inner).rounded_full()),
+        );
+    } else {
+        mark = mark.bg(rgb(color)).flex().items_center().justify_center();
+        if !compact {
+            mark = if bot {
+                mark.child(icon("icons/bot.svg", 10., NODE_INK()))
+            } else {
+                mark.child(div().text_color(rgb(NODE_INK())).text_size(px(8.)).font_weight(FontWeight::BOLD).child(initials))
+            };
+        }
     }
     div().relative().flex_none().w(graph_width(width, compact)).h(px(height))
         .child(tracks.size_full())
@@ -467,7 +483,8 @@ impl Repo {
         let color = head.map(|r| lane(r.color)).unwrap_or(lane(0));
         let selected = matches!(self.selection, Selection::Worktree) && self.selected_id.is_none();
         let (height, _, _, _) = metrics(self.compact);
-        let graph_w = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(1), self.compact);
+        let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(1), self.compact);
+        let graph_w = px(self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto)).max(108.));
         let tracks = {
             let compact = self.compact;
             canvas(|_, _, _| (), move |bounds, _, w, _| {
@@ -484,11 +501,11 @@ impl Repo {
         if !st.staged.is_empty() { counts = counts.child(label(format!("{}", st.staged.len()), ADDED()).text_xs()); }
         if !st.conflicted.is_empty() { counts = counts.child(label(format!("{}", st.conflicted.len()), REMOVED()).text_xs()); }
         row().id("wip-row").h(px(height)).w_full().cursor_pointer()
-            .child(div().w(px(self.layout.refs)).flex_none())
-            .child(div().relative().w(graph_w).h(px(height)).flex_none()
+            .when(self.layout.show_refs, |s| s.child(div().w(px(self.layout.refs)).flex_none()))
+            .when(self.layout.show_graph, |s| s.child(div().relative().w(graph_w).h(px(height)).flex_none().overflow_hidden()
                 .child(tracks.size_full())
                 .child(div().absolute().left(lane_x(column, self.compact) - px(7.)).top(px(height / 2. - 7.))
-                    .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE()))))
+                    .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE())))))
             .child(counts.flex_1())
             .when(selected, |s| s.bg(rgb(wip_selection_fill())).border_1().border_color(rgb(ACCENT())))
             .when(!selected, |s| s.hover(|s| s.bg(rgb(HOVER()))))
@@ -563,8 +580,8 @@ impl Repo {
             GraphCol::Refs => self.ref_pills(r, cx).into_any_element(),
             GraphCol::Graph => {
                 let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
-                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
-                div().w(px(width)).flex_none().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email)).into_any_element()
+                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto)).max(108.);
+                div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email)).into_any_element()
             }
             GraphCol::Author => label(r.author.clone(), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { DIM() }).text_xs().w(px(self.layout.author)).flex_none().px_2().into_any_element(),
             GraphCol::Message => label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).flex_1().px_2().into_any_element(),
@@ -616,22 +633,83 @@ impl Repo {
         with_menu(line, move |menu, _, cx| entity.read(cx).commit_menu(menu, id.clone(), entity.clone())).into_any_element()
     }
 
+    fn column_settings_menu(&self, auto_graph: f32, cx: &Context<Self>) -> impl IntoElement {
+        let graph_w = self.layout.width(GraphCol::Graph, auto_graph).unwrap_or(auto_graph).max(108.);
+        let left = (if self.layout.show_refs { self.layout.refs } else { 0. }) + graph_w - 190.;
+        let item = |id: &'static str, title: &'static str, checked: bool, enabled: bool, click: fn(&mut Repo)| {
+            row().id(id).h(px(24.)).px_2().gap_2().items_center()
+                .when(enabled, |s| s.cursor_pointer().hover(|s| s.bg(rgb(HOVER()))))
+                .when(!enabled, |s| s.opacity(0.55))
+                .child(label(if checked { "✓" } else { " " }, ACCENT()).w(px(12.)).text_xs())
+                .child(label(title, TEXT()).text_xs())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if enabled { click(s); }
+                    columns::save(&s.layout);
+                    cx.notify();
+                }))
+        };
+        deferred(div().absolute().top(px(HEADER_HEIGHT + 2.)).left(px(left.max(8.))).occlude()
+            .w(px(190.)).py_1().rounded_md().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+            .child(item("col-graph", "Graph", self.layout.show_graph, true, |s| s.layout.show_graph = !s.layout.show_graph))
+            .child(item("col-refs", "Branch / Tag", self.layout.show_refs, true, |s| s.layout.show_refs = !s.layout.show_refs))
+            .child(item("col-message", "Commit Message", true, false, |_| {}))
+            .child(item("col-author", "Author", self.layout.show_author, true, |s| s.layout.show_author = !s.layout.show_author))
+            .child(item("col-date", "Date", self.layout.show_date, true, |s| s.layout.show_date = !s.layout.show_date))
+            .child(item("col-sha", "SHA", self.layout.show_sha, true, |s| s.layout.show_sha = !s.layout.show_sha))
+            .child(div().h(px(1.)).bg(rgb(LINE())).my_1())
+            .child(item("col-compact", "Compact Graph", self.compact, true, |s| {
+                s.compact = !s.compact;
+                s.layout.compact = s.compact;
+                crate::prefs::update(|p| p.compact = s.compact);
+            }))
+            .child(div().h(px(1.)).bg(rgb(LINE())).my_1())
+            .child(row().id("col-reset").h(px(24.)).px_2().items_center().cursor_pointer()
+                .hover(|s| s.bg(rgb(HOVER())))
+                .child(label("Reset Columns", TEXT()).text_xs())
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.layout.reset(false);
+                    s.compact = false;
+                    s.column_settings_open = false;
+                    columns::save(&s.layout);
+                    crate::prefs::update(|p| p.compact = false);
+                    cx.notify();
+                }))))
+        .with_priority(3)
+    }
+
     fn header_cell(&self, col: GraphCol, auto_graph: f32, cx: &Context<Self>) -> AnyElement {
-        let width = self.layout.width(col, auto_graph);
+        let width = self.layout.width(col, auto_graph).map(|width| {
+            if col == GraphCol::Graph { width.max(108.) } else { width }
+        });
         let mut cell = row().id(SharedString::from(format!("col:{}", col.id()))).h_full().px_2()
             .cursor_pointer()
-            .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into())))
+            .when(col == GraphCol::Graph, |s| s.on_mouse_down(MouseButton::Left, cx.listener(|repo, _, _, cx| {
+                repo.column_settings_open = !repo.column_settings_open;
+                cx.notify();
+            })))
             .drag_over::<DragCol>(|s, _, _, _| s.bg(rgb(ACTIVE())))
             .on_drop(cx.listener(move |s, drag: &DragCol, _, cx| {
                 s.layout.move_before(drag.0, col);
                 columns::save(&s.layout);
                 cx.notify();
             }))
-            .child(label(col.title(), DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1());
+            .child(label(col.title(), DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1()
+                .id(SharedString::from(format!("col-drag:{}", col.id())))
+                .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into()))));
+        if col == GraphCol::Graph {
+            cell = cell.child(
+                div().id("graph-column-settings").flex_none().size(px(18.)).rounded_sm()
+                    .flex().items_center().justify_center().cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .child(icon("icons/settings.svg", 12., DIM()))
+                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Graph columns").build(w, cx)),
+            );
+        }
         if let Some(width) = width {
             cell = cell.w(px(width)).flex_none();
             cell = cell.child(div().id(SharedString::from(format!("resize:{}", col.id())))
-                .w(px(5.)).h_full().cursor_col_resize()
+                .w(px(6.)).h_full().flex_none().cursor_col_resize()
+                .hover(|s| s.bg(rgb(ACCENT())))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                     s.resize = Some((col, f32::from(e.position.x), width));
                     cx.stop_propagation();
@@ -663,7 +741,16 @@ impl Repo {
         }
         let entity = cx.entity();
         let header = with_menu(header, move |menu, _, cx| entity.read(cx).column_menu(menu, entity.clone()));
-        col().flex_1().overflow_hidden().bg(rgb(SURFACE()))
+        col().relative().flex_1().overflow_hidden().bg(rgb(SURFACE()))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some((col, start_x, start_w)) = s.resize {
+                    s.layout.set_width(col, start_w + f32::from(e.position.x) - start_x);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| {
+                if s.resize.take().is_some() { columns::save(&s.layout); }
+            }))
             .when(self.results.is_some(), |s| s.child(bar().child(label(format!("{count} matching commits"), ACCENT()).flex_1())
                 .child(button(cx, "Clear search", |s, w, cx| {
                     s.results = None;
@@ -671,6 +758,7 @@ impl Repo {
                     s.focus.focus(w);
                 }))))
             .child(header)
+            .when(self.column_settings_open, |s| s.child(self.column_settings_menu(auto_graph, cx)))
             .when(count == 0, |s| s.child(label("No commits to display", DIM()).p_4()))
             .child(uniform_list("graph", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                 range.map(|i| s.graph_row(i, cx)).collect::<Vec<_>>()
