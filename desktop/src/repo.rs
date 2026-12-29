@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 use leviathan_core::{
     action::Action as Git, diff, error::{Error, Result}, graph, insight, journal::Journal,
-    ops, refs, status, worktree,
+    ops, refs, status, upstream, worktree,
 };
 use std::collections::HashSet;
 use notify::{RecursiveMode, Watcher};
@@ -416,6 +416,11 @@ impl Repo {
                 }
             }
             "light" => crate::theme::set_theme(crate::theme::ThemeKind::Light),
+            "upstream" => {
+                if let Some(remote) = self.data.as_ref().and_then(|d| d.refs.remote.iter().find(|b| b.name.ends_with("/main")).cloned()) {
+                    self.offer_upstream_sync(remote, w, cx);
+                }
+            }
             _ => {}
         }
     }

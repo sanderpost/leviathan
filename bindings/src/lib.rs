@@ -1,6 +1,6 @@
 //! Swift adapter. The desktop client depends only on leviathan-core.
 use leviathan_core as engine;
-use engine::{conflict, diff, extras, forge, graph, insight, ops, rebase, reflog, refs, status, worktree};
+use engine::{conflict, diff, extras, forge, graph, insight, ops, rebase, reflog, refs, status, upstream, worktree};
 use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
@@ -53,6 +53,11 @@ fn read_status(path: String) -> Result<StatusInfo, GitError> {
 #[uniffi::export]
 fn read_refs(path: String) -> Result<RefsInfo, GitError> {
     Ok(refs::refs(&mut engine::open(&path)?)?.into())
+}
+
+#[uniffi::export]
+fn read_upstream_sync(path: String, remote: String) -> Result<UpstreamSyncPlan, GitError> {
+    Ok(upstream::plan(&engine::open(&path)?, &remote)?.into())
 }
 
 #[uniffi::export]

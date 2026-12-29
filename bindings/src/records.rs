@@ -69,6 +69,10 @@ record!(refs::BranchInfo {
 record!(refs::TagInfo { name: String, target: String, oid: String });
 record!(refs::StashInfo { index: u64, message: String, target: String });
 record!(refs::RemoteInfo { name: String, url: Option<String> });
+record!(upstream::LostCommit { id: String, short_id: String, summary: String });
+record!(upstream::UpstreamSyncPlan {
+    remote: String, local: Option<String>, relation: String, checked_out: bool, dirty: bool, lost: Vec<LostCommit>,
+});
 record!(refs::RefsInfo {
     local: Vec<BranchInfo>, remote: Vec<BranchInfo>, tags: Vec<TagInfo>, stashes: Vec<StashInfo>,
     remotes: Vec<RemoteInfo>, detached: bool,

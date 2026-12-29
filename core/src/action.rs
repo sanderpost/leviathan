@@ -82,6 +82,7 @@ macro_rules! repository_actions {
             LfsInstall,
             PrCreate { title: String, body: String, base: String, draft: bool },
             PrCheckout { number: u64 },
+            UpstreamSync { remote: String, hard: bool, stash: bool },
         }
     };
 }
@@ -217,6 +218,7 @@ impl Action {
             Self::LfsInstall => extras::lfs(&wd()?, &["install", "--local"]),
             Self::PrCreate { title, body, base, draft } => forge::create(&repo, &title, &body, &base, draft),
             Self::PrCheckout { number } => forge::checkout(&repo, number),
+            Self::UpstreamSync { remote, hard, stash } => crate::upstream::sync(&repo, &remote, hard, stash),
         }
     }
 }
