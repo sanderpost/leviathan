@@ -117,7 +117,7 @@ impl Workspace {
                     };
                     this.recent.retain(|p| p != &info.path);
                     this.recent.insert(0, info.path.clone());
-                    this.recent.truncate(25);
+                    this.recent.truncate(15);
                     if let Some(i) = this.tabs.iter().position(|t| t.read(cx).info.path == info.path) {
                         active = Some(i);
                     } else {
@@ -159,29 +159,51 @@ impl Workspace {
     }
 
     fn welcome(&self, cx: &Context<Self>) -> Div {
-        let mut recent = col().id("recent").overflow_y_scroll().flex_1().gap_1();
+        let mut recent = col().id("recent").overflow_y_scroll().flex_1();
+        if self.recent.is_empty() {
+            recent = recent.child(label("Repositories you open appear here.", DIM).px_5().py_2());
+        }
         for (i, path) in self.recent.iter().enumerate() {
             let path = path.clone();
-            recent = recent.child(row().id(i).flex_none()
-                .child(label(path.clone(), TEXT).flex_1().cursor_pointer().id("open")
-                    .hover(|s| s.text_color(rgb(BLUE)))
-                    .on_click(cx.listener(move |this, _, w, cx| this.open(vec![Open::Discover(path.clone())], w, cx))))
-                .child(button(cx, "×", move |this, _, cx| {
+            let name = file_name(&path).to_string();
+            recent = recent.child(row().id(i).flex_none().px_4().py_2().gap_2().cursor_pointer()
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(icon("icons/folder.svg", 16., lane(0)))
+                .child(col().flex_1().child(label(name, TEXT).font_weight(FontWeight::MEDIUM))
+                    .child(label(path.clone(), DIM).text_xs()))
+                .child(icon_button_sm(cx, ("recent-x", i), gpui_component::IconName::Close.path(), "Remove from recents", move |this, _, cx| {
                     this.recent.remove(i);
                     this.save(cx);
-                })));
+                }))
+                .on_click(cx.listener(move |this, _, w, cx| this.open(vec![Open::Discover(path.clone())], w, cx))));
         }
-        col().items_center().flex_1().p_8().child(col().w(px(640.)).h_full().gap_3()
-            .child(label("Leviathan", TEXT).text_3xl().font_weight(FontWeight::BOLD))
-            .child(label("REPOSITORY  /  DESTINATION", DIM).text_xs())
-            .child(row().child(Input::new(&self.path))
-                .child(button(cx, "Browse…", |this, w, cx| this.browse(false, w, cx)))
-                .child(button(cx, "Open", |this, w, cx| this.submit(0, w, cx)).text_color(rgb(BLUE))))
-            .child(row().child(Input::new(&self.remote))
-                .child(button(cx, "Clone here", |this, w, cx| this.submit(1, w, cx))))
-            .child(row().child(Input::new(&self.branch))
-                .child(button(cx, "Initialize here", |this, w, cx| this.submit(2, w, cx))))
-            .child(heading("RECENT REPOSITORIES")).child(recent))
+
+        let action = |icon_path: &'static str, title: &'static str, subtitle: &'static str, click: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            row().id(title).w(px(360.)).px_3().py_3().gap_3().rounded_lg().cursor_pointer()
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(icon(icon_path, 22., ACCENT))
+                .child(col().child(label(title, TEXT).font_weight(FontWeight::SEMIBOLD)).child(label(subtitle, DIM).text_sm()))
+                .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+        };
+
+        div().flex().flex_1().min_h_0().bg(rgb(SURFACE))
+            .child(col().flex_1().justify_center().px_12().gap_3()
+                .child(div().text_color(rgb(TEXT)).text_3xl().font_weight(FontWeight::BOLD).child("Leviathan"))
+                .child(label("A fast, native Git client.", DIM).text_lg())
+                .child(action("icons/folder.svg", "Open a repository", "Browse to a folder on this computer", |this, w, cx| this.browse(true, w, cx)))
+                .child(col().w(px(360.)).gap_2().mt_2()
+                    .child(label("CLONE", DIM).text_xs().font_weight(FontWeight::SEMIBOLD))
+                    .child(Input::new(&self.remote))
+                    .child(row().child(Input::new(&self.path).flex_1())
+                        .child(button(cx, "Browse…", |this, w, cx| this.browse(false, w, cx)))
+                        .child(button(cx, "Clone", |this, w, cx| this.submit(1, w, cx))))
+                    .child(row().child(Input::new(&self.branch).flex_1())
+                        .child(button(cx, "Initialize", |this, w, cx| this.submit(2, w, cx)))
+                        .child(button(cx, "Open path", |this, w, cx| this.submit(0, w, cx))))))
+            .child(div().w(px(1.)).bg(rgb(LINE)))
+            .child(col().w(px(380.)).bg(rgb(PANEL))
+                .child(label("Recent", TEXT).font_weight(FontWeight::SEMIBOLD).px_5().py_4())
+                .child(recent))
     }
 
     fn submit(&mut self, kind: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -201,16 +223,25 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tabs = row().id("tabs").overflow_x_scroll().flex_1();
+        let mut tabs = row().id("tabs").overflow_x_scroll().flex_1().h_full();
         for (i, tab) in self.tabs.iter().enumerate() {
             let active = self.active == Some(i);
-            tabs = tabs.child(row().id(i).flex_none().rounded_md()
-                .when(active, |s| s.bg(rgb(ACTIVE)))
-                .child(button(cx, tab.read(cx).info.name.clone(), move |this, w, cx| this.select(Some(i), w, cx))
-                    .bg(transparent_black()).when(active, |s| s.text_color(rgb(BLUE))))
-                .child(icon_button_sm(cx, ("close-tab", i), gpui_component::IconName::Close.path(), "Close tab", move |this, w, cx| this.close(i, w, cx))));
+            let repo = tab.read(cx);
+            let name = repo.info.name.clone();
+            let branch = repo.data_branch();
+            tabs = tabs.child(row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
+                .cursor_pointer()
+                .when(active, |s| s.bg(rgb(SURFACE)))
+                .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER))))
+                .border_r_1().border_color(rgb(LINE))
+                .child(icon("icons/git-branch.svg", 11., if active { ACCENT } else { DIM }))
+                .child(label(name, if active { TEXT } else { DIM }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
+                .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED).text_xs().max_w(px(90.)))))
+                .child(icon_button_sm(cx, ("close-tab", i), "icons/x.svg", "Close tab", move |this, w, cx| this.close(i, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)))
+                .when(active, |s| s.border_t_2().border_color(rgb(ACCENT))));
         }
-        col().size_full().track_focus(&self.focus).bg(rgb(BG)).text_color(rgb(TEXT)).text_sm()
+        col().size_full().track_focus(&self.focus).bg(rgb(SURFACE)).text_color(rgb(TEXT)).text_sm().font_family(ui_font())
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
                 if !ev.keystroke.modifiers.secondary() { return; }
                 match ev.keystroke.key.as_str() {
@@ -224,9 +255,13 @@ impl Render for Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(bar().child(label("LEVIATHAN", BLUE).font_weight(FontWeight::BOLD).mx_2())
-                .child(tabs).child(icon_text_button(cx, "add-repo", gpui_component::IconName::Plus.path(), "Repository", "Open, clone, or initialize a repository", |this, w, cx| this.select(None, w, cx))))
-            .when(self.opening, |s| s.child(label("Opening repositories…", BLUE).p_2()))
+            .child(row().flex_none().h(px(TAB_HEIGHT)).bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
+                .child(icon_button(cx, "open-folder", "icons/folder.svg", "Open repository", |this, w, cx| this.browse(true, w, cx)))
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                .child(tabs)
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx))))
+            .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT).px_3().py_1()))
             .when_some(self.error.clone(), |s, e| s.child(bar().child(label(e, RED).flex_1())
                 .child(button(cx, "Dismiss", |this, _, _| this.error = None))))
             .child(match self.active {
