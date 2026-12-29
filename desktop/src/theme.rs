@@ -1,41 +1,165 @@
+#![allow(non_snake_case)]
 //! Design tokens matching the Leviathan SwiftUI macOS app (`Theme.swift`).
-//! Dark values are the default; the Mac app's dark surface/panel/accent are the
-//! primary visual target for the GPUI client.
+//! Dark values are the default; light and high-contrast palettes share the same
+//! token names so the rest of the client can switch themes at runtime.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Window / graph surface (`AppColors.surface` dark).
-pub const SURFACE: u32 = 0x18181a;
+pub const SURFACE_DARK: u32 = 0x18181a;
 /// Sidebar, tab bar, inspector chrome (`AppColors.panel` dark).
-pub const PANEL: u32 = 0x121212;
-/// Hairline separators (~8% white on dark).
-pub const LINE: u32 = 0x2a2a2c;
-/// Hover wash.
-pub const HOVER: u32 = 0x242426;
-/// Selected row / control fill (accent at ~16% over surface).
-pub const ACTIVE: u32 = 0x2a2438;
-/// Primary text.
-pub const TEXT: u32 = 0xf4f4f5;
-/// Secondary text.
-pub const DIM: u32 = 0xa1a1aa;
-/// Tertiary / muted.
-pub const MUTED: u32 = 0x71717a;
-/// Lavender accent (`AppAccent.lavender` dark).
-pub const ACCENT: u32 = 0xc4b5fd;
-/// Accent used as a solid button fill.
-pub const ACCENT_DIM: u32 = 0x6d28d9;
-pub const ADDED: u32 = 0x4dbf66;
-pub const REMOVED: u32 = 0xe65454;
-pub const MODIFIED: u32 = 0xf2a633;
-pub const RENAMED: u32 = 0x5999f2;
-pub const ADDED_BG: u32 = 0x1a2e22;
-pub const REMOVED_BG: u32 = 0x2e1a1a;
-pub const HUNK_BG: u32 = 0x221e2e;
-pub const WHITE: u32 = 0xffffff;
-pub const NODE_INK: u32 = 0x18181a;
+pub const PANEL_DARK: u32 = 0x121212;
 
-/// Graph lane colours (`Palette.lanes`).
-pub const LANES: [u32; 8] = [
-    0x1cbcdb, 0xed549e, 0xfaba29, 0x59cc6b, 0x9e73f5, 0xfa853d, 0x4d85fa, 0xeb4d4d,
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeKind {
+    Dark,
+    DarkHighContrast,
+    Light,
+    LightHighContrast,
+}
+
+impl ThemeKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "dark_hc" => Self::DarkHighContrast,
+            "light" => Self::Light,
+            "light_hc" => Self::LightHighContrast,
+            _ => Self::Dark,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::DarkHighContrast => "dark_hc",
+            Self::Light => "light",
+            Self::LightHighContrast => "light_hc",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::DarkHighContrast => "Dark - High Contrast",
+            Self::Light => "Light",
+            Self::LightHighContrast => "Light - High Contrast",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::DarkHighContrast)
+    }
+
+    pub fn is_high_contrast(self) -> bool {
+        matches!(self, Self::DarkHighContrast | Self::LightHighContrast)
+    }
+
+    pub const ALL: [Self; 4] = [Self::Dark, Self::DarkHighContrast, Self::Light, Self::LightHighContrast];
+}
+
+#[derive(Clone, Copy)]
+struct Tokens {
+    surface: u32,
+    panel: u32,
+    line: u32,
+    hover: u32,
+    active: u32,
+    text: u32,
+    dim: u32,
+    muted: u32,
+    accent: u32,
+    accent_dim: u32,
+    added: u32,
+    removed: u32,
+    modified: u32,
+    renamed: u32,
+    added_bg: u32,
+    removed_bg: u32,
+    hunk_bg: u32,
+    node_ink: u32,
+    lanes: [u32; 8],
+}
+
+const DARK: Tokens = Tokens {
+    surface: 0x18181a, panel: 0x121212, line: 0x2a2a2c, hover: 0x242426, active: 0x2a2438,
+    text: 0xf4f4f5, dim: 0xa1a1aa, muted: 0x71717a, accent: 0xc4b5fd, accent_dim: 0x6d28d9,
+    added: 0x4dbf66, removed: 0xe65454, modified: 0xf2a633, renamed: 0x5999f2,
+    added_bg: 0x1a2e22, removed_bg: 0x2e1a1a, hunk_bg: 0x221e2e, node_ink: 0x18181a,
+    lanes: [0x1cbcdb, 0xed549e, 0xfaba29, 0x59cc6b, 0x9e73f5, 0xfa853d, 0x4d85fa, 0xeb4d4d],
+};
+
+const DARK_HC: Tokens = Tokens {
+    surface: 0x000000, panel: 0x27272a, line: 0x6b6b70, hover: 0x3f3f46, active: 0x3b3358,
+    text: 0xffffff, dim: 0xe4e4e7, muted: 0xd4d4d8, accent: 0xd8ccff, accent_dim: 0x7c3aed,
+    added: 0x3ee06a, removed: 0xff5a5a, modified: 0xffc14d, renamed: 0x6eb0ff,
+    added_bg: 0x0d3b1c, removed_bg: 0x3b0d0d, hunk_bg: 0x2a2440, node_ink: 0x000000,
+    lanes: [0x00d9ff, 0xff47ad, 0xffcc0d, 0x40e661, 0xb880ff, 0xff8f24, 0x4799ff, 0xff4d4d],
+};
+
+const LIGHT: Tokens = Tokens {
+    surface: 0xffffff, panel: 0xf7f7f8, line: 0xe4e4e7, hover: 0xeeeef0, active: 0xefeafc,
+    text: 0x18181b, dim: 0x52525b, muted: 0x71717a, accent: 0x6d28d9, accent_dim: 0x5b21b6,
+    added: 0x15803d, removed: 0xdc2626, modified: 0xd97706, renamed: 0x2563eb,
+    added_bg: 0xe8f6ec, removed_bg: 0xfdecec, hunk_bg: 0xf3eefe, node_ink: 0xffffff,
+    lanes: [0x1cbcdb, 0xed549e, 0xfaba29, 0x59cc6b, 0x9e73f5, 0xfa853d, 0x4d85fa, 0xeb4d4d],
+};
+
+const LIGHT_HC: Tokens = Tokens {
+    surface: 0xffffff, panel: 0xe4e4e7, line: 0x3f3f46, hover: 0xd4d4d8, active: 0xddd6fe,
+    text: 0x09090b, dim: 0x27272a, muted: 0x3f3f46, accent: 0x5b21b6, accent_dim: 0x4c1d95,
+    added: 0x166534, removed: 0xb91c1c, modified: 0xb45309, renamed: 0x1d4ed8,
+    added_bg: 0xdcfce7, removed_bg: 0xfee2e2, hunk_bg: 0xede9fe, node_ink: 0xffffff,
+    lanes: [0x00d9ff, 0xff47ad, 0xffcc0d, 0x40e661, 0xb880ff, 0xff8f24, 0x4799ff, 0xff4d4d],
+};
+
+static KIND: AtomicU8 = AtomicU8::new(0);
+
+fn tokens() -> Tokens {
+    match KIND.load(Ordering::Relaxed) {
+        1 => DARK_HC,
+        2 => LIGHT,
+        3 => LIGHT_HC,
+        _ => DARK,
+    }
+}
+
+pub fn set_theme(kind: ThemeKind) {
+    KIND.store(match kind {
+        ThemeKind::Dark => 0,
+        ThemeKind::DarkHighContrast => 1,
+        ThemeKind::Light => 2,
+        ThemeKind::LightHighContrast => 3,
+    }, Ordering::Relaxed);
+}
+
+pub fn theme_kind() -> ThemeKind {
+    match KIND.load(Ordering::Relaxed) {
+        1 => ThemeKind::DarkHighContrast,
+        2 => ThemeKind::Light,
+        3 => ThemeKind::LightHighContrast,
+        _ => ThemeKind::Dark,
+    }
+}
+
+pub fn SURFACE() -> u32 { tokens().surface }
+pub fn PANEL() -> u32 { tokens().panel }
+pub fn LINE() -> u32 { tokens().line }
+pub fn HOVER() -> u32 { tokens().hover }
+pub fn ACTIVE() -> u32 { tokens().active }
+pub fn TEXT() -> u32 { tokens().text }
+pub fn DIM() -> u32 { tokens().dim }
+pub fn MUTED() -> u32 { tokens().muted }
+pub fn ACCENT() -> u32 { tokens().accent }
+pub fn ACCENT_DIM() -> u32 { tokens().accent_dim }
+pub fn ADDED() -> u32 { tokens().added }
+pub fn REMOVED() -> u32 { tokens().removed }
+pub fn MODIFIED() -> u32 { tokens().modified }
+pub fn RENAMED() -> u32 { tokens().renamed }
+pub fn ADDED_BG() -> u32 { tokens().added_bg }
+pub fn REMOVED_BG() -> u32 { tokens().removed_bg }
+pub fn HUNK_BG() -> u32 { tokens().hunk_bg }
+pub fn NODE_INK() -> u32 { tokens().node_ink }
+pub const WHITE: u32 = 0xffffff;
 
 pub const MERGE_A: u32 = 0x15a0bf;
 pub const MERGE_B: u32 = 0xf2ca33;
@@ -57,7 +181,8 @@ pub const PILL_HEIGHT: f32 = 20.;
 pub const DIFF_ROW: f32 = 18.;
 
 pub fn lane(color: usize) -> u32 {
-    LANES[color % LANES.len()]
+    let lanes = tokens().lanes;
+    lanes[color % lanes.len()]
 }
 
 pub fn lane_rgb(color: usize) -> (u8, u8, u8) {
@@ -103,11 +228,23 @@ mod tests {
 
     #[test]
     fn tokens_match_macos_dark_theme() {
-        assert_eq!(SURFACE, 0x18181a);
-        assert_eq!(PANEL, 0x121212);
-        assert_eq!(ACCENT, 0xc4b5fd);
-        assert_eq!(LANES[0], 0x1cbcdb);
-        assert_eq!(LANES[2], 0xfaba29);
+        set_theme(ThemeKind::Dark);
+        assert_eq!(SURFACE(), 0x18181a);
+        assert_eq!(PANEL(), 0x121212);
+        assert_eq!(ACCENT(), 0xc4b5fd);
+        assert_eq!(lane(0), 0x1cbcdb);
+        assert_eq!(lane(2), 0xfaba29);
+    }
+
+    #[test]
+    fn light_and_high_contrast_tokens_differ() {
+        set_theme(ThemeKind::Light);
+        assert_eq!(SURFACE(), 0xffffff);
+        assert_eq!(TEXT(), 0x18181b);
+        set_theme(ThemeKind::DarkHighContrast);
+        assert_eq!(SURFACE(), 0x000000);
+        assert_eq!(lane(0), 0x00d9ff);
+        set_theme(ThemeKind::Dark);
     }
 
     #[test]

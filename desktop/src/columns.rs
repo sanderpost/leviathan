@@ -1,0 +1,213 @@
+//! Graph column order, visibility and widths, persisted like the Mac app.
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GraphCol {
+    Refs,
+    Graph,
+    Author,
+    Message,
+    Date,
+    Sha,
+}
+
+impl GraphCol {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Refs => "refs",
+            Self::Graph => "graph",
+            Self::Author => "author",
+            Self::Message => "message",
+            Self::Date => "date",
+            Self::Sha => "sha",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Refs => "BRANCH / TAG",
+            Self::Graph => "GRAPH",
+            Self::Author => "AUTHOR",
+            Self::Message => "COMMIT MESSAGE",
+            Self::Date => "DATE",
+            Self::Sha => "SHA",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "refs" => Self::Refs,
+            "graph" => Self::Graph,
+            "author" => Self::Author,
+            "message" => Self::Message,
+            "date" => Self::Date,
+            "sha" => Self::Sha,
+            _ => return None,
+        })
+    }
+
+    pub const DEFAULT_ORDER: [Self; 6] = [
+        Self::Refs, Self::Graph, Self::Author, Self::Message, Self::Date, Self::Sha,
+    ];
+}
+
+#[derive(Clone, Debug)]
+pub struct GraphLayout {
+    pub order: Vec<GraphCol>,
+    pub refs: f32,
+    pub graph: f32,
+    pub author: f32,
+    pub date: f32,
+    pub sha: f32,
+    pub show_refs: bool,
+    pub show_author: bool,
+    pub show_date: bool,
+    pub show_sha: bool,
+}
+
+impl Default for GraphLayout {
+    fn default() -> Self {
+        Self {
+            order: GraphCol::DEFAULT_ORDER.to_vec(),
+            refs: 190., graph: 0., author: 115., date: 88., sha: 72.,
+            show_refs: true, show_author: true, show_date: false, show_sha: true,
+        }
+    }
+}
+
+impl GraphLayout {
+    pub fn visible(&self) -> Vec<GraphCol> {
+        self.order.iter().copied().filter(|c| self.is_visible(*c)).collect()
+    }
+
+    pub fn is_visible(&self, col: GraphCol) -> bool {
+        match col {
+            GraphCol::Refs => self.show_refs,
+            GraphCol::Graph | GraphCol::Message => true,
+            GraphCol::Author => self.show_author,
+            GraphCol::Date => self.show_date,
+            GraphCol::Sha => self.show_sha,
+        }
+    }
+
+    pub fn width(&self, col: GraphCol, auto_graph: f32) -> Option<f32> {
+        Some(match col {
+            GraphCol::Refs => self.refs,
+            GraphCol::Graph => if self.graph > 0. { self.graph } else { auto_graph },
+            GraphCol::Author => self.author,
+            GraphCol::Date => self.date,
+            GraphCol::Sha => self.sha,
+            GraphCol::Message => return None,
+        })
+    }
+
+    pub fn set_width(&mut self, col: GraphCol, width: f32) {
+        let (min, max) = match col {
+            GraphCol::Refs => (80., 420.),
+            GraphCol::Graph => (48., 520.),
+            GraphCol::Author => (60., 260.),
+            GraphCol::Date => (60., 180.),
+            GraphCol::Sha => (54., 140.),
+            GraphCol::Message => return,
+        };
+        let w = width.clamp(min, max);
+        match col {
+            GraphCol::Refs => self.refs = w,
+            GraphCol::Graph => self.graph = w,
+            GraphCol::Author => self.author = w,
+            GraphCol::Date => self.date = w,
+            GraphCol::Sha => self.sha = w,
+            GraphCol::Message => {}
+        }
+    }
+
+    pub fn move_before(&mut self, source: GraphCol, target: GraphCol) {
+        if source == target { return; }
+        let Some(from) = self.order.iter().position(|c| *c == source) else { return };
+        self.order.remove(from);
+        let to = self.order.iter().position(|c| *c == target).unwrap_or(self.order.len());
+        self.order.insert(to, source);
+    }
+
+    pub fn reset(&mut self, compact: bool) {
+        *self = Self::default();
+        if compact {
+            self.refs = 150.;
+            self.author = 90.;
+            self.show_date = false;
+        }
+    }
+}
+
+fn file() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("Leviathan").join("desktop").join("columns"))
+}
+
+pub fn load() -> GraphLayout {
+    let mut layout = GraphLayout::default();
+    let Some(text) = file().and_then(|p| fs::read_to_string(p).ok()) else { return layout };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k.trim() {
+            "order" => {
+                let mut order: Vec<_> = v.split(',').filter_map(GraphCol::parse).collect();
+                for col in GraphCol::DEFAULT_ORDER {
+                    if !order.contains(&col) { order.push(col); }
+                }
+                if !order.is_empty() { layout.order = order; }
+            }
+            "refs" => layout.refs = v.trim().parse().unwrap_or(layout.refs),
+            "graph" => layout.graph = v.trim().parse().unwrap_or(layout.graph),
+            "author" => layout.author = v.trim().parse().unwrap_or(layout.author),
+            "date" => layout.date = v.trim().parse().unwrap_or(layout.date),
+            "sha" => layout.sha = v.trim().parse().unwrap_or(layout.sha),
+            "show_refs" => layout.show_refs = v.trim() != "0",
+            "show_author" => layout.show_author = v.trim() != "0",
+            "show_date" => layout.show_date = v.trim() == "1",
+            "show_sha" => layout.show_sha = v.trim() != "0",
+            _ => {}
+        }
+    }
+    layout
+}
+
+pub fn save(layout: &GraphLayout) {
+    let Some(path) = file() else { return };
+    if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
+    let order = layout.order.iter().map(|c| c.id()).collect::<Vec<_>>().join(",");
+    let body = format!(
+        "order={order}\nrefs={}\ngraph={}\nauthor={}\ndate={}\nsha={}\nshow_refs={}\nshow_author={}\nshow_date={}\nshow_sha={}\n",
+        layout.refs, layout.graph, layout.author, layout.date, layout.sha,
+        layout.show_refs as u8, layout.show_author as u8, layout.show_date as u8, layout.show_sha as u8,
+    );
+    let _ = fs::write(path, body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reorder_moves_column_before_target() {
+        let mut layout = GraphLayout::default();
+        layout.move_before(GraphCol::Sha, GraphCol::Author);
+        assert_eq!(layout.order[2], GraphCol::Sha);
+        assert_eq!(layout.order[3], GraphCol::Author);
+    }
+
+    #[test]
+    fn message_column_stays_flexible() {
+        let layout = GraphLayout::default();
+        assert!(layout.width(GraphCol::Message, 80.).is_none());
+        assert_eq!(layout.width(GraphCol::Graph, 68.), Some(68.));
+    }
+
+    #[test]
+    fn widths_clamp_to_mac_ranges() {
+        let mut layout = GraphLayout::default();
+        layout.set_width(GraphCol::Sha, 10.);
+        assert_eq!(layout.sha, 54.);
+        layout.set_width(GraphCol::Refs, 900.);
+        assert_eq!(layout.refs, 420.);
+    }
+}

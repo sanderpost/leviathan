@@ -225,9 +225,9 @@ impl Repo {
                             this.no_verify = false;
                             this.sign = None;
                         }
-                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER)) }
-                            else if !out.output.is_empty() { Some((out.output, GREEN)) }
-                            else { Some((format!("{label} complete"), GREEN)) };
+                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER())) }
+                            else if !out.output.is_empty() { Some((out.output, GREEN())) }
+                            else { Some((format!("{label} complete"), GREEN())) };
                         if let Some(url) = out.url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
                             cx.open_url(&url);
                         }
@@ -238,7 +238,7 @@ impl Repo {
                         this.selected_id = None;
                         this.jump_head_pending = committed;
                     }
-                    Err(e) => this.notice = Some((e.0, RED)),
+                    Err(e) => this.notice = Some((e.0, RED())),
                 }
                 this.refresh(w, cx);
             });

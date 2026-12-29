@@ -13,12 +13,15 @@ use std::{path::Path as FsPath, time::Duration};
 mod actions;
 mod changes;
 mod history;
+mod menus;
 mod tools;
 use changes::{Patch, Source};
 use tools::Screen;
 
 pub struct OpenTab(pub String);
+pub struct OpenSettings;
 impl EventEmitter<OpenTab> for Repo {}
+impl EventEmitter<OpenSettings> for Repo {}
 
 struct Snapshot {
     status: status::StatusInfo,
@@ -67,7 +70,7 @@ pub struct Repo {
     filter: Filter,
     limit: usize,
     sidebar: bool,
-    compact: bool,
+    pub compact: bool,
     tree: bool,
     sections: [bool; 7],
     search: Entity<InputState>,
@@ -83,7 +86,7 @@ pub struct Repo {
     split: bool,
     ignore: bool,
     full: bool,
-    highlight: bool,
+    pub highlight: bool,
     wip_tree_mode: bool,
     wip_sort_desc: bool,
     unstaged_open: bool,
@@ -92,6 +95,8 @@ pub struct Repo {
     collapsed_staged: Option<HashSet<String>>,
     commit_tree: bool,
     hovered_refs: Option<String>,
+    layout: crate::columns::GraphLayout,
+    resize: Option<(crate::columns::GraphCol, f32, f32)>,
     demo_applied: bool,
     jump_head_pending: bool,
     summary: Entity<InputState>,
@@ -127,13 +132,33 @@ impl Repo {
             split: false, ignore: false, full: false, highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
-            hovered_refs: None, demo_applied: false, jump_head_pending: false,
+            hovered_refs: None, layout: crate::columns::load(), resize: None,
+            demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
         };
+        let prefs = crate::prefs::get();
+        this.highlight = prefs.highlight;
+        this.compact = prefs.compact;
         this.watch(w, cx);
+        this.auto_fetch(w, cx);
         this.refresh(w, cx);
         this
+    }
+
+    fn auto_fetch(&mut self, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |view, cx| {
+            loop {
+                let minutes = crate::prefs::get().auto_fetch_minutes;
+                Timer::after(Duration::from_secs(if minutes == 0 { 30 } else { minutes as u64 * 60 })).await;
+                if minutes == 0 { continue; }
+                if view.update_in(cx, |this, w, cx| {
+                    if this.busy.is_none() {
+                        this.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx);
+                    }
+                }).is_err() { break; }
+            }
+        }).detach();
     }
 
     fn watch(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -158,7 +183,7 @@ impl Repo {
             let _ = view.update_in(cx, |this, _, cx| {
                 match watcher {
                     Ok(watcher) => this._watcher = Some(watcher),
-                    Err(e) => this.notice = Some((format!("Auto-refresh unavailable: {e}"), AMBER)),
+                    Err(e) => this.notice = Some((format!("Auto-refresh unavailable: {e}"), AMBER())),
                 }
                 cx.notify();
             });
@@ -206,7 +231,7 @@ impl Repo {
                             this.show_patch(p.source.clone(), p.file.path.clone(), w, cx);
                         }
                     }
-                    Err(e) => this.notice = Some((e.0, RED)),
+                    Err(e) => this.notice = Some((e.0, RED())),
                 }
                 if this.refresh_pending { this.refresh(w, cx); }
                 cx.notify();
@@ -255,7 +280,7 @@ impl Repo {
                 this.reading = None;
                 match result {
                     Ok(value) => apply(this, value, w, cx),
-                    Err(e) => this.notice = Some((e.0, RED)),
+                    Err(e) => this.notice = Some((e.0, RED())),
                 }
                 cx.notify();
             });
@@ -289,12 +314,29 @@ impl Repo {
         match (k.modifiers.secondary(), k.key.as_str()) {
             (_, "escape") => self.back(w),
             (true, "r") => self.refresh(w, cx),
-            (false, "0") if main => self.changes(w),
+            (true, "0") | (false, "0") if main && !k.modifiers.shift => self.changes(w),
             (_, "h") if main && k.modifiers.secondary() => self.jump_to_head(w, cx),
+            (true, "f") if main && k.modifiers.alt => {
+                self.sidebar_filter.update(cx, |s, cx| s.focus(w, cx));
+            }
+            (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx),
             (true, "f") if main => {
                 self.patch = None;
                 self.search.update(cx, |s, cx| s.focus(w, cx));
             }
+            (true, "p") if main && k.modifiers.shift => self.menu(tools::Menu::Pull, w),
+            (true, "u") if main && k.modifiers.shift => self.run("Push", Git::Push { force: false, skip_lease: false }, w, cx),
+            (true, "u") if main && k.modifiers.alt => self.run("Unstage all", Git::UnstageAll, w, cx),
+            (true, "b") if main && k.modifiers.shift => self.new_branch("HEAD", w, cx),
+            (true, "w") if main && k.modifiers.alt => self.add_tree(w, cx),
+            (true, "s") if main && k.modifiers.shift => self.stash(w, cx),
+            (true, "a") if main && k.modifiers.shift => self.run("Stage all", Git::StageAll, w, cx),
+            (true, "m") if main && k.modifiers.shift => {
+                self.changes(w);
+                self.summary.update(cx, |s, cx| s.focus(w, cx));
+            }
+            (true, "j") if main => self.sidebar = !self.sidebar,
+            (true, ",") => cx.emit(OpenSettings),
             (true, "enter") if main && matches!(self.selection, Selection::Worktree) =>
                 self.commit(k.modifiers.shift, w, cx),
             (true, "s") if matches!(self.screen, Screen::Merge(..)) => self.save_merge(true, w, cx),
@@ -344,12 +386,42 @@ impl Repo {
                 }
             }
             "reflog" => self.reflog("HEAD".into(), w, cx),
+            "blame" => {
+                if let Some(path) = self.data.as_ref().and_then(|d| d.graph.rows.first()).and_then(|_| {
+                    std::fs::read_dir(&self.info.path).ok()?.flatten()
+                        .find(|e| e.path().is_file() && e.file_name() != ".git")
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                }) {
+                    self.blame(path, w, cx);
+                }
+            }
+            "history" => {
+                if let Some(path) = std::fs::read_dir(&self.info.path).ok().and_then(|d| {
+                    d.flatten().find(|e| e.path().is_file()).map(|e| e.file_name().to_string_lossy().into_owned())
+                }) {
+                    self.file_history(path, w, cx);
+                }
+            }
+            "rebase" => {
+                let base = self.data.as_ref().and_then(|d| {
+                    d.graph.rows.iter().find(|r| r.summary == "add src").map(|r| r.id.clone())
+                });
+                self.plan(base, w, cx);
+            }
+            "settings" => cx.emit(OpenSettings),
+            "branch" => self.new_branch("HEAD", w, cx),
+            "refs" => {
+                if let Some(id) = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.refs.len() > 1).map(|r| r.id.clone())) {
+                    self.hovered_refs = Some(id);
+                }
+            }
+            "light" => crate::theme::set_theme(crate::theme::ThemeKind::Light),
             _ => {}
         }
     }
 
     fn chrome_screen(&self) -> bool {
-        matches!(self.screen, Screen::Main | Screen::Reflog(..) | Screen::Merge(..) | Screen::Blame(..) | Screen::History(..))
+        matches!(self.screen, Screen::Main | Screen::Reflog(..) | Screen::Merge(..) | Screen::Blame(..) | Screen::History(..) | Screen::Form(..) | Screen::Menu(_))
     }
 
     fn center_pane(&self, cx: &Context<Self>) -> Div {
@@ -359,15 +431,35 @@ impl Repo {
                 else { self.history(cx) }
             }
             Screen::Reflog(..) | Screen::Merge(..) | Screen::Blame(..) | Screen::History(..) => self.tool_view(cx),
+            Screen::Form(..) | Screen::Menu(_) => self.history(cx),
             _ => self.history(cx),
         }
     }
 }
 
+impl Repo {
+    fn prefetch_avatars(&self, w: &Window, cx: &mut Context<Self>) {
+        if !crate::prefs::get().avatars { return; }
+        let Some(data) = &self.data else { return };
+        for row in data.graph.rows.iter().take(120) {
+            let email = row.email.clone();
+            if crate::avatars::cached(&email).is_some() || !crate::avatars::take_pending(&email) { continue; }
+            let fetch_email = email.clone();
+            let job = cx.background_executor().spawn(async move { crate::avatars::fetch(&fetch_email) });
+            cx.spawn_in(w, async move |view, cx| {
+                let bytes = job.await;
+                crate::avatars::store_result(&email, bytes);
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }).detach();
+        }
+    }
+}
+
 impl Render for Repo {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prefetch_avatars(w, cx);
         let progress = self.busy.as_deref().or(self.reading).or(self.loading.then_some("Refreshing"));
-        let mut root = col().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys)).bg(rgb(SURFACE));
+        let mut root = col().relative().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys)).bg(rgb(SURFACE()));
         if self.chrome_screen() {
             if !matches!(self.screen, Screen::Merge(..)) {
                 root = root.child(self.toolbar(cx));
@@ -375,12 +467,12 @@ impl Render for Repo {
             if let Some(data) = &self.data && data.status.state != "clean" {
                 let conflicts = data.status.conflicted.len();
                 root = root.child(row().flex_none().px_3().py_2().gap_2()
-                    .bg(rgb(mix(SURFACE, if conflicts > 0 { REMOVED } else { MODIFIED }, 0.18)))
+                    .bg(rgb(mix(SURFACE(), if conflicts > 0 { REMOVED() } else { MODIFIED() }, 0.18)))
                     .child(label(if conflicts > 0 {
                         format!("{} in progress: {conflicts} conflicted file(s)", data.status.state)
                     } else {
                         format!("{} in progress: ready to continue", data.status.state)
-                    }, TEXT).flex_1().font_weight(FontWeight::SEMIBOLD))
+                    }, TEXT()).flex_1().font_weight(FontWeight::SEMIBOLD))
                     .child(button(cx, "Abort", |s, w, cx| s.run("Abort", Git::OpAbort, w, cx)))
                     .child(button(cx, "Continue", |s, w, cx| s.run("Continue", Git::OpContinue { delete_orig: false }, w, cx))
                         .when(conflicts > 0, |s| s.opacity(0.45))));
@@ -392,15 +484,21 @@ impl Render for Repo {
         } else {
             root = root.child(self.tool_view(cx));
         }
+        if matches!(self.screen, Screen::Form(_) | Screen::Menu(_)) {
+            root = root.child(self.sheet_overlay(cx));
+        }
         if let Some((message, color)) = &self.notice {
             let full = message.clone();
-            root = root.child(bar().child(div().id("message").overflow_y_scroll().max_h(px(88.))
-                .flex_1().text_color(rgb(*color)).child(full.clone()))
-                .child(button(cx, "Copy", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))))
-                .child(button(cx, "Dismiss", |s, _, _| s.notice = None)));
+            root = root.child(div().absolute().bottom(px(36.)).right(px(16.)).max_w(px(420.))
+                .child(row().id("toast").px_3().py_2().gap_2().rounded_md().shadow_lg()
+                    .bg(rgb(PANEL())).border_1().border_color(rgb(LINE()))
+                    .child(div().id("message").overflow_y_scroll().max_h(px(88.))
+                        .flex_1().text_color(rgb(*color)).text_sm().child(full.clone()))
+                    .child(button(cx, "Copy", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))))
+                    .child(button(cx, "Dismiss", |s, _, _| s.notice = None))));
         }
-        root.child(row().flex_none().bg(rgb(PANEL)).px_3().py_1().text_xs()
-            .child(label(self.info.path.clone(), DIM).flex_1())
-            .child(label(progress.map(|p| format!("{p}…")).unwrap_or_else(|| "Ready".into()), BLUE)))
+        root.child(row().flex_none().bg(rgb(PANEL())).px_3().py_1().text_xs()
+            .child(label(self.info.path.clone(), DIM()).flex_1())
+            .child(label(progress.map(|p| format!("{p}…")).unwrap_or_else(|| "Ready".into()), BLUE())))
     }
 }

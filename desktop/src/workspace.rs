@@ -1,4 +1,4 @@
-use crate::{repo::{OpenTab, Repo}, ui::*};
+use crate::{prefs, repo::{OpenSettings, OpenTab, Repo}, theme::ThemeKind, ui::*};
 use gpui::{prelude::*, *};
 use gpui_component::{input::{Input, InputState}, IconNamed};
 use leviathan_core::{error::Result, ops};
@@ -14,6 +14,7 @@ pub struct Workspace {
     focus: FocusHandle,
     opening: bool,
     error: Option<String>,
+    settings_open: bool,
 }
 
 fn settings() -> Option<PathBuf> {
@@ -53,7 +54,7 @@ impl Workspace {
             path: input(cx, w, "Local repository or destination folder", "", 1),
             remote: input(cx, w, "HTTPS, SSH or local URL", "", 1),
             branch: input(cx, w, "Initial branch", "main", 1),
-            opening: false, error: None,
+            opening: false, error: None, settings_open: false,
         };
         let mut paths = std::env::args().skip(1).filter(|p| !p.starts_with('-')).collect::<Vec<_>>();
         if paths.is_empty() { paths = load("tabs"); }
@@ -84,6 +85,67 @@ impl Workspace {
         }
         self.save(cx);
         cx.notify();
+    }
+
+    fn cycle_tab(&mut self, delta: isize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() { return; }
+        let current = self.active.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(self.tabs.len() as isize) as usize;
+        self.select(Some(next), w, cx);
+    }
+
+    fn apply_theme(&self, cx: &mut App) {
+        let kind = prefs::get().theme;
+        gpui_component::Theme::change(if kind.is_dark() { gpui_component::ThemeMode::Dark } else { gpui_component::ThemeMode::Light }, None, cx);
+        let theme = gpui_component::Theme::global_mut(cx);
+        theme.font_family = ui_font().into();
+        theme.mono_font_family = mono_font().into();
+        theme.font_size = px(13.);
+        theme.mono_font_size = px(12.);
+        theme.radius = px(4.);
+    }
+
+    fn settings_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
+        let prefs = prefs::get();
+        let mut themes = row().gap_1().flex_wrap();
+        for kind in ThemeKind::ALL {
+            let on = prefs.theme == kind;
+            themes = themes.child(button(cx, kind.title(), move |this, _, cx| {
+                prefs::update(|p| p.theme = kind);
+                this.apply_theme(cx);
+            }).when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
+        }
+        let mut fetch = row().gap_1();
+        for minutes in [0, 1, 5, 15, 30, 60] {
+            let on = prefs.auto_fetch_minutes == minutes;
+            let title = if minutes == 0 { "Off".into() } else { format!("{minutes} min") };
+            fetch = fetch.child(button(cx, title, move |_, _, _| prefs::update(|p| p.auto_fetch_minutes = minutes))
+                .when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
+        }
+        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            .child(col().w(px(520.)).p_5().gap_3().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(label("Settings", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
+                .child(heading("APPEARANCE"))
+                .child(themes)
+                .child(row().gap_2()
+                    .child(button(cx, if prefs.avatars { "Author avatars: on" } else { "Author avatars: off" }, |_, _, _| {
+                        prefs::update(|p| p.avatars = !p.avatars);
+                        crate::avatars::reset();
+                    }))
+                    .child(button(cx, if prefs.highlight { "Syntax highlighting: on" } else { "Syntax highlighting: off" }, |this, _, cx| {
+                        prefs::update(|p| p.highlight = !p.highlight);
+                        let on = prefs::get().highlight;
+                        for tab in &this.tabs { tab.update(cx, |repo, cx| { repo.highlight = on; cx.notify(); }); }
+                    }))
+                    .child(button(cx, if prefs.compact { "Compact graph: on" } else { "Compact graph: off" }, |this, _, cx| {
+                        prefs::update(|p| p.compact = !p.compact);
+                        let on = prefs::get().compact;
+                        for tab in &this.tabs { tab.update(cx, |repo, cx| { repo.compact = on; cx.notify(); }); }
+                    })))
+                .child(label("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
+                .child(heading("AUTO-FETCH"))
+                .child(fetch)
+                .child(row().child(button(cx, "Close", |this, _, _| this.settings_open = false))))
     }
 
     fn close(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -125,6 +187,10 @@ impl Workspace {
                         cx.subscribe_in(&tab, w, |this, _, event: &OpenTab, w, cx| {
                             this.open(vec![Open::Discover(event.0.clone())], w, cx);
                         }).detach();
+                        cx.subscribe(&tab, |this, _, _: &OpenSettings, cx| {
+                            this.settings_open = true;
+                            cx.notify();
+                        }).detach();
                         active = Some(this.tabs.len());
                         this.tabs.push(tab);
                     }
@@ -161,16 +227,16 @@ impl Workspace {
     fn welcome(&self, cx: &Context<Self>) -> Div {
         let mut recent = col().id("recent").overflow_y_scroll().flex_1();
         if self.recent.is_empty() {
-            recent = recent.child(label("Repositories you open appear here.", DIM).px_5().py_2());
+            recent = recent.child(label("Repositories you open appear here.", DIM()).px_5().py_2());
         }
         for (i, path) in self.recent.iter().enumerate() {
             let path = path.clone();
             let name = file_name(&path).to_string();
             recent = recent.child(row().id(i).flex_none().px_4().py_2().gap_2().cursor_pointer()
-                .hover(|s| s.bg(rgb(HOVER)))
+                .hover(|s| s.bg(rgb(HOVER())))
                 .child(icon("icons/folder.svg", 16., lane(0)))
-                .child(col().flex_1().child(label(name, TEXT).font_weight(FontWeight::MEDIUM))
-                    .child(label(path.clone(), DIM).text_xs()))
+                .child(col().flex_1().child(label(name, TEXT()).font_weight(FontWeight::MEDIUM))
+                    .child(label(path.clone(), DIM()).text_xs()))
                 .child(icon_button_sm(cx, ("recent-x", i), gpui_component::IconName::Close.path(), "Remove from recents", move |this, _, cx| {
                     this.recent.remove(i);
                     this.save(cx);
@@ -180,19 +246,19 @@ impl Workspace {
 
         let action = |icon_path: &'static str, title: &'static str, subtitle: &'static str, click: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
             row().id(title).w(px(360.)).px_3().py_3().gap_3().rounded_lg().cursor_pointer()
-                .hover(|s| s.bg(rgb(HOVER)))
-                .child(icon(icon_path, 22., ACCENT))
-                .child(col().child(label(title, TEXT).font_weight(FontWeight::SEMIBOLD)).child(label(subtitle, DIM).text_sm()))
+                .hover(|s| s.bg(rgb(HOVER())))
+                .child(icon(icon_path, 22., ACCENT()))
+                .child(col().child(label(title, TEXT()).font_weight(FontWeight::SEMIBOLD)).child(label(subtitle, DIM()).text_sm()))
                 .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
         };
 
-        div().flex().flex_1().min_h_0().bg(rgb(SURFACE))
+        div().flex().flex_1().min_h_0().bg(rgb(SURFACE()))
             .child(col().flex_1().justify_center().px_12().gap_3()
-                .child(div().text_color(rgb(TEXT)).text_3xl().font_weight(FontWeight::BOLD).child("Leviathan"))
-                .child(label("A fast, native Git client.", DIM).text_lg())
+                .child(div().text_color(rgb(TEXT())).text_3xl().font_weight(FontWeight::BOLD).child("Leviathan"))
+                .child(label("A fast, native Git client.", DIM()).text_lg())
                 .child(action("icons/folder.svg", "Open a repository", "Browse to a folder on this computer", |this, w, cx| this.browse(true, w, cx)))
                 .child(col().w(px(360.)).gap_2().mt_2()
-                    .child(label("CLONE", DIM).text_xs().font_weight(FontWeight::SEMIBOLD))
+                    .child(label("CLONE", DIM()).text_xs().font_weight(FontWeight::SEMIBOLD))
                     .child(Input::new(&self.remote))
                     .child(row().child(Input::new(&self.path).flex_1())
                         .child(button(cx, "Browse…", |this, w, cx| this.browse(false, w, cx)))
@@ -200,9 +266,9 @@ impl Workspace {
                     .child(row().child(Input::new(&self.branch).flex_1())
                         .child(button(cx, "Initialize", |this, w, cx| this.submit(2, w, cx)))
                         .child(button(cx, "Open path", |this, w, cx| this.submit(0, w, cx))))))
-            .child(div().w(px(1.)).bg(rgb(LINE)))
-            .child(col().w(px(380.)).bg(rgb(PANEL))
-                .child(label("Recent", TEXT).font_weight(FontWeight::SEMIBOLD).px_5().py_4())
+            .child(div().w(px(1.)).bg(rgb(LINE())))
+            .child(col().w(px(380.)).bg(rgb(PANEL()))
+                .child(label("Recent", TEXT()).font_weight(FontWeight::SEMIBOLD).px_5().py_4())
                 .child(recent))
     }
 
@@ -231,42 +297,51 @@ impl Render for Workspace {
             let branch = repo.data_branch();
             tabs = tabs.child(row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
                 .cursor_pointer()
-                .when(active, |s| s.bg(rgb(SURFACE)))
-                .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER))))
-                .border_r_1().border_color(rgb(LINE))
-                .child(icon("icons/git-branch.svg", 11., if active { ACCENT } else { DIM }))
-                .child(label(name, if active { TEXT } else { DIM }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
-                .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED).text_xs().max_w(px(90.)))))
+                .when(active, |s| s.bg(rgb(SURFACE())))
+                .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
+                .border_r_1().border_color(rgb(LINE()))
+                .child(icon("icons/git-branch.svg", 11., if active { ACCENT() } else { DIM() }))
+                .child(label(name, if active { TEXT() } else { DIM() }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
+                .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED()).text_xs().max_w(px(90.)))))
                 .child(icon_button_sm(cx, ("close-tab", i), "icons/x.svg", "Close tab", move |this, w, cx| this.close(i, w, cx)))
                 .on_click(cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)))
-                .when(active, |s| s.border_t_2().border_color(rgb(ACCENT))));
+                .when(active, |s| s.border_t_2().border_color(rgb(ACCENT()))));
         }
-        col().size_full().track_focus(&self.focus).bg(rgb(SURFACE)).text_color(rgb(TEXT)).text_sm().font_family(ui_font())
+        col().relative().size_full().track_focus(&self.focus).bg(rgb(SURFACE())).text_color(rgb(TEXT())).text_sm().font_family(ui_font())
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
                 if !ev.keystroke.modifiers.secondary() { return; }
                 match ev.keystroke.key.as_str() {
                     "o" => this.browse(true, w, cx),
                     "t" => this.select(None, w, cx),
-                    "w" => if let Some(i) = this.active { this.close(i, w, cx); }
+                    "w" if !ev.keystroke.modifiers.alt => if let Some(i) = this.active { this.close(i, w, cx); }
                         else if !this.tabs.is_empty() { this.select(Some(0), w, cx); } else { w.remove_window(); },
+                    "," => this.settings_open = true,
                     "q" => cx.quit(),
+                    "[" if ev.keystroke.modifiers.shift => this.cycle_tab(-1, w, cx),
+                    "]" if ev.keystroke.modifiers.shift => this.cycle_tab(1, w, cx),
+                    n if n.len() == 1 && n.chars().next().is_some_and(|c| c.is_ascii_digit() && c != '0') => {
+                        let i = n.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        if i < this.tabs.len() { this.select(Some(i), w, cx); }
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(row().flex_none().h(px(TAB_HEIGHT)).bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
+            .child(row().flex_none().h(px(TAB_HEIGHT)).bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
                 .child(icon_button(cx, "open-folder", "icons/folder.svg", "Open repository", |this, w, cx| this.browse(true, w, cx)))
-                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
                 .child(tabs)
-                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-                .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx))))
-            .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT).px_3().py_1()))
-            .when_some(self.error.clone(), |s, e| s.child(bar().child(label(e, RED).flex_1())
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
+                .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx)))
+                .child(icon_button(cx, "settings", "icons/settings.svg", "Settings", |this, _, _| this.settings_open = true)))
+            .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT()).px_3().py_1()))
+            .when_some(self.error.clone(), |s, e| s.child(bar().child(label(e, RED()).flex_1())
                 .child(button(cx, "Dismiss", |this, _, _| this.error = None))))
             .child(match self.active {
                 Some(i) => self.tabs[i].clone().into_any_element(),
                 None => self.welcome(cx).into_any_element(),
             })
+            .when(self.settings_open, |s| s.child(self.settings_sheet(cx)))
     }
 }

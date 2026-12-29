@@ -1,7 +1,9 @@
 use super::*;
-use crate::{branch_tree, pills::group_pills};
-use gpui_component::IconNamed;
+use crate::{branch_tree, columns::{self, GraphCol}, pills::group_pills};
+use menus::with_menu;
 use tools::Menu;
+
+struct DragCol(GraphCol);
 
 struct DragBranch(refs::BranchInfo);
 
@@ -41,7 +43,7 @@ fn graph_width(lanes: usize, compact: bool) -> Pixels {
     px((width * lanes.max(1) as f32 + GRAPH_INSET * 2.).max(if compact { 48. } else { 68. }))
 }
 
-fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool) -> Div {
+fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool, email: &str) -> Div {
     let (top, bottom, column, color, merge, stash, author) = (
         r.top.clone(), r.bottom.clone(), r.column, lane(r.color), r.parents.len() > 1, r.stash_index.is_some(), r.author.clone(),
     );
@@ -71,20 +73,26 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
     });
     let node = px(node_r * 2.);
     let initials = initials(&author);
+    let avatar = (!compact && crate::prefs::get().avatars).then(|| crate::avatars::cached(email)).flatten();
+    let mut mark = div().absolute().left(lane_x(column, compact) - node / 2.).top(px(height / 2.) - node / 2.)
+        .size(node).rounded_full()
+        .bg(if merge || stash { rgb(SURFACE()) } else { rgb(color) })
+        .border_2().border_color(rgb(color))
+        .when(merge, |s| s.child(div().m(px(3.)).size(px(node_r)).rounded_full().bg(rgb(SURFACE()))));
+    if let Some(path) = avatar {
+        mark = mark.overflow_hidden().child(img(path).size(node).rounded_full());
+    } else if !compact && !merge && !stash {
+        mark = mark.flex().items_center().justify_center()
+            .child(div().text_color(rgb(NODE_INK())).text_size(px(8.)).font_weight(FontWeight::BOLD).child(initials));
+    }
     div().relative().flex_none().w(graph_width(width, compact)).h(px(height))
         .child(tracks.size_full())
         .when(head, |s| s.child(div().absolute()
             .left(lane_x(column, compact) - px(node_r + 4.))
             .top(px(height / 2.) - px(node_r + 4.))
             .size(px((node_r + 4.) * 2.))
-            .rounded_full().bg(rgb(mix(SURFACE, color, 0.28)))))
-        .child(div().absolute().left(lane_x(column, compact) - node / 2.).top(px(height / 2.) - node / 2.)
-            .size(node).rounded_full()
-            .bg(if merge || stash { rgb(SURFACE) } else { rgb(color) })
-            .border_2().border_color(rgb(color))
-            .when(merge, |s| s.child(div().m(px(3.)).size(px(node_r)).rounded_full().bg(rgb(SURFACE))))
-            .when(!compact && !merge && !stash, |s| s.flex().items_center().justify_center()
-                .child(div().text_color(rgb(NODE_INK)).text_size(px(8.)).font_weight(FontWeight::BOLD).child(initials))))
+            .rounded_full().bg(rgb(mix(SURFACE(), color, 0.28)))))
+        .child(mark)
 }
 
 impl Repo {
@@ -110,7 +118,7 @@ impl Repo {
         };
         bar().id("toolbar").overflow_x_scroll()
             .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
-            .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED)).child(label(branch, TEXT).text_xs()))
+            .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs()))
             .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| s.undo(false, w, cx)).when(undo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| s.undo(true, w, cx)).when(redo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
@@ -122,9 +130,9 @@ impl Repo {
             .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| s.stash(w, cx)))
             .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)))
             .child(icon_button(cx, "tb-tools", "icons/settings.svg", "Tools", |s, w, _| s.menu(Menu::Tools, w)))
-            .child(icon_button(cx, "tb-settings", "icons/settings.svg", "Settings", |s, w, _| s.menu(Menu::Settings, w)))
+            .child(icon_button(cx, "tb-settings", "icons/settings.svg", "Settings", |_, _, cx| cx.emit(OpenSettings)))
             .child(div().flex_1())
-            .child(icon("icons/search.svg", 13., DIM))
+            .child(icon("icons/search.svg", 13., DIM()))
             .child(Input::new(&self.search).w(px(230.)))
     }
 
@@ -135,17 +143,17 @@ impl Repo {
 
     pub(super) fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         use gpui_component::{IconName, IconNamed};
-        let mut list = col().id("sidebar").w(px(SIDEBAR_WIDTH)).flex_none().bg(rgb(PANEL))
-            .border_r_1().border_color(rgb(LINE));
+        let mut list = col().id("sidebar").w(px(SIDEBAR_WIDTH)).flex_none().bg(rgb(PANEL()))
+            .border_r_1().border_color(rgb(LINE()));
         list = list.child(row().flex_none().px_2().py_1p5().gap_1()
-            .child(icon("icons/search.svg", 12., DIM))
+            .child(icon("icons/search.svg", 12., DIM()))
             .child(Input::new(&self.sidebar_filter).flex_1()));
         let Some(d) = &self.data else { return list.child(div().flex_1()) };
         if !self.filter.include.is_empty() || !self.filter.exclude.is_empty() || self.filter.pin.is_some() {
             list = list.child(button(cx, "Show all branches", |s, w, cx| {
                 s.filter = Filter::default();
                 s.refresh(w, cx);
-            }).text_color(rgb(ACCENT)).mx_2());
+            }).text_color(rgb(ACCENT())).mx_2());
         }
         let mut scroll = col();
         let local: Vec<_> = d.refs.local.iter().filter(|b| self.matches_filter(&b.name, cx)).cloned().collect();
@@ -159,56 +167,77 @@ impl Repo {
             for r in &d.refs.remotes {
                 let branches: Vec<_> = remote.iter().filter(|b| b.remote.as_deref() == Some(r.name.as_str())).cloned().collect();
                 let remote = r.clone();
-                scroll = scroll.child(row().id(SharedString::from(format!("remote-h:{}", r.name))).flex_none().h(px(22.)).px_3().gap_1()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("icons/cloud.svg", 12., DIM))
-                    .child(label(r.name.clone(), TEXT).text_xs().flex_1())
-                    .child(label(branches.len().to_string(), MUTED).text_xs())
-                    .on_click(cx.listener(move |s, _, w, _| s.menu(Menu::Remote(remote.clone()), w)))
-                    .drag_over::<DragBranch>(|s, _, _, _| s.bg(rgb(ACTIVE)))
+                let remote_row = row().id(SharedString::from(format!("remote-h:{}", r.name))).flex_none().h(px(22.)).px_3().gap_1()
+                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                    .child(icon("icons/cloud.svg", 12., DIM()))
+                    .child(label(r.name.clone(), TEXT()).text_xs().flex_1())
+                    .child(label(branches.len().to_string(), MUTED()).text_xs())
+                    .on_click(cx.listener({
+                        let remote = remote.clone();
+                        move |s, _, w, _| s.menu(Menu::Remote(remote.clone()), w)
+                    }))
+                    .drag_over::<DragBranch>(|s, _, _, _| s.bg(rgb(ACTIVE())))
                     .on_drop({
                         let name = r.name.clone();
                         cx.listener(move |s, drag: &DragBranch, w, cx| {
                             if drag.0.remote.is_none() { s.push_branch(drag.0.name.clone(), name.clone(), w, cx); }
                         })
-                    }));
+                    });
+                let entity = cx.entity();
+                scroll = scroll.child(with_menu(remote_row, move |menu, _, cx| {
+                    entity.read(cx).remote_menu(menu, remote.clone(), entity.clone())
+                }));
                 scroll = self.branch_tree_view(scroll, &branches, Some(&format!("{}/", r.name)), 1, cx);
             }
-            scroll = scroll.child(icon_text_button(cx, "add-remote", IconName::Plus.path(), "Add remote", "Add remote", |s, w, cx| s.add_remote(w, cx)).text_color(rgb(ACCENT)).mx_2());
+            scroll = scroll.child(icon_text_button(cx, "add-remote", IconName::Plus.path(), "Add remote", "Add remote", |s, w, cx| s.add_remote(w, cx)).text_color(rgb(ACCENT())).mx_2());
         }
         scroll = scroll.child(section(cx, 3, "WORKTREES", "icons/folder.svg", d.trees.len(), self.sections[3]));
         if self.sections[3] {
             for (i, t) in d.trees.iter().enumerate() {
                 let t = t.clone();
                 let title = t.branch_short.clone().unwrap_or_else(|| t.name.clone());
-                scroll = scroll.child(row().id(("worktree", i)).flex_none().h(px(22.)).px_3().gap_1()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("icons/folder.svg", 12., DIM))
-                    .child(label(title, TEXT).text_xs().flex_1())
-                    .on_click(cx.listener(move |s, _, w, _| s.menu(Menu::Tree(t.clone()), w))));
+                let tree_row = row().id(("worktree", i)).flex_none().h(px(22.)).px_3().gap_1()
+                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                    .child(icon("icons/folder.svg", 12., DIM()))
+                    .child(label(title, TEXT()).text_xs().flex_1())
+                    .on_click(cx.listener({
+                        let t = t.clone();
+                        move |s, _, w, _| s.menu(Menu::Tree(t.clone()), w)
+                    }));
+                let entity = cx.entity();
+                scroll = scroll.child(with_menu(tree_row, move |menu, _, cx| {
+                    entity.read(cx).worktree_menu(menu, t.clone(), entity.clone())
+                }));
             }
         }
         scroll = scroll.child(section(cx, 5, "STASHES", "icons/history.svg", d.refs.stashes.len(), self.sections[5]));
         if self.sections[5] {
             for st in &d.refs.stashes {
                 let st = st.clone();
-                scroll = scroll.child(row().id(("stash", st.index)).flex_none().h(px(22.)).px_3().gap_1()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .child(label(st.message.clone(), TEXT).text_xs().flex_1())
-                    .child(label(format!("#{}", st.index), MUTED).text_xs())
-                    .on_click(cx.listener(move |s, _, w, _| s.menu(Menu::Stash(st.clone()), w))));
+                let stash_row = row().id(("stash", st.index)).flex_none().h(px(22.)).px_3().gap_1()
+                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                    .child(label(st.message.clone(), TEXT()).text_xs().flex_1())
+                    .child(label(format!("#{}", st.index), MUTED()).text_xs())
+                    .on_click({
+                        let id = st.target.clone();
+                        cx.listener(move |s, _, w, cx| s.inspect(id.clone(), false, w, cx))
+                    });
+                let entity = cx.entity();
+                scroll = scroll.child(with_menu(stash_row, move |menu, _, cx| {
+                    entity.read(cx).stash_menu(menu, st.clone(), entity.clone())
+                }));
             }
         }
         scroll = scroll.child(section(cx, 4, "MERGE REQUESTS", "icons/git-pull-request.svg", self.prs.len(), self.sections[4]));
         if self.sections[4] {
             if self.prs.is_empty() {
-                scroll = scroll.child(label("No open requests", MUTED).px_3().text_xs());
+                scroll = scroll.child(label("No open requests", MUTED()).px_3().text_xs());
             }
             for pr in &self.prs {
                 let url = pr.url.clone();
                 scroll = scroll.child(row().id(("pr", pr.number)).flex_none().h(px(22.)).px_3()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .child(label(format!("#{}  {}", pr.number, pr.title), TEXT).text_xs().flex_1())
+                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                    .child(label(format!("#{}  {}", pr.number, pr.title), TEXT()).text_xs().flex_1())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if url.starts_with("https://") || url.starts_with("http://") { cx.open_url(&url); }
                     })));
@@ -219,20 +248,21 @@ impl Repo {
             for t in d.refs.tags.iter().filter(|t| self.matches_filter(&t.name, cx)) {
                 let t = t.clone();
                 let target = t.target.clone();
-                scroll = scroll.child(row().id(SharedString::from(format!("tag:{}", t.name))).flex_none().h(px(22.)).px_3().gap_1()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("icons/tag.svg", 12., DIM))
-                    .child(label(t.name.clone(), TEXT).text_xs().flex_1())
-                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                        if e.click_count() > 1 { s.menu(Menu::Tag(t.clone()), w); }
-                        else { s.inspect(target.clone(), false, w, cx); }
-                    })));
+                let tag_row = row().id(SharedString::from(format!("tag:{}", t.name))).flex_none().h(px(22.)).px_3().gap_1()
+                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                    .child(icon("icons/tag.svg", 12., DIM()))
+                    .child(label(t.name.clone(), TEXT()).text_xs().flex_1())
+                    .on_click(cx.listener(move |s, _, w, cx| s.inspect(target.clone(), false, w, cx)));
+                let entity = cx.entity();
+                scroll = scroll.child(with_menu(tag_row, move |menu, _, cx| {
+                    entity.read(cx).tag_menu(menu, t.clone(), entity.clone())
+                }));
             }
         }
-        list.child(scroll.id("sidebar-scroll").overflow_y_scroll().flex_1()).child(row().flex_none().h(px(32.)).px_3().gap_2().border_t_1().border_color(rgb(LINE))
-            .cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-            .child(icon("icons/history.svg", 13., DIM))
-            .child(label("Reflog", TEXT).text_xs())
+        list.child(scroll.id("sidebar-scroll").overflow_y_scroll().flex_1()).child(row().flex_none().h(px(32.)).px_3().gap_2().border_t_1().border_color(rgb(LINE()))
+            .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+            .child(icon("icons/history.svg", 13., DIM()))
+            .child(label("Reflog", TEXT()).text_xs())
             .id("open-reflog")
             .on_click(cx.listener(|s, _, w, cx| s.reflog("HEAD".into(), w, cx))))
     }
@@ -253,9 +283,9 @@ impl Repo {
                 let open = branch_tree::contains_head(&node) || !self.sidebar_filter.read(cx).value().is_empty();
                 let folder = row().id(SharedString::from(format!("folder:{}", node.path)))
                     .flex_none().h(px(22.)).pl(px(14. + depth as f32 * 14.)).pr_2().gap_1()
-                    .child(icon("icons/folder.svg", 11., DIM))
-                    .child(label(node.name.clone(), DIM).text_xs().flex_1())
-                    .child(label(branch_tree::leaf_count(&node).to_string(), MUTED).text_xs());
+                    .child(icon("icons/folder.svg", 11., DIM()))
+                    .child(label(node.name.clone(), DIM()).text_xs().flex_1())
+                    .child(label(branch_tree::leaf_count(&node).to_string(), MUTED()).text_xs());
                 *scroll = std::mem::replace(scroll, div()).child(folder);
                 if open {
                     self.paint_nodes(node.children, depth + 1, scroll, cx);
@@ -264,16 +294,15 @@ impl Repo {
         }
     }
 
-    fn branch_row(&self, b: refs::BranchInfo, display: String, depth: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn branch_row(&self, b: refs::BranchInfo, display: String, depth: usize, cx: &Context<Self>) -> impl IntoElement {
         let target = b.clone();
-        let menu = b.clone();
         let inspect = b.clone();
         let is_head = b.is_head;
-        row().id(SharedString::from(b.full_name.clone())).flex_none().h(px(22.))
+        let row = row().id(SharedString::from(b.full_name.clone())).flex_none().h(px(22.))
             .pl(px(14. + depth as f32 * 14.)).pr_1().gap_1()
-            .when(is_head, |s| s.bg(rgb(mix(PANEL, ACCENT, 0.16))))
-            .hover(|s| s.bg(rgb(HOVER)))
-            .drag_over::<DragBranch>(|s, _, _, _| s.bg(rgb(ACTIVE)))
+            .when(is_head, |s| s.bg(rgb(mix(PANEL(), ACCENT(), 0.16))))
+            .hover(|s| s.bg(rgb(HOVER())))
+            .drag_over::<DragBranch>(|s, _, _, _| s.bg(rgb(ACTIVE())))
             .on_drop(cx.listener(move |s, drag: &DragBranch, w, cx| {
                 if drag.0.is_head != target.is_head {
                     let other = if target.is_head { &drag.0 } else { &target };
@@ -281,17 +310,18 @@ impl Repo {
                 }
                 cx.notify();
             }))
-            .child(icon(if is_head { "icons/check.svg" } else { "icons/git-branch.svg" }, 12., if is_head { ADDED } else { DIM }))
-            .child(label(display, TEXT).text_xs().flex_1().when(is_head, |s| s.font_weight(FontWeight::SEMIBOLD)))
-            .when(b.ahead > 0, |s| s.child(label(format!("{}↑", b.ahead), DIM).text_xs()))
-            .when(b.behind > 0, |s| s.child(label(format!("{}↓", b.behind), DIM).text_xs()))
-            .child(icon_button_sm(cx, SharedString::from(format!("branch-menu:{}", menu.full_name)), gpui_component::IconName::Ellipsis.path(), "Branch actions", move |s, w, _| s.menu(Menu::Branch(menu.clone()), w)))
+            .child(icon(if is_head { "icons/check.svg" } else { "icons/git-branch.svg" }, 12., if is_head { ADDED() } else { DIM() }))
+            .child(label(display, TEXT()).text_xs().flex_1().when(is_head, |s| s.font_weight(FontWeight::SEMIBOLD)))
+            .when(b.ahead > 0, |s| s.child(label(format!("{}↑", b.ahead), DIM()).text_xs()))
+            .when(b.behind > 0, |s| s.child(label(format!("{}↓", b.behind), DIM()).text_xs()))
             .on_drag(DragBranch(b.clone()), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.name.clone())))
             .cursor_pointer()
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 if e.click_count() > 1 { s.checkout(&inspect, w, cx); }
                 else { s.inspect(inspect.target.clone(), e.modifiers().secondary(), w, cx); }
-            }))
+            }));
+        let entity = cx.entity();
+        with_menu(row, move |menu, _, cx| entity.read(cx).branch_context_menu(menu, b.clone(), entity.clone()))
     }
 
     pub(super) fn checkout(&mut self, b: &refs::BranchInfo, w: &mut Window, cx: &mut Context<Self>) {
@@ -395,28 +425,29 @@ impl Repo {
             })
         };
         let mut counts = row().gap_2().px_2();
-        counts = counts.child(label("// WIP", TEXT).font_family(mono_font()).text_xs().font_weight(FontWeight::SEMIBOLD));
-        if !st.unstaged.is_empty() { counts = counts.child(label(format!("{}", st.unstaged.len()), MODIFIED).text_xs()); }
-        if !st.staged.is_empty() { counts = counts.child(label(format!("{}", st.staged.len()), ADDED).text_xs()); }
-        if !st.conflicted.is_empty() { counts = counts.child(label(format!("{}", st.conflicted.len()), REMOVED).text_xs()); }
+        counts = counts.child(label("// WIP", TEXT()).font_family(mono_font()).text_xs().font_weight(FontWeight::SEMIBOLD));
+        if !st.unstaged.is_empty() { counts = counts.child(label(format!("{}", st.unstaged.len()), MODIFIED()).text_xs()); }
+        if !st.staged.is_empty() { counts = counts.child(label(format!("{}", st.staged.len()), ADDED()).text_xs()); }
+        if !st.conflicted.is_empty() { counts = counts.child(label(format!("{}", st.conflicted.len()), REMOVED()).text_xs()); }
         row().id("wip-row").h(px(height)).w_full().cursor_pointer()
-            .child(div().w(px(190.)).flex_none())
+            .child(div().w(px(self.layout.refs)).flex_none())
             .child(div().relative().w(graph_w).h(px(height)).flex_none()
                 .child(tracks.size_full())
                 .child(div().absolute().left(lane_x(column, self.compact) - px(7.)).top(px(height / 2. - 7.))
-                    .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE))))
+                    .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE()))))
             .child(counts.flex_1())
-            .when(selected, |s| s.bg(rgb(mix(SURFACE, ACCENT, 0.16))).border_1().border_color(rgb(ACCENT)))
-            .hover(|s| s.bg(rgb(HOVER)))
+            .when(selected, |s| s.bg(rgb(mix(SURFACE(), ACCENT(), 0.16))).border_1().border_color(rgb(ACCENT())))
+            .hover(|s| s.bg(rgb(HOVER())))
             .on_click(cx.listener(|s, _, w, _| s.changes(w)))
     }
 
     fn ref_pills(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Stateful<Div> {
         let pills = group_pills(&r.refs);
         let color = lane(r.color);
-        let expanded = self.hovered_refs.as_deref() == Some(r.id.as_str());
+        let expanded = self.hovered_refs.as_deref() == Some(r.id.as_str()) && pills.len() > 1;
         let row_id = r.id.clone();
-        let mut wrap = row().w(px(190.)).flex_none().pl_2().pr_1().gap_1().overflow_hidden().h_full()
+        let width = self.layout.refs;
+        let mut wrap = row().w(px(width)).flex_none().pl_2().pr_1().gap_1().h_full().relative()
             .id(SharedString::from(format!("refs:{}", r.id)))
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                 if *hovered { s.hovered_refs = Some(row_id.clone()); }
@@ -424,110 +455,168 @@ impl Repo {
                 cx.notify();
             }));
         if pills.is_empty() { return wrap; }
-        let show = if expanded { pills.len() } else { 1 };
-        for pill_model in pills.iter().take(show) {
-            wrap = wrap.child(self.pill_view(pill_model, color, r.id.clone(), cx));
-        }
-        if !expanded && pills.len() > 1 {
+        wrap = wrap.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
+        if pills.len() > 1 {
             wrap = wrap.child(div().px_1().h(px(PILL_HEIGHT)).rounded_sm().text_xs()
-                .bg(rgb(mix(SURFACE, color, 0.26))).border_1().border_color(rgb(color))
+                .bg(rgb(mix(SURFACE(), color, 0.26))).border_1().border_color(rgb(color))
                 .child(format!("+{}", pills.len() - 1)));
+        }
+        if expanded {
+            let mut stack = col().rounded_sm().overflow_hidden()
+                .bg(rgb(PANEL())).border_1().border_color(rgb(color)).shadow_lg();
+            for (i, pill) in pills.iter().enumerate() {
+                if i > 0 { stack = stack.child(div().h(px(1.)).w_full().bg(rgb(mix(PANEL(), color, 0.32)))); }
+                stack = stack.child(self.pill_view(pill, color, r.id.clone(), true, cx));
+            }
+            wrap = wrap.child(deferred(anchored().anchor(Corner::TopLeft).child(stack)).with_priority(2));
         }
         wrap
     }
 
-    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, cx: &Context<Self>) -> Stateful<Div> {
+    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
-        let mut chip = row().id(SharedString::from(format!("pill:{}:{}", commit, pill.display)))
-            .flex_none().h(px(PILL_HEIGHT)).px_1p5().gap_1().rounded_sm().cursor_pointer()
-            .bg(rgb(mix(SURFACE, color, if pill.current { 0.30 } else if pill.tag { 0.12 } else { 0.18 })))
-            .border_1().border_color(rgb(color));
+        let mut chip = row().id(SharedString::from(format!("pill:{}:{}:{}", commit, pill.display, stacked as u8)))
+            .flex_none().h(px(PILL_HEIGHT)).px_1p5().gap_1().cursor_pointer()
+            .when(!stacked, |s| s.rounded_sm().border_1().border_color(rgb(color)))
+            .bg(rgb(mix(SURFACE(), color, if pill.current { 0.30 } else if pill.tag { 0.12 } else { 0.18 })));
         if pill.current { chip = chip.child(icon("icons/check.svg", 9., color)); }
         if pill.tag { chip = chip.child(icon("icons/tag.svg", 9., color)); }
-        chip = chip.child(label(pill.display.clone(), TEXT).text_xs().when(pill.current, |s| s.font_weight(FontWeight::BOLD)));
-        if pill.local { chip = chip.child(icon("icons/laptop.svg", 10., TEXT)); }
-        if pill.remote { chip = chip.child(icon("icons/cloud.svg", 10., RENAMED)); }
-        chip.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-            if e.click_count() > 1 {
-                if let Some(b) = s.data.as_ref().and_then(|d| {
-                    d.refs.local.iter().chain(d.refs.remote.iter()).find(|b| b.name == checkout_name || b.name.ends_with(&format!("/{checkout_name}"))).cloned()
-                }) {
-                    s.checkout(&b, w, cx);
+        chip = chip.child(label(pill.display.clone(), TEXT()).text_xs().when(pill.current, |s| s.font_weight(FontWeight::BOLD)));
+        if pill.local { chip = chip.child(icon("icons/laptop.svg", 10., TEXT())); }
+        if pill.remote { chip = chip.child(icon("icons/cloud.svg", 10., RENAMED())); }
+        let chip = chip.on_click(cx.listener({
+            let commit = commit.clone();
+            move |s, e: &ClickEvent, w, cx| {
+                if e.click_count() > 1 {
+                    if let Some(b) = s.data.as_ref().and_then(|d| {
+                        d.refs.local.iter().chain(d.refs.remote.iter()).find(|b| b.name == checkout_name || b.name.ends_with(&format!("/{checkout_name}"))).cloned()
+                    }) {
+                        s.checkout(&b, w, cx);
+                    }
+                } else {
+                    s.inspect(commit.clone(), e.modifiers().secondary(), w, cx);
                 }
-            } else {
-                s.inspect(commit.clone(), e.modifiers().secondary(), w, cx);
             }
-        })).when(remote, |s| s.border_color(rgb(DIM)))
+        })).when(remote && !stacked, |s| s.border_color(rgb(DIM())));
+        let entity = cx.entity();
+        let pill = pill.clone();
+        with_menu(chip, move |menu, _, cx| entity.read(cx).pill_menu(menu, pill.clone(), commit.clone(), entity.clone()))
     }
 
-    fn graph_row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn column_cell(&self, col: GraphCol, r: &graph::GraphRow, head: bool, wip_into: bool, cx: &Context<Self>) -> AnyElement {
+        match col {
+            GraphCol::Refs => self.ref_pills(r, cx).into_any_element(),
+            GraphCol::Graph => {
+                let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
+                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
+                div().w(px(width)).flex_none().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email)).into_any_element()
+            }
+            GraphCol::Author => label(r.author.clone(), DIM()).text_xs().w(px(self.layout.author)).flex_none().px_2().into_any_element(),
+            GraphCol::Message => label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).flex_1().px_2().into_any_element(),
+            GraphCol::Date => label(ago(r.time), MUTED()).text_xs().w(px(self.layout.date)).flex_none().px_2().into_any_element(),
+            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_xs().font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
+        }
+    }
+
+    fn graph_row(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let wip = self.dirty() && self.results.is_none();
-        if wip && i == 0 { return self.wip_row(cx); }
+        if wip && i == 0 { return self.wip_row(cx).into_any_element(); }
         let i = if wip { i - 1 } else { i };
         let (height, _, node_r, _) = metrics(self.compact);
-        let mut line = row().id(i + 1).h(px(height)).w_full().cursor_pointer().overflow_hidden()
-            .hover(|s| s.bg(rgb(HOVER)));
+        let mut line = row().id(i + 1).h(px(height)).w_full().cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER())));
         let id = if let Some(results) = &self.results {
             let (id, text) = &results[i];
-            line = line.child(label(id[..7.min(id.len())].to_string(), ACCENT).px_2()).child(label(text.clone(), TEXT));
+            line = line.child(label(id[..7.min(id.len())].to_string(), ACCENT()).px_2()).child(label(text.clone(), TEXT()));
             id.clone()
         } else {
-            let graph = &self.data.as_ref().unwrap().graph;
-            let r = &graph.rows[i];
-            let id = r.id.clone();
-            let base = r.parents.first().cloned();
-            let stash = r.stash_index.and_then(|index| self.data.as_ref()?.refs.stashes.get(index)).cloned();
-            line = line.on_mouse_down(MouseButton::Right, cx.listener(move |s, _, w, cx| {
-                    let menu = match &stash {
-                        Some(stash) => Menu::Stash(stash.clone()),
-                        None => Menu::Commit(id.clone(), base.clone()),
-                    };
-                    s.menu(menu, w);
-                    cx.notify();
-                }));
+            let r = &self.data.as_ref().unwrap().graph.rows[i];
             let selected = self.selected_id.as_ref() == Some(&r.id);
             let head = r.refs.iter().any(|t| t.is_current || t.kind == "head");
             let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
             let wip_into = self.dirty() && head_id.as_deref() == Some(r.id.as_str());
-            let node_x = 190. + f32::from(lane_x(r.column, self.compact));
-            line = line.child(self.ref_pills(r, cx))
-                .child(lanes(r, graph.max_width.min(16).max(r.width), self.compact, head, wip_into));
-            line = line.child(label(r.author.clone(), DIM).text_xs().w(px(115.)).flex_none().px_2())
-                .child(label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED } else { TEXT }).flex_1().px_2())
-                .child(label(r.short_id.clone(), DIM).text_xs().font_family(mono_font()).w(px(72.)).flex_none().px_2());
+            let refs_w = if self.layout.show_refs { self.layout.refs } else { 0. };
+            let node_x = refs_w + f32::from(lane_x(r.column, self.compact));
+            for col in self.layout.visible() {
+                line = line.child(self.column_cell(col, r, head, wip_into, cx));
+            }
             if selected {
                 line = line.child(div().absolute().left(px(node_x)).right_0().top_0().h(px(height))
-                    .bg(rgb(mix(SURFACE, ACCENT, 0.22)))
-                    .border_1().border_color(rgb(ACCENT))
+                    .bg(rgb(mix(SURFACE(), ACCENT(), 0.22)))
+                    .border_1().border_color(rgb(ACCENT()))
                     .rounded_l(px(node_r)));
             }
             r.id.clone()
         };
-        line.relative()
-            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)))
+        let line = line.relative()
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)
+            }));
+        if self.results.is_some() {
+            return line.into_any_element();
+        }
+        let entity = cx.entity();
+        with_menu(line, move |menu, _, cx| entity.read(cx).commit_menu(menu, id.clone(), entity.clone())).into_any_element()
+    }
+
+    fn header_cell(&self, col: GraphCol, auto_graph: f32, cx: &Context<Self>) -> AnyElement {
+        let width = self.layout.width(col, auto_graph);
+        let mut cell = row().id(SharedString::from(format!("col:{}", col.id()))).h_full().px_2()
+            .cursor_pointer()
+            .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into())))
+            .drag_over::<DragCol>(|s, _, _, _| s.bg(rgb(ACTIVE())))
+            .on_drop(cx.listener(move |s, drag: &DragCol, _, cx| {
+                s.layout.move_before(drag.0, col);
+                columns::save(&s.layout);
+                cx.notify();
+            }))
+            .child(label(col.title(), DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1());
+        if let Some(width) = width {
+            cell = cell.w(px(width)).flex_none();
+            cell = cell.child(div().id(SharedString::from(format!("resize:{}", col.id())))
+                .w(px(5.)).h_full().cursor_col_resize()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    s.resize = Some((col, f32::from(e.position.x), width));
+                    cx.stop_propagation();
+                })));
+        } else {
+            cell = cell.flex_1();
+        }
+        cell.into_any_element()
     }
 
     pub(super) fn history(&self, cx: &Context<Self>) -> Div {
-        let Some(d) = &self.data else { return col().flex_1().bg(rgb(SURFACE)) };
+        let Some(d) = &self.data else { return col().flex_1().bg(rgb(SURFACE())) };
         let wip = self.dirty() && self.results.is_none();
         let count = self.results.as_ref().map_or(d.graph.rows.len() + wip as usize, Vec::len);
-        let graph_w = graph_width(d.graph.max_width.min(16).max(1), self.compact);
-        col().flex_1().overflow_hidden().bg(rgb(SURFACE))
-            .when(self.results.is_some(), |s| s.child(bar().child(label(format!("{count} matching commits"), ACCENT).flex_1())
+        let auto_graph = f32::from(graph_width(d.graph.max_width.min(16).max(1), self.compact));
+        let mut header = row().flex_none().h(px(HEADER_HEIGHT)).bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
+            .text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(DIM()))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some((col, start_x, start_w)) = s.resize {
+                    s.layout.set_width(col, start_w + f32::from(e.position.x) - start_x);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| {
+                if s.resize.take().is_some() { columns::save(&s.layout); }
+            }));
+        for col in self.layout.visible() {
+            header = header.child(self.header_cell(col, auto_graph, cx));
+        }
+        let entity = cx.entity();
+        let header = with_menu(header, move |menu, _, cx| entity.read(cx).column_menu(menu, entity.clone()));
+        col().flex_1().overflow_hidden().bg(rgb(SURFACE()))
+            .when(self.results.is_some(), |s| s.child(bar().child(label(format!("{count} matching commits"), ACCENT()).flex_1())
                 .child(button(cx, "Clear search", |s, w, cx| {
                     s.results = None;
                     s.search.update(cx, |state, cx| state.set_value("", w, cx));
                     s.focus.focus(w);
                 }))))
-            .child(row().flex_none().h(px(HEADER_HEIGHT)).bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
-                .text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(DIM))
-                .child(label("BRANCH / TAG", DIM).w(px(190.)).flex_none().px_2())
-                .child(label("GRAPH", DIM).w(graph_w).flex_none().px_2())
-                .child(label("AUTHOR", DIM).w(px(115.)).flex_none().px_2())
-                .child(label("COMMIT MESSAGE", DIM).flex_1().px_2())
-                .child(label("SHA", DIM).w(px(72.)).flex_none().px_2()))
-            .when(count == 0, |s| s.child(label("No commits to display", DIM).p_4()))
+            .child(header)
+            .when(count == 0, |s| s.child(label("No commits to display", DIM()).p_4()))
             .child(uniform_list("graph", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                 range.map(|i| s.graph_row(i, cx)).collect::<Vec<_>>()
             })).track_scroll(self.graph_scroll.clone()).flex_1())
@@ -539,13 +628,13 @@ impl Repo {
 fn section(cx: &Context<Repo>, index: usize, title: &'static str, icon_path: &'static str, count: usize, open: bool) -> Stateful<Div> {
     use gpui_component::{IconName, IconNamed};
     row().id(("section", index)).flex_none().w_full().px_2().h(px(26.)).gap_1()
-        .cursor_pointer().bg(rgb(mix(PANEL, WHITE, 0.02)))
-        .border_t_1().border_color(rgb(LINE))
-        .hover(|s| s.bg(rgb(HOVER)))
-        .child(svg().path(if open { IconName::ChevronDown.path() } else { IconName::ChevronRight.path() }).size(px(10.)).text_color(rgb(DIM)).flex_none())
-        .child(icon(icon_path, 12., DIM))
-        .child(label(title, DIM).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1())
-        .child(label(count.to_string(), ACCENT).text_xs().font_weight(FontWeight::SEMIBOLD))
+        .cursor_pointer().bg(rgb(mix(PANEL(), WHITE, 0.02)))
+        .border_t_1().border_color(rgb(LINE()))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .child(svg().path(if open { IconName::ChevronDown.path() } else { IconName::ChevronRight.path() }).size(px(10.)).text_color(rgb(DIM())).flex_none())
+        .child(icon(icon_path, 12., DIM()))
+        .child(label(title, DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1())
+        .child(label(count.to_string(), ACCENT()).text_xs().font_weight(FontWeight::SEMIBOLD))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sections[index] = !this.sections[index];
             cx.notify();
