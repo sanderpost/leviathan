@@ -3,24 +3,37 @@
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
 
-mod workspace;
-mod ui;
+mod branch_tree;
+mod merge;
+mod pills;
 mod repo;
+mod theme;
+mod ui;
+mod wip_tree;
+mod workspace;
 use workspace::Workspace;
 
 fn main() {
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.font_family = ui::ui_font().into();
+            theme.mono_font_family = ui::mono_font().into();
+            theme.font_size = px(13.);
+            theme.mono_font_size = px(12.);
+            theme.radius = px(4.);
+        }
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         }).detach();
-        let bounds = Bounds::centered(None, size(px(1360.), px(850.)), cx);
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.), px(620.))),
+            window_min_size: Some(size(px(1080.), px(660.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Leviathan".into()),
                 ..Default::default()

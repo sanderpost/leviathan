@@ -18,6 +18,12 @@ chrono = "0.4"
 [dev-dependencies]
 tempfile = "3"
 
+# gpui 0.2.2 pulls xattr 0.2.3, which still uses libc::ENOATTR on Linux.
+# libc 0.2.190+ removed that alias; Linux uses ENODATA. Drop this patch when
+# the GPUI dependency chain moves to a maintained xattr.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+
 [profile.dev]
 debug = 0
 strip = false

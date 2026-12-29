@@ -1,9 +1,16 @@
 use super::*;
-use leviathan_core::{conflict::{self, Segment}, rebase};
+use crate::merge::{self, OutputSource, Side};
+use gpui_component::IconNamed;
+use leviathan_core::{conflict::{self, ConflictFile}, rebase};
+use std::collections::HashMap;
 
 pub(in crate::repo) struct Merge {
     path: String,
     original: String,
+    data: ConflictFile,
+    selections: HashMap<usize, Vec<Side>>,
+    current: usize,
+    manual: bool,
     result: Entity<InputState>,
 }
 
@@ -34,7 +41,7 @@ fn resolve(text: &str, index: usize, choice: &str) -> Option<String> {
             if !line.starts_with(">>>>>>>") { continue; }
             if found == index {
                 let (segments, newline) = conflict::parse_text(&text[start..offset]);
-                let Segment::Conflict { ours, base, theirs, .. } = segments.into_iter().next()? else { return None };
+                let conflict::Segment::Conflict { ours, base, theirs, .. } = segments.into_iter().next()? else { return None };
                 let picked = match choice {
                     "Ours" => ours,
                     "Theirs" => theirs,
@@ -59,19 +66,30 @@ impl Repo {
     pub(in crate::repo) fn merge_editor(&mut self, file: String, w: &Window, cx: &mut Context<Self>) {
         let path = file.clone();
         self.read("Reading conflict", w, cx, move |r| {
-            let file = ops::workdir(r)?.join(path);
-            if !file.symlink_metadata()?.is_file() { return Err(Error::msg("Only regular files can be edited.")); }
-            let text = std::fs::read_to_string(file)?;
+            let work = ops::workdir(r)?.join(&path);
+            if !work.symlink_metadata()?.is_file() { return Err(Error::msg("Only regular files can be edited.")); }
+            let text = std::fs::read_to_string(&work)?;
             if text.contains('\0') { return Err(Error::msg("Use Ours or Theirs for a binary file.")); }
-            Ok(text)
-        }, move |s, original, w, cx| {
-            let result = cx.new(|cx| InputState::new(w, cx).multi_line(true).line_number(true)
-                .soft_wrap(false).default_value(original.clone()));
+            let data = conflict::get(r, &path)?;
+            Ok((text, data))
+        }, move |s, (original, data), w, cx| {
+            let (_, assembled) = merge::assemble(&data, &HashMap::new());
+            let result = cx.new(|cx| InputState::new(w, cx).multi_line(true)
+                .soft_wrap(false).default_value(assembled));
             cx.subscribe(&result, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) { cx.notify(); }
             }).detach();
-            s.screen = Screen::Merge(Merge { path: file, original, result });
+            s.screen = Screen::Merge(Merge {
+                path: file, original, data, selections: HashMap::new(), current: 0, manual: false, result,
+            });
         });
+    }
+
+    fn refresh_merge_output(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Merge(editor) = &self.screen else { return };
+        if editor.manual { return; }
+        let (_, text) = merge::assemble(&editor.data, &editor.selections);
+        editor.result.update(cx, |input, cx| input.set_value(text, w, cx));
     }
 
     pub(in crate::repo) fn save_merge(&mut self, stage: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -94,37 +112,117 @@ impl Repo {
         });
     }
 
-    pub(super) fn editor_view(&self, editor: &Merge, cx: &Context<Self>) -> Div {
-        let text = editor.result.read(cx).value();
-        let (segments, _) = conflict::parse_text(&text);
-        let mut conflicts = col().w(px(370.)).flex_none().gap_2().p_2().id("conflicts").overflow_y_scroll();
-        let mut index = 0;
-        for segment in segments {
-            let Segment::Conflict { ours, base, theirs, ours_label, theirs_label } = segment else { continue };
-            let mut choices = row();
-            for choice in ["Ours", "Theirs", "Both", "Base"] {
-                if choice == "Base" && base.is_none() { continue; }
-                choices = choices.child(button(cx, choice, move |s, w, cx| {
-                    if let Screen::Merge(editor) = &s.screen {
-                        editor.result.update(cx, |input, cx| {
-                            if let Some(next) = resolve(&input.value(), index, choice) {
-                                input.set_value(next, w, cx);
+    fn merge_side_pane(&self, editor: &Merge, ours: bool, cx: &Context<Self>) -> Div {
+        let accent = if ours { MERGE_A } else { MERGE_B };
+        let badge = if ours { "A" } else { "B" };
+        let branch = if ours {
+            editor.data.ours_branch.clone().unwrap_or_else(|| "HEAD".into())
+        } else {
+            editor.data.theirs_branch.clone().unwrap_or_else(|| "theirs".into())
+        };
+        let commit = if ours { editor.data.ours_commit.clone() } else { editor.data.theirs_commit.clone() };
+        let rows = merge::side_rows(&editor.data, ours);
+        let mut list = col().id(if ours { "ours-pane" } else { "theirs-pane" }).overflow_y_scroll().flex_1();
+        for (i, row_data) in rows.iter().enumerate() {
+            let selected = row_data.conflict.is_some_and(|seg| editor.selections.get(&seg).is_some_and(|s| s.contains(&if ours { Side::Ours } else { Side::Theirs })));
+            let current = row_data.ordinal == Some(editor.current);
+            let conflict = row_data.conflict;
+            let ordinal = row_data.ordinal;
+            let mut line = row().id(i).h(px(DIFF_ROW)).w_full()
+                .child(div().w(px(3.)).h_full().bg(rgb(if conflict.is_some() { accent } else { SURFACE })))
+                .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM).w(px(36.)).text_xs().font_family(mono_font()))
+                .child(label(if row_data.placeholder { "(no lines on this side)".into() } else { row_data.text.clone() }, if row_data.placeholder { DIM } else { TEXT })
+                    .font_family(mono_font()).text_xs().flex_1());
+            if conflict.is_some() {
+                line = line.bg(rgb(mix(SURFACE, accent, if selected { 0.25 } else if current { 0.17 } else { 0.12 })))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if let Screen::Merge(editor) = &mut s.screen {
+                            if let Some(seg) = conflict {
+                                merge::toggle(&mut editor.selections, seg, if ours { Side::Ours } else { Side::Theirs });
+                                if let Some(ord) = ordinal { editor.current = ord; }
                             }
-                        });
-                    }
-                }));
+                        }
+                        s.refresh_merge_output(w, cx);
+                        cx.notify();
+                    }));
             }
-            let mut block = col().id(index).flex_none().gap_2().bg(rgb(PANEL)).p_2().child(choices)
-                .child(label(format!("Ours · {ours_label}"), GREEN)).child(ours.join("\n"));
-            if let Some(base) = base { block = block.child(label("Base", DIM)).child(base.join("\n")); }
-            conflicts = conflicts.child(block.child(label(format!("Theirs · {theirs_label}"), BLUE)).child(theirs.join("\n")));
-            index += 1;
+            if row_data.first && conflict.is_some() {
+                line = line.child(label(if selected { "☑" } else { "☐" }, accent).text_xs().px_1());
+            }
+            list = list.child(line);
         }
-        col().flex_1().child(bar().child(label(format!("{} · {index} unresolved", editor.path), TEXT).flex_1())
-            .child(button(cx, "Save", |s, w, cx| s.save_merge(false, w, cx)))
-            .child(button(cx, "Save & mark resolved", |s, w, cx| s.save_merge(true, w, cx)).text_color(rgb(GREEN))))
-            .child(div().flex().flex_1().min_h_0().child(conflicts)
-                .child(div().flex_1().min_w_0().p_2().child(Input::new(&editor.result).h_full())))
+        col().flex_1().min_w_0()
+            .child(row().flex_none().h(px(32.)).px_2().gap_2().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
+                .child(div().px_1().rounded_sm().border_1().border_color(rgb(accent)).text_color(rgb(accent)).text_xs().font_weight(FontWeight::BOLD).child(badge))
+                .child(label(commit.map(|c| format!("Commit {c} on")).unwrap_or_else(|| format!("Side {badge}")), DIM).text_xs())
+                .child(label(branch, accent).text_xs().font_weight(FontWeight::SEMIBOLD)))
+            .child(list)
+    }
+
+    pub(super) fn editor_view(&self, editor: &Merge, cx: &Context<Self>) -> Div {
+        let conflicts = merge::conflict_indices(&editor.data);
+        let unresolved = conflicts.iter().filter(|i| editor.selections.get(i).is_none_or(|s| s.is_empty())).count();
+        let (output_rows, _) = merge::assemble(&editor.data, &editor.selections);
+        let mut output = col().id("merge-output").overflow_y_scroll().flex_1();
+        if editor.manual {
+            output = col().id("merge-output-edit").flex_1().p_2().child(Input::new(&editor.result).h_full());
+        } else {
+            for (i, row_data) in output_rows.iter().enumerate() {
+                let accent = match row_data.source {
+                    OutputSource::Common => None,
+                    OutputSource::Ours => Some(MERGE_A),
+                    OutputSource::Theirs => Some(MERGE_B),
+                    OutputSource::Unresolved => Some(MERGE_UNRESOLVED),
+                };
+                output = output.child(row().id(("out", i)).h(px(DIFF_ROW)).w_full()
+                    .when_some(accent, |s, c| s.bg(rgb(mix(SURFACE, c, if row_data.source == OutputSource::Unresolved { 0.26 } else { 0.18 }))))
+                    .child(div().w(px(3.)).h_full().bg(rgb(accent.unwrap_or(SURFACE))))
+                    .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM).w(px(40.)).text_xs().font_family(mono_font()))
+                    .child(label(if row_data.placeholder { "(unresolved conflict)".into() } else { row_data.text.clone() }, TEXT).font_family(mono_font()).text_xs().flex_1()));
+            }
+        }
+        col().flex_1().min_h_0()
+            .child(bar()
+                .child(icon_text_button(cx, "merge-back", gpui_component::IconName::ChevronLeft.path(), "Graph", "Back to graph", |s, w, _| s.back(w)))
+                .child(label(file_name(&editor.path).to_string(), TEXT).font_weight(FontWeight::SEMIBOLD))
+                .child(label(format!("({} conflict{})", editor.data.conflicts, if editor.data.conflicts == 1 { "" } else { "s" }), DIM).text_xs().flex_1())
+                .child(button(cx, "Save", |s, w, cx| s.save_merge(true, w, cx)).bg(rgb(mix(SURFACE, ADDED, 0.45)))))
+            .child(div().flex().flex_1().min_h_0()
+                .child(self.merge_side_pane(editor, true, cx))
+                .child(div().w(px(1.)).bg(rgb(LINE)))
+                .child(self.merge_side_pane(editor, false, cx)))
+            .child(col().h(px(220.)).flex_none().border_t_1().border_color(rgb(LINE))
+                .child(row().flex_none().h(px(34.)).px_3().gap_2().bg(rgb(PANEL))
+                    .child(label("Output", TEXT).font_weight(FontWeight::SEMIBOLD).flex_1())
+                    .child(label(format!("conflict {} of {} · {unresolved} unresolved", editor.current + 1, conflicts.len().max(1)), MERGE_A).text_xs())
+                    .child(button(cx, "↑", |s, _, cx| {
+                        if let Screen::Merge(e) = &mut s.screen {
+                            let n = merge::conflict_indices(&e.data).len().max(1);
+                            e.current = (e.current + n - 1) % n;
+                        }
+                        cx.notify();
+                    }))
+                    .child(button(cx, "↓", |s, _, cx| {
+                        if let Screen::Merge(e) = &mut s.screen {
+                            let n = merge::conflict_indices(&e.data).len().max(1);
+                            e.current = (e.current + 1) % n;
+                        }
+                        cx.notify();
+                    }))
+                    .child(button(cx, if editor.manual { "Preview" } else { "Edit" }, |s, _, cx| {
+                        if let Screen::Merge(e) = &mut s.screen { e.manual = !e.manual; }
+                        cx.notify();
+                    }))
+                    .child(button(cx, "Reset", |s, w, cx| {
+                        if let Screen::Merge(e) = &mut s.screen {
+                            e.selections.clear();
+                            e.manual = false;
+                        }
+                        s.refresh_merge_output(w, cx);
+                        cx.notify();
+                    })))
+                .child(output))
     }
 
     pub(super) fn plan(&mut self, base: Option<String>, w: &Window, cx: &mut Context<Self>) {

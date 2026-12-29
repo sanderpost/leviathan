@@ -236,6 +236,7 @@ impl Repo {
                         this.patch = None;
                         this.selection = Selection::Worktree;
                         this.selected_id = None;
+                        this.jump_head_pending = committed;
                     }
                     Err(e) => this.notice = Some((e.0, RED)),
                 }

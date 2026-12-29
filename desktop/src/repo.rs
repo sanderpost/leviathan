@@ -6,6 +6,7 @@ use leviathan_core::{
     action::Action as Git, diff, error::{Error, Result}, graph, insight, journal::Journal,
     ops, refs, status, worktree,
 };
+use std::collections::HashSet;
 use notify::{RecursiveMode, Watcher};
 use std::{path::Path as FsPath, time::Duration};
 
@@ -70,6 +71,7 @@ pub struct Repo {
     tree: bool,
     sections: [bool; 7],
     search: Entity<InputState>,
+    sidebar_filter: Entity<InputState>,
     results: Option<Vec<(String, String)>>,
     requests: std::collections::HashMap<String, usize>,
     prs: Vec<leviathan_core::forge::PullRequest>,
@@ -82,6 +84,16 @@ pub struct Repo {
     ignore: bool,
     full: bool,
     highlight: bool,
+    wip_tree_mode: bool,
+    wip_sort_desc: bool,
+    unstaged_open: bool,
+    staged_open: bool,
+    collapsed_unstaged: Option<HashSet<String>>,
+    collapsed_staged: Option<HashSet<String>>,
+    commit_tree: bool,
+    hovered_refs: Option<String>,
+    demo_applied: bool,
+    jump_head_pending: bool,
     summary: Entity<InputState>,
     description: Entity<InputState>,
     amend: bool,
@@ -95,7 +107,11 @@ impl Repo {
         cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         }).detach();
-        let search = input(cx, w, "Search commits, authors, SHA", "", 1);
+        let search = input(cx, w, "Search commits, authors, SHAs", "", 1);
+        let sidebar_filter = input(cx, w, "Filter", "", 1);
+        cx.subscribe(&sidebar_filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        }).detach();
         cx.subscribe_in(&search, w, |this, _, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) { this.search(w, cx); }
         }).detach();
@@ -105,10 +121,13 @@ impl Repo {
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
             filter: Filter::default(), limit: 2000, sidebar: true, compact: false, tree: true,
             sections: [true, true, true, true, true, true, true],
-            search, results: None, requests: Default::default(), prs: vec![],
+            search, sidebar_filter, results: None, requests: Default::default(), prs: vec![],
             graph_scroll: UniformListScrollHandle::new(), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
             split: false, ignore: false, full: false, highlight: true,
+            wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
+            collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
+            hovered_refs: None, demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
         };
@@ -177,6 +196,11 @@ impl Repo {
                         }
                         this.data = Some(data);
                         this.load_prs(w, cx);
+                        if this.jump_head_pending {
+                            this.jump_head_pending = false;
+                            this.jump_to_head(w, cx);
+                        }
+                        this.apply_demo_view(w, cx);
                         if this.reading.is_none() && matches!(this.screen, Screen::Main)
                             && let Some(p) = &this.patch && matches!(p.source, Source::Work(_)) {
                             this.show_patch(p.source.clone(), p.file.path.clone(), w, cx);
@@ -265,6 +289,8 @@ impl Repo {
         match (k.modifiers.secondary(), k.key.as_str()) {
             (_, "escape") => self.back(w),
             (true, "r") => self.refresh(w, cx),
+            (false, "0") if main => self.changes(w),
+            (_, "h") if main && k.modifiers.secondary() => self.jump_to_head(w, cx),
             (true, "f") if main => {
                 self.patch = None;
                 self.search.update(cx, |s, cx| s.focus(w, cx));
@@ -280,24 +306,88 @@ impl Repo {
         cx.notify();
         cx.stop_propagation();
     }
+
+    pub fn data_branch(&self) -> Option<String> {
+        self.data.as_ref().and_then(|d| d.status.branch.clone())
+    }
+
+    fn dirty(&self) -> bool {
+        self.data.as_ref().is_some_and(|d| {
+            !d.status.staged.is_empty() || !d.status.unstaged.is_empty() || !d.status.conflicted.is_empty()
+        })
+    }
+
+    pub(super) fn jump_to_head(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.data.as_ref().and_then(|d| d.status.head_id.clone()) {
+            self.inspect(id, false, w, cx);
+        }
+    }
+
+    fn apply_demo_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.demo_applied { return; }
+        let Ok(view) = std::env::var("LEVIATHAN_VIEW") else { return };
+        self.demo_applied = true;
+        match view.as_str() {
+            "commit" | "head" => self.jump_to_head(w, cx),
+            "wip" => self.changes(w),
+            "diff" => {
+                if let Some(path) = self.data.as_ref().and_then(|d| {
+                    d.status.unstaged.first().or(d.status.staged.first()).map(|f| f.path.clone())
+                }) {
+                    let staged = self.data.as_ref().is_some_and(|d| d.status.unstaged.is_empty());
+                    self.show_patch(Source::Work(staged), path, w, cx);
+                }
+            }
+            "conflict" | "merge" => {
+                if let Some(path) = self.data.as_ref().and_then(|d| d.status.conflicted.first().map(|f| f.path.clone())) {
+                    self.merge_editor(path, w, cx);
+                }
+            }
+            "reflog" => self.reflog("HEAD".into(), w, cx),
+            _ => {}
+        }
+    }
+
+    fn chrome_screen(&self) -> bool {
+        matches!(self.screen, Screen::Main | Screen::Reflog(..) | Screen::Merge(..) | Screen::Blame(..) | Screen::History(..))
+    }
+
+    fn center_pane(&self, cx: &Context<Self>) -> Div {
+        match &self.screen {
+            Screen::Main => {
+                if let Some(patch) = &self.patch { self.diff_view(patch, cx) }
+                else { self.history(cx) }
+            }
+            Screen::Reflog(..) | Screen::Merge(..) | Screen::Blame(..) | Screen::History(..) => self.tool_view(cx),
+            _ => self.history(cx),
+        }
+    }
 }
 
 impl Render for Repo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = self.busy.as_deref().or(self.reading).or(self.loading.then_some("Refreshing"));
-        let mut root = col().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys));
-        if matches!(self.screen, Screen::Main) {
-            root = root.child(self.toolbar(cx));
+        let mut root = col().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys)).bg(rgb(SURFACE));
+        if self.chrome_screen() {
+            if !matches!(self.screen, Screen::Merge(..)) {
+                root = root.child(self.toolbar(cx));
+            }
             if let Some(data) = &self.data && data.status.state != "clean" {
-                root = root.child(bar().child(label(format!("{} in progress", data.status.state), AMBER).flex_1())
-                    .child(button(cx, "Conflicts", |s, w, _| s.changes(w)))
-                    .child(self.action(cx, "Continue", Git::OpContinue { delete_orig: false }))
-                    .child(self.action(cx, "Abort", Git::OpAbort)));
+                let conflicts = data.status.conflicted.len();
+                root = root.child(row().flex_none().px_3().py_2().gap_2()
+                    .bg(rgb(mix(SURFACE, if conflicts > 0 { REMOVED } else { MODIFIED }, 0.18)))
+                    .child(label(if conflicts > 0 {
+                        format!("{} in progress: {conflicts} conflicted file(s)", data.status.state)
+                    } else {
+                        format!("{} in progress: ready to continue", data.status.state)
+                    }, TEXT).flex_1().font_weight(FontWeight::SEMIBOLD))
+                    .child(button(cx, "Abort", |s, w, cx| s.run("Abort", Git::OpAbort, w, cx)))
+                    .child(button(cx, "Continue", |s, w, cx| s.run("Continue", Git::OpContinue { delete_orig: false }, w, cx))
+                        .when(conflicts > 0, |s| s.opacity(0.45))));
             }
             let mut body = div().flex().flex_1().min_h_0();
-            if self.sidebar && self.patch.is_none() { body = body.child(self.sidebar(cx)); }
-            body = if let Some(patch) = &self.patch { body.child(self.diff_view(patch, cx)) }
-                else { body.child(self.history(cx)) };
+            if self.sidebar { body = body.child(self.sidebar(cx)); }
+            body = body.child(self.center_pane(cx));
             root = root.child(body.child(self.inspector(cx)));
         } else {
             root = root.child(self.tool_view(cx));

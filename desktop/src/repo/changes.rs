@@ -1,4 +1,5 @@
 use super::*;
+use crate::wip_tree;
 use gpui_component::IconNamed;
 use leviathan_core::highlight::SyntaxSpan;
 use std::collections::BTreeSet;
@@ -103,15 +104,14 @@ pub(super) fn code(text: &str, spans: Option<&[SyntaxSpan]>) -> Div {
     let highlights = spans.unwrap_or_default().iter().filter_map(|span| {
         let start = offset;
         offset += span.text.len();
-        let colors = [TEXT, DIM, GREEN, AMBER, 0xf497aa, 0xcf9aff, BLUE, 0x68dbe5, RED, AMBER];
+        let colors = [TEXT, DIM, ADDED, MODIFIED, 0xf497aa, ACCENT, RENAMED, 0x68dbe5, REMOVED, MODIFIED];
         (span.cat != 0 && offset <= text.len()).then(|| (start..offset, HighlightStyle {
             color: Some(rgb(*colors.get(span.cat as usize).unwrap_or(&TEXT)).into()),
             ..Default::default()
         }))
     });
-    div().whitespace_nowrap().flex_none().font_family(if cfg!(target_os = "macos") { "Menlo" }
-        else if cfg!(target_os = "windows") { "Consolas" } else { "monospace" })
-        .text_size(px(13.)).child(StyledText::new(text.to_owned()).with_highlights(highlights))
+    div().whitespace_nowrap().flex_none().font_family(mono_font())
+        .text_size(px(12.)).child(StyledText::new(text.to_owned()).with_highlights(highlights))
 }
 
 impl Repo {
@@ -143,14 +143,14 @@ impl Repo {
             Some(new) => format!("{} {}", num(if new { line.new_no } else { line.old_no }), line.origin),
         };
         let (color, bg) = match line.origin.as_str() {
-            "+" => (GREEN, 0x16332e),
-            "-" => (RED, 0x3a222c),
-            _ => (DIM, BG),
+            "+" => (ADDED, ADDED_BG),
+            "-" => (REMOVED, REMOVED_BG),
+            _ => (DIM, SURFACE),
         };
         let edit = matches!(patch.source, Source::Work(_)) && !self.ignore && !self.full
             && self.reading.is_none() && color != DIM;
         let selected = patch.selection.contains(&(h, i));
-        row().id(if side == Some(true) { "right" } else { "left" }).h_full().flex_1().bg(rgb(if selected { ACTIVE } else { bg }))
+        row().id(if side == Some(true) { "right" } else { "left" }).h_full().flex_1().bg(rgb(if selected { mix(SURFACE, ACCENT, 0.22) } else { bg }))
             .child(label(marker, color).flex_none().text_right().text_xs()
                 .w(px(if side.is_none() { 100. } else { 58. })))
             .child(code(&line.content, line.spans.as_deref()))
@@ -161,10 +161,10 @@ impl Repo {
     }
 
     fn patch_row(&self, p: &Patch, i: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let mut item = row().id(i).h(px(28.)).gap_0().min_w_full();
+        let mut item = row().id(i).h(px(DIFF_ROW)).gap_0().min_w_full();
         match p.rows[i] {
             Line::Header(h) => {
-                item = item.bg(rgb(PANEL));
+                item = item.h(px(26.)).bg(rgb(HUNK_BG));
                 if let Source::Work(staged) = p.source && !self.ignore && !self.full && self.reading.is_none() {
                     let file = p.file.path.clone();
                     let hunk = h as u64;
@@ -207,18 +207,28 @@ impl Repo {
         let path = file.path.clone();
         let history = path.clone();
         let mut controls = bar().id("diff-controls").overflow_x_scroll();
-        for (i, label, on) in [(0, "Split", self.split), (1, "Ignore space", self.ignore),
-            (2, "Full file", self.full), (3, "Syntax", self.highlight)] {
-            controls = controls.child(button(cx, label, move |s, w, cx| {
-                match i { 0 => s.split = !on, 1 => s.ignore = !on, 2 => s.full = !on, _ => s.highlight = !on }
+        for (title, split, full) in [("Hunk", false, false), ("Inline", false, true), ("Split", true, true)] {
+            let on = self.split == split && (split || self.full == full);
+            controls = controls.child(button(cx, title, move |s, w, cx| {
+                s.split = split;
+                s.full = full || split;
                 if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
-            }).when(on, |s| s.text_color(rgb(BLUE)).bg(rgb(ACTIVE))));
+            }).when(on, |s| s.text_color(rgb(ACCENT)).bg(rgb(ACTIVE))));
         }
+        controls = controls.child(button(cx, "Ignore space", |s, w, cx| {
+            s.ignore = !s.ignore;
+            if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
+        }).when(self.ignore, |s| s.text_color(rgb(ACCENT)).bg(rgb(ACTIVE))));
+        controls = controls.child(button(cx, "Syntax", |s, w, cx| {
+            s.highlight = !s.highlight;
+            if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
+        }).when(self.highlight, |s| s.text_color(rgb(ACCENT)).bg(rgb(ACTIVE))));
         let lfs = file.hunks.iter().flat_map(|h| &h.lines).any(|l| l.content.starts_with("version https://git-lfs.github.com/spec/"));
         col().flex_1().overflow_hidden()
             .child(bar().child(icon_text_button(cx, "back-graph", gpui_component::IconName::ChevronLeft.path(), "Graph", "Back to graph", |s, w, _| s.back(w)))
-                .child(label(path.clone(), TEXT).flex_1())
-                .child(label(format!("+{}  −{}", file.additions, file.deletions), GREEN)))
+                .child(label(path.clone(), TEXT).flex_1().font_family(mono_font()))
+                .child(label(format!("+{}", file.additions), ADDED))
+                .child(label(format!("−{}", file.deletions), REMOVED)))
             .child(controls.child(button(cx, "Blame", move |s, w, cx| s.blame(path.clone(), w, cx)))
                 .child(button(cx, "History", move |s, w, cx| s.file_history(history.clone(), w, cx))))
             .when(lfs, |s| s.child(label("Git LFS pointer", AMBER).p_2()))
@@ -237,15 +247,16 @@ impl Repo {
 
     fn composer(&self, state: &status::StatusInfo, cx: &Context<Self>) -> Div {
         let len = self.summary.read(cx).value().chars().count();
-        let sign = match self.sign {
-            Some(true) => "Sign: on", Some(false) => "Sign: off",
-            None if state.gpg_sign == Some(true) => "Default: signed", None => "Default: unsigned",
-        };
-        col().p_2().gap_2().flex_none().border_t_1().border_color(rgb(LINE))
-            .child(row().child(Input::new(&self.summary))
-                .child(label(format!("{len}/72"), if len > 72 { AMBER } else { DIM }).flex_none().text_xs()))
-            .child(Input::new(&self.description).h(px(86.)))
-            .child(row().flex_wrap()
+        let staged = state.staged.len();
+        let can = self.amend || (staged > 0 && !self.summary.read(cx).value().trim().is_empty());
+        let commit_label = if self.amend { "Amend Commit".to_string() }
+            else if staged == 0 { "Stage changes to commit".to_string() }
+            else { format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" }) };
+        col().p_3().gap_2().flex_none().border_t_1().border_color(rgb(LINE)).bg(rgb(PANEL))
+            .child(row()
+                .child(label("Commit", TEXT).font_weight(FontWeight::SEMIBOLD).flex_1())
+                .when(self.sign.unwrap_or(state.gpg_sign.unwrap_or(false)), |s| s.child(label("signed", ADDED).text_xs()))
+                .when(self.no_verify, |s| s.child(label("no-verify", MODIFIED).text_xs()))
                 .child(button(cx, "Amend", |s, w, cx| {
                     if s.amend { s.amend = false; }
                     else if s.message(cx).is_empty() {
@@ -255,59 +266,142 @@ impl Repo {
                                 s.amend = true;
                             });
                     } else { s.amend = true; }
-                }).when(self.amend, |s| s.text_color(rgb(AMBER))))
+                }).when(self.amend, |s| s.text_color(rgb(MODIFIED))))
                 .child(button(cx, "Skip hooks", |s, _, _| s.no_verify = !s.no_verify)
-                    .when(self.no_verify, |s| s.text_color(rgb(AMBER))))
-                .child(button(cx, sign, |s, _, _| s.sign = match s.sign { None => Some(true), Some(true) => Some(false), _ => None })))
-            .child(row().child(button(cx, "Commit", |s, w, cx| s.commit(false, w, cx)).bg(rgb(0x205b49)).flex_1())
-                .child(button(cx, "Commit & push", |s, w, cx| s.commit(true, w, cx)).text_color(rgb(GREEN))))
+                    .when(self.no_verify, |s| s.text_color(rgb(MODIFIED))))
+                .child(button(cx, "Sign", |s, _, _| s.sign = match s.sign { None => Some(true), Some(true) => Some(false), _ => None })))
+            .child(row().child(Input::new(&self.summary).flex_1())
+                .child(label(format!("{}", 72i32 - len as i32), if len > 72 { REMOVED } else { DIM }).flex_none().text_xs()))
+            .child(Input::new(&self.description).h(px(70.)))
+            .child(row().gap_2()
+                .child(button(cx, commit_label, |s, w, cx| s.commit(false, w, cx))
+                    .bg(rgb(if can { mix(SURFACE, ADDED, 0.55) } else { HOVER })).flex_1()
+                    .when(!can, |s| s.opacity(0.55)))
+                .child(icon_button(cx, "commit-push", gpui_component::IconName::ArrowUp.path(), "Commit & Push", |s, w, cx| s.commit(true, w, cx))))
+    }
+
+    fn status_mark(status: &str) -> (u32, &'static str) {
+        match status {
+            "added" | "untracked" => (ADDED, "+"),
+            "deleted" => (REMOVED, "−"),
+            "renamed" | "copied" => (RENAMED, "→"),
+            "conflicted" => (REMOVED, "!"),
+            _ => (MODIFIED, "●"),
+        }
+    }
+
+    fn wip_rows(&self) -> Vec<WipRow> {
+        let Some(st) = self.data.as_ref().map(|d| &d.status) else { return vec![] };
+        let mut rows = Vec::new();
+        if !st.conflicted.is_empty() {
+            rows.push(WipRow::Header { title: "Conflicts", count: st.conflicted.len(), staged: false, conflict: true });
+            for f in wip_tree::sort_files(&st.conflicted, self.wip_sort_desc) {
+                rows.push(WipRow::File { file: f, staged: false, conflict: true, depth: 0 });
+            }
+        }
+        rows.extend(self.section_rows("Unstaged Files", &st.unstaged, false, self.unstaged_open, self.collapsed_unstaged.as_ref()));
+        rows.extend(self.section_rows("Staged Files", &st.staged, true, self.staged_open, self.collapsed_staged.as_ref()));
+        rows
+    }
+
+    fn section_rows(&self, title: &'static str, files: &[status::FileEntry], staged: bool, open: bool, collapsed: Option<&HashSet<String>>) -> Vec<WipRow> {
+        let mut rows = vec![WipRow::Header { title, count: files.len(), staged, conflict: false }];
+        if !open { return rows; }
+        let sorted = wip_tree::sort_files(files, self.wip_sort_desc);
+        if self.wip_tree_mode {
+            let root = wip_tree::build(&sorted, self.wip_sort_desc);
+            let collapsed = collapsed.cloned().unwrap_or_else(|| wip_tree::default_collapsed(&root, files.len()));
+            for row in wip_tree::visible_rows(&root, &collapsed) {
+                match row {
+                    wip_tree::VisibleRow::Folder { path, name, depth, expanded, file_count } => {
+                        rows.push(WipRow::Folder { path, name, depth, expanded, file_count, staged });
+                    }
+                    wip_tree::VisibleRow::File { file, depth } => rows.push(WipRow::File { file, staged, conflict: false, depth }),
+                }
+            }
+        } else {
+            for file in sorted {
+                rows.push(WipRow::File { file, staged, conflict: false, depth: 0 });
+            }
+        }
+        rows
     }
 
     fn work_row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let st = &self.data.as_ref().unwrap().status;
-        let mut index = i;
-        let mut item = row().id(i).h(px(28.)).px_2().w_full().overflow_hidden();
-        for (name, files) in [("Conflicts", &st.conflicted), ("Unstaged", &st.unstaged), ("Staged", &st.staged)] {
-            if files.is_empty() && name == "Conflicts" { continue; }
-            let staged = name == "Staged";
-            if index == 0 {
-                item = item.child(label(format!("{name}  ·  {}", files.len()), if name == "Conflicts" { RED } else { DIM }).flex_1().min_w_0());
-                if !files.is_empty() && name != "Conflicts" {
-                    item = if staged { item.child(self.action(cx, "Unstage all", Git::UnstageAll)) }
-                        else { item.child(self.action(cx, "Stage all", Git::StageAll))
-                            .child(self.action(cx, "Discard", Git::Discard {
-                                files: files.iter().map(|f| f.path.clone()).collect(),
-                            })) };
+        let rows = self.wip_rows();
+        let Some(row_data) = rows.get(i).cloned() else { return row().id(i).h(px(22.)); };
+        match row_data {
+            WipRow::Header { title, count, staged, conflict } => {
+                let open = if conflict { true } else if staged { self.staged_open } else { self.unstaged_open };
+                let mut item = row().id(("wip-h", i)).h(px(32.)).px_2().w_full().bg(rgb(PANEL))
+                    .child(label(if open { "▾" } else { "▸" }, DIM).w(px(12.)))
+                    .child(label(format!("{title} ({count})"), TEXT).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1());
+                if !conflict {
+                    item = item.cursor_pointer().on_click(cx.listener(move |s, _, _, cx| {
+                        if staged { s.staged_open = !s.staged_open; } else { s.unstaged_open = !s.unstaged_open; }
+                        cx.notify();
+                    }));
+                    if count > 0 {
+                        item = if staged { item.child(self.action(cx, "Unstage All Changes", Git::UnstageAll).text_color(rgb(REMOVED))) }
+                            else { item.child(self.action(cx, "Stage All Changes", Git::StageAll).text_color(rgb(ADDED))) };
+                    }
                 }
-                return item;
+                item
             }
-            index -= 1;
-            if let Some(f) = files.get(index) {
-                let path = f.path.clone();
-                let files: Vec<String> = std::iter::once(path.clone()).chain(f.old_path.clone()).collect();
-                let conflict = name == "Conflicts";
-                let shown = if self.tree { path.rsplit('/').next().unwrap_or(&path).to_string() } else { path.clone() };
-                let title = format!("{}   {}", f.status[..1].to_uppercase(), shown);
-                item = item.child(label(title, if staged { GREEN } else { TEXT }).flex_1().min_w_0().cursor_pointer()
-                    .id("file").hover(|s| s.text_color(rgb(BLUE)))
+            WipRow::Folder { path, name, depth, expanded, file_count, staged } => {
+                row().id(SharedString::from(format!("dir:{staged}:{path}"))).h(px(22.)).w_full()
+                    .pl(px(12. + depth as f32 * 14.)).pr_2().gap_1().cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(label(if expanded { "▾" } else { "▸" }, DIM).w(px(12.)))
+                    .child(label(name, DIM).text_xs().flex_1())
+                    .child(label(file_count.to_string(), MUTED).text_xs())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let slot = if staged { &mut s.collapsed_staged } else { &mut s.collapsed_unstaged };
+                        let files = if staged { s.data.as_ref().map(|d| d.status.staged.as_slice()).unwrap_or(&[]) }
+                            else { s.data.as_ref().map(|d| d.status.unstaged.as_slice()).unwrap_or(&[]) };
+                        let root = wip_tree::build(files, s.wip_sort_desc);
+                        let mut set = slot.clone().unwrap_or_else(|| wip_tree::default_collapsed(&root, files.len()));
+                        if expanded { set.insert(path.clone()); } else { set.remove(&path); }
+                        *slot = Some(set);
+                        cx.notify();
+                    }))
+            }
+            WipRow::File { file, staged, conflict, depth } => {
+                let path = file.path.clone();
+                let files: Vec<String> = std::iter::once(path.clone()).chain(file.old_path.clone()).collect();
+                let (color, mark) = Self::status_mark(&file.status);
+                let selected = self.patch.as_ref().is_some_and(|p| p.file.path == path && matches!(p.source, Source::Work(s) if s == staged));
+                let shown = if self.wip_tree_mode { file_name(&path).to_string() } else { path.clone() };
+                let mut item = row().id(SharedString::from(format!("f:{staged}:{path}"))).h(px(23.)).w_full()
+                    .pl(px(12. + depth as f32 * 14. + if self.wip_tree_mode { 12. } else { 0. })).pr_2().gap_1()
+                    .cursor_pointer()
+                    .when(selected, |s| s.bg(rgb(mix(SURFACE, ACCENT, 0.16))).border_1().border_color(rgb(ACCENT)))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(label(mark, color).w(px(12.)).text_xs())
+                    .child(label(shown, TEXT).text_xs().flex_1())
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if conflict { s.merge_editor(path.clone(), w, cx); }
                         else { s.show_patch(Source::Work(staged), path.clone(), w, cx); }
-                    })));
-                return if staged {
-                    item.child(icon_button_sm(cx, ("unstage", i), gpui_component::IconName::Minus.path(), "Unstage file", move |s, w, cx| s.run("Unstage", Git::Unstage { files: files.clone() }, w, cx)))
-                } else if conflict {
-                    let file = f.path.clone();
-                    item.child(button(cx, "Resolve", move |s, w, _| s.menu(tools::Menu::Conflict(file.clone()), w)))
+                    }));
+                if conflict {
+                    let file = file.path.clone();
+                    item = item.child(ghost_button(cx, "Ours", {
+                        let file = file.clone();
+                        move |s, w, cx| s.run("Ours", Git::ConflictTake { file: file.clone(), side: "ours".into(), delete_orig: false }, w, cx)
+                    })).child(ghost_button(cx, "Theirs", {
+                        let file = file.clone();
+                        move |s, w, cx| s.run("Theirs", Git::ConflictTake { file: file.clone(), side: "theirs".into(), delete_orig: false }, w, cx)
+                    })).child(ghost_button(cx, "Resolved", move |s, w, cx| s.run("Resolved", Git::Stage { files: vec![file.clone()] }, w, cx)));
+                } else if staged {
+                    item = item.child(icon_button_sm(cx, ("unstage", i), gpui_component::IconName::Minus.path(), "Unstage file", move |s, w, cx| s.run("Unstage", Git::Unstage { files: files.clone() }, w, cx)));
                 } else {
-                    let discard = vec![f.path.clone()];
-                    item.child(icon_button_sm(cx, ("stage", i), gpui_component::IconName::Plus.path(), "Stage file", move |s, w, cx| s.run("Stage", Git::Stage { files: files.clone() }, w, cx)))
-                        .child(icon_button_sm(cx, ("discard", i), gpui_component::IconName::Close.path(), "Discard changes", move |s, w, cx| s.run("Discard", Git::Discard { files: discard.clone() }, w, cx)).text_color(rgb(RED)))
-                };
+                    let discard = vec![file.path.clone()];
+                    item = item.child(icon_button_sm(cx, ("stage", i), gpui_component::IconName::Plus.path(), "Stage file", move |s, w, cx| s.run("Stage", Git::Stage { files: files.clone() }, w, cx)))
+                        .child(icon_button_sm(cx, ("discard", i), "icons/trash-2.svg", "Discard changes", move |s, w, cx| s.run("Discard", Git::Discard { files: discard.clone() }, w, cx)));
+                }
+                item
             }
-            index -= files.len();
         }
-        item
     }
 
     fn stats(&self) -> &[diff::FileStat] {
@@ -319,60 +413,115 @@ impl Repo {
     }
 
     pub(super) fn inspector(&self, cx: &Context<Self>) -> Div {
-        let mut panel = col().w(px(380.)).flex_none().min_w_0().bg(rgb(PANEL)).border_l_1().border_color(rgb(LINE));
+        let mut panel = col().w(px(INSPECTOR_WIDTH)).flex_none().min_w_0().bg(rgb(SURFACE)).border_l_1().border_color(rgb(LINE));
         match &self.selection {
             Selection::Worktree => {
                 let Some(data) = &self.data else { return panel };
                 let st = &data.status;
-                let count = st.staged.len() + st.unstaged.len() + st.conflicted.len() + 2 + usize::from(!st.conflicted.is_empty());
-                let changes = st.staged.len() + st.unstaged.len() + st.conflicted.len();
-                return panel.child(bar()
-                    .child(label(format!("{changes} file changes on {}", st.branch.as_deref().unwrap_or("detached HEAD")), TEXT).flex_1().min_w_0())
-                    .child(icon_button(cx, "toggle-tree", if self.tree { gpui_component::IconName::FolderOpen.path() } else { gpui_component::IconName::File.path() }, if self.tree { "Show full paths" } else { "Show filenames" }, |s, _, _| s.tree = !s.tree))
-                    .child(icon_button(cx, "discard-all", "icons/trash-2.svg", "Discard all changes", |s, w, cx| s.run("Discard all", Git::DiscardAll, w, cx)).text_color(rgb(RED))))
+                let changes = {
+                    let mut set = HashSet::new();
+                    for f in st.staged.iter().chain(&st.unstaged).chain(&st.conflicted) { set.insert(f.path.clone()); }
+                    set.len()
+                };
+                let count = self.wip_rows().len();
+                let branch = st.branch.clone().unwrap_or_else(|| "detached HEAD".into());
+                return panel
+                    .child(row().flex_none().h(px(36.)).px_2().gap_2().border_b_1().border_color(rgb(LINE))
+                        .child(icon_button(cx, "discard-all", "icons/trash-2.svg", "Discard all changes", |s, w, cx| s.run("Discard all", Git::DiscardAll, w, cx)))
+                        .child(label(format!("{changes} file change{} on", if changes == 1 { "" } else { "s" }), DIM).text_xs())
+                        .child(pill(branch, lane(0), true)))
+                    .child(row().flex_none().h(px(32.)).px_2().gap_2().border_b_1().border_color(rgb(LINE))
+                        .child(icon_button(cx, "sort-wip", gpui_component::IconName::ArrowDown.path(), "Toggle sort", |s, _, _| s.wip_sort_desc = !s.wip_sort_desc))
+                        .child(button(cx, "Path", |s, _, _| s.wip_tree_mode = false).when(!self.wip_tree_mode, |s| s.bg(rgb(ACTIVE)).text_color(rgb(ACCENT))))
+                        .child(button(cx, "Tree", |s, _, _| s.wip_tree_mode = true).when(self.wip_tree_mode, |s| s.bg(rgb(ACTIVE)).text_color(rgb(ACCENT)))))
                     .child(uniform_list("changes", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                         range.map(|i| s.work_row(i, cx)).collect::<Vec<_>>()
                     })).flex_1()).child(self.composer(st, cx));
             }
             Selection::Commit(d) => {
                 let id = d.id.clone();
-                let base = d.parents.first().cloned();
+                let cherry = id.clone();
+                let revert = id.clone();
+                let branch = id.clone();
                 let copy = id.clone();
-                panel = panel.child(bar()
-                    .child(icon_text_button(cx, "back-wip", gpui_component::IconName::ChevronLeft.path(), "WIP", "Back to working tree", |s, w, _| s.changes(w)))
-                    .child(icon_text_button(cx, "copy-sha", gpui_component::IconName::Copy.path(), d.short_id.clone(), "Copy full SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                    .child(icon_button(cx, "commit-actions", gpui_component::IconName::Ellipsis.path(), "Commit actions", move |s, w, _| s.menu(tools::Menu::Commit(id.clone(), base.clone()), w))))
-                    .child(label(format!("{}  ·  {}", d.author, date(d.time)), DIM).px_2().pt_2())
-                    .child(label(d.email.clone(), DIM).text_xs().px_2())
-                    .child(div().id("message-body").overflow_y_scroll().max_h(px(160.)).p_2().child(d.message.clone()));
+                let adds: usize = d.files.iter().map(|f| f.additions).sum();
+                let dels: usize = d.files.iter().map(|f| f.deletions).sum();
+                let body = d.message.split_once('\n').map(|(_, b)| b.trim().to_string()).unwrap_or_default();
+                panel = panel.child(col().flex_none().p_3().gap_2()
+                    .child(row().child(label("commit", DIM).text_xs()).child(label(d.short_id.clone(), TEXT).font_family(mono_font()).text_xs())
+                        .child(icon_button_sm(cx, "copy-sha", gpui_component::IconName::Copy.path(), "Copy full SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
+                    .when(!d.parents.is_empty(), |s| {
+                        let mut parents = row().child(label(if d.parents.len() > 1 { "parents" } else { "parent" }, DIM).text_xs());
+                        for p in &d.parents {
+                            let jump = p.clone();
+                            parents = parents.child(button(cx, p[..7.min(p.len())].to_string(), move |s, w, cx| s.inspect(jump.clone(), false, w, cx)).font_family(mono_font()));
+                        }
+                        if d.parents.len() > 1 { parents = parents.child(label("· merge", DIM).text_xs()); }
+                        s.child(parents)
+                    })
+                    .child(label(d.summary.clone(), TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .when(!body.is_empty(), |s| s.child(div().id("message-body").overflow_y_scroll().max_h(px(120.)).text_color(rgb(DIM)).text_xs().child(body)))
+                    .child(row().gap_2()
+                        .child(div().size(px(30.)).rounded_full().bg(rgb(lane(d.author.len()))).flex().items_center().justify_center()
+                            .child(label(initials(&d.author), NODE_INK).text_xs().font_weight(FontWeight::BOLD)))
+                        .child(col().child(label(d.author.clone(), TEXT).text_sm().font_weight(FontWeight::MEDIUM))
+                            .child(label(format!("authored {}", date(d.time)), DIM).text_xs())))
+                    .child(row().gap_1()
+                        .child(ghost_button(cx, "Cherry-pick", move |s, w, cx| s.run("Cherry-pick", Git::CherryPick { id: cherry.clone(), no_commit: false }, w, cx)))
+                        .child(ghost_button(cx, "Revert", move |s, w, cx| s.run("Revert", Git::Revert { id: revert.clone(), no_commit: false }, w, cx)))
+                        .child(ghost_button(cx, "Branch…", move |s, w, cx| s.new_branch(&branch, w, cx)))
+                        .child(ghost_button(cx, "More", {
+                            let id = id.clone();
+                            let base = d.parents.first().cloned();
+                            move |s, w, _| s.menu(tools::Menu::Commit(id.clone(), base.clone()), w)
+                        })))
+                    .child(row().child(label(format!("{} changed file{}", d.files.len(), if d.files.len() == 1 { "" } else { "s" }), TEXT).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        .child(label(format!("+{adds}"), ADDED).text_xs())
+                        .child(label(format!("−{dels}"), REMOVED).text_xs()))
+                    .child(row().child(button(cx, "Path", |s, _, _| s.commit_tree = false).when(!self.commit_tree, |s| s.bg(rgb(ACTIVE))))
+                        .child(button(cx, "Tree", |s, _, _| s.commit_tree = true).when(self.commit_tree, |s| s.bg(rgb(ACTIVE))))));
             }
             Selection::Compare(d) => {
-                panel = panel.child(bar().child(button(cx, "‹ WIP", |s, w, _| s.changes(w)))
-                    .child(label(format!("{} → {}", d.from_short_id, d.to_short_id), BLUE)))
-                    .child(label(d.from_summary.clone(), DIM).p_2()).child(label(d.to_summary.clone(), TEXT).px_2());
+                panel = panel.child(col().p_3().gap_1()
+                    .child(label("Compare Revisions", TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(format!("{} → {}", d.from_short_id, d.to_short_id), ACCENT).font_family(mono_font()))
+                    .child(label(d.from_summary.clone(), DIM).text_xs())
+                    .child(label(d.to_summary.clone(), TEXT).text_xs()));
             }
         }
         let n = self.stats().len();
-        panel.child(heading(format!("CHANGED FILES  ·  {n}")))
-            .child(uniform_list("files", n, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                range.map(|i| {
-                    let f = &s.stats()[i];
-                    let path = f.path.clone();
-                    let name = f.old_path.as_ref().map(|old| format!("{old} → {path}")).unwrap_or_else(|| path.clone());
-                    row().id(i).h(px(30.)).px_2().cursor_pointer().hover(|s| s.bg(rgb(LINE)))
-                        .child(label(name, TEXT).flex_1())
-                        .child(label(format!("+{}", f.additions), GREEN)).child(label(format!("−{}", f.deletions), RED))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let source = match &s.selection {
-                                Selection::Commit(d) => Source::Commit(d.id.clone()),
-                                Selection::Compare(d) => Source::Compare(d.from_id.clone(), d.to_id.clone()),
-                                Selection::Worktree => return,
-                            };
-                            s.show_patch(source, path.clone(), w, cx);
-                        }))
-                }).collect::<Vec<_>>()
-            })).flex_1())
+        panel.child(uniform_list("files", n, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+            range.map(|i| {
+                let f = &s.stats()[i];
+                let path = f.path.clone();
+                let selected = s.patch.as_ref().is_some_and(|p| p.file.path == path);
+                let (color, mark) = Self::status_mark(&f.status);
+                row().id(i).h(px(26.)).px_2().gap_1().cursor_pointer()
+                    .when(selected, |s| s.bg(rgb(mix(SURFACE, ACCENT, 0.16))).border_1().border_color(rgb(ACCENT)))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(label(mark, color).w(px(12.)).text_xs())
+                    .child(label(file_name(&path).to_string(), TEXT).text_xs())
+                    .child(label(directory(&path).to_string(), DIM).text_xs().flex_1())
+                    .when(f.additions > 0, |s| s.child(label(format!("+{}", f.additions), ADDED).text_xs()))
+                    .when(f.deletions > 0, |s| s.child(label(format!("−{}", f.deletions), REMOVED).text_xs()))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let source = match &s.selection {
+                            Selection::Commit(d) => Source::Commit(d.id.clone()),
+                            Selection::Compare(d) => Source::Compare(d.from_id.clone(), d.to_id.clone()),
+                            Selection::Worktree => return,
+                        };
+                        s.show_patch(source, path.clone(), w, cx);
+                    }))
+            }).collect::<Vec<_>>()
+        })).flex_1())
     }
+}
+
+#[derive(Clone)]
+enum WipRow {
+    Header { title: &'static str, count: usize, staged: bool, conflict: bool },
+    Folder { path: String, name: String, depth: usize, expanded: bool, file_count: usize, staged: bool },
+    File { file: status::FileEntry, staged: bool, conflict: bool, depth: usize },
 }
 
 #[cfg(test)]
