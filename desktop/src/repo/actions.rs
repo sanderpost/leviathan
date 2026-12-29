@@ -48,6 +48,11 @@ impl Guard {
     }
 }
 
+fn plan_checked_out(repo: &Repository, local: &str) -> bool {
+    repo.head().ok().and_then(|h| h.shorthand().map(str::to_owned)).as_deref() == Some(local)
+        && !repo.head_detached().unwrap_or(false)
+}
+
 fn inverse(action: &Git, path: &str) -> Result<Vec<Git>> {
     use Git::*;
     let repo = Repository::open(path)?;
@@ -62,6 +67,18 @@ fn inverse(action: &Git, path: &str) -> Result<Vec<Git>> {
         Rebase { .. } | RebaseInteractive { .. } | Merge { .. } | Pull { .. }
         | Revert { no_commit: false, .. } | CherryPick { no_commit: false, .. } =>
             head().map(|target| Reset { target, mode: "keep".into() }),
+        UpstreamSync { remote, .. } => {
+            let plan = upstream::plan(&repo, remote).ok();
+            plan.and_then(|plan| plan.local).and_then(|local| {
+                let name = format!("refs/heads/{local}");
+                let target = repo.refname_to_id(&name).ok()?.to_string();
+                if plan_checked_out(&repo, &local) {
+                    Some(Reset { target, mode: "hard".into() })
+                } else {
+                    Some(RefSet { name, target })
+                }
+            })
+        }
         BranchDelete { name, remote: None, .. } => restore_ref(format!("refs/heads/{name}")),
         TagDelete { name } => restore_ref(format!("refs/tags/{name}")),
         StashDrop { index } => refs::refs(&mut Repository::open(path)?)?.stashes.into_iter()

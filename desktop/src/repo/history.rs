@@ -298,9 +298,61 @@ impl Repo {
         if let Some(path) = &b.worktree_path {
             self.back(w);
             cx.emit(OpenTab(path.clone()));
-        } else {
-            self.run("Checkout", Git::Checkout { target: b.name.clone(), remote: b.remote.is_some(), auto_stash: true }, w, cx);
+            return;
         }
+        if b.remote.is_some() {
+            self.offer_upstream_sync(b.clone(), w, cx);
+            return;
+        }
+        self.run("Checkout", Git::Checkout { target: b.name.clone(), remote: false, auto_stash: true }, w, cx);
+    }
+
+    pub(super) fn offer_upstream_sync(&mut self, remote: refs::BranchInfo, w: &mut Window, cx: &mut Context<Self>) {
+        let plan = Repository::open(&self.info.path).ok().and_then(|repo| upstream::plan(&repo, &remote.name).ok());
+        let Some(plan) = plan else {
+            self.run("Checkout", Git::Checkout { target: remote.name.clone(), remote: true, auto_stash: true }, w, cx);
+            return;
+        };
+        if plan.relation != "behind" && plan.relation != "diverged" {
+            self.run("Checkout", Git::Checkout { target: remote.name.clone(), remote: true, auto_stash: true }, w, cx);
+            return;
+        }
+        let local = plan.local.clone().unwrap_or_default();
+        let diverged = plan.relation == "diverged";
+        let mut message = if diverged {
+            let lost = plan.lost.iter().map(|c| format!("{} {}", c.short_id, c.summary)).collect::<Vec<_>>().join("\n");
+            format!("Local {local} has commits that are not on {}. Resetting discards them:\n{lost}", plan.remote)
+        } else {
+            format!("Your local {local} is behind {}. Fast-forward local {local} to {}?", plan.remote, plan.remote)
+        };
+        if plan.dirty {
+            message.push_str("\nThe working tree has uncommitted changes. Stash them first; they will not be discarded silently.");
+        } else if !plan.checked_out {
+            message.push_str(&format!("\n{local} is not checked out, so only the branch ref will move."));
+        }
+        let buttons: Vec<&str> = if diverged {
+            if plan.dirty { vec!["Cancel", "Stash and Reset"] } else { vec!["Cancel", "Reset"] }
+        } else if plan.dirty {
+            vec!["Cancel", "Stash and Fast-forward"]
+        } else {
+            vec!["Cancel", "Fast-forward"]
+        };
+        let level = if diverged { PromptLevel::Critical } else { PromptLevel::Warning };
+        let answer = w.prompt(level, &message, Some(&self.info.path), &buttons, cx);
+        let remote_name = plan.remote.clone();
+        cx.spawn_in(w, async move |view, cx| {
+            let Ok(index) = answer.await else { return };
+            let choice = buttons.get(index).copied().unwrap_or("Cancel");
+            if choice == "Cancel" { return; }
+            let stash = choice.starts_with("Stash");
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.run(
+                    if diverged { "Reset local branch" } else { "Fast-forward local branch" },
+                    Git::UpstreamSync { remote: remote_name.clone(), hard: diverged, stash },
+                    w, cx,
+                );
+            });
+        }).detach();
     }
 
     pub(super) fn inspect(&mut self, id: String, compare: bool, w: &mut Window, cx: &mut Context<Self>) {

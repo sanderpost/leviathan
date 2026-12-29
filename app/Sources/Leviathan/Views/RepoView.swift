@@ -51,6 +51,29 @@ struct RepoView: View {
             Button(c.confirm, role: .destructive) { c.action() }
             Button("Cancel", role: .cancel) {}
         } message: { c in Text(c.message) }
+        .confirmationDialog(
+            store.upstreamSync.map { $0.diverged ? "Reset local \($0.local) to \($0.remote)?" : "Your local \($0.local) is behind \($0.remote)." } ?? "",
+            isPresented: Binding(get: { store.upstreamSync != nil }, set: { if !$0 { store.upstreamSync = nil } }),
+            presenting: store.upstreamSync
+        ) { req in
+            if req.diverged {
+                Button("Cancel", role: .cancel) {}
+                if req.dirty {
+                    Button("Stash and Reset", role: .destructive) { store.applyUpstreamSync(req, stash: true) }
+                } else {
+                    Button("Reset local \(req.local) to \(req.remote)", role: .destructive) { store.applyUpstreamSync(req, stash: false) }
+                }
+            } else {
+                if req.dirty {
+                    Button("Stash and Fast-forward local \(req.local)") { store.applyUpstreamSync(req, stash: true) }
+                } else {
+                    Button("Fast-forward local \(req.local)") { store.applyUpstreamSync(req, stash: false) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: { req in
+            Text(upstreamSyncMessage(req))
+        }
         .sheet(item: $store.prompt) { PromptSheet(request: $0) }
         .sheet(item: $store.rebaseRequest) { InteractiveRebaseSheet(store: store, request: $0) }
         .sheet(isPresented: $store.showCreatePR) { CreatePRSheet(store: store) }
@@ -83,6 +106,22 @@ struct RepoView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !isOpening { store.scheduleRefresh() }
         }
+    }
+
+    private func upstreamSyncMessage(_ req: UpstreamSyncRequest) -> String {
+        var lines: [String] = []
+        if req.diverged {
+            lines.append("Local \(req.local) has commits that are not on \(req.remote). Resetting discards them:")
+            lines.append(contentsOf: req.lost)
+        } else {
+            lines.append("Fast-forward local \(req.local) to \(req.remote)? This only moves the branch forward.")
+        }
+        if req.dirty {
+            lines.append("The working tree has uncommitted changes. Stash them first; they will not be discarded silently.")
+        } else if !req.checkedOut {
+            lines.append("\(req.local) is not checked out, so only the branch ref will move.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var dropBranchTitle: String {
