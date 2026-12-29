@@ -116,9 +116,7 @@ impl Repo {
         } else {
             icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx))
         };
-        bar().id("toolbar").overflow_x_scroll()
-            .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
-            .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs()))
+        let actions = row().flex_none().gap_0p5()
             .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| s.undo(false, w, cx)).when(undo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| s.undo(true, w, cx)).when(redo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
@@ -129,11 +127,15 @@ impl Repo {
             .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| s.new_branch("HEAD", w, cx)))
             .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| s.stash(w, cx)))
             .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)))
-            .child(icon_button(cx, "tb-tools", "icons/settings.svg", "Tools", |s, w, _| s.menu(Menu::Tools, w)))
-            .child(icon_button(cx, "tb-settings", "icons/settings.svg", "Settings", |_, _, cx| cx.emit(OpenSettings)))
-            .child(div().flex_1())
-            .child(icon("icons/search.svg", 13., DIM()))
-            .child(Input::new(&self.search).w(px(230.)))
+            .child(icon_button(cx, "tb-tools", "icons/wrench.svg", "Repository tools", |s, w, _| s.menu(Menu::Tools, w)));
+        bar().id("toolbar")
+            .child(row().flex_1().justify_start().min_w_0()
+                .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
+                .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs())))
+            .child(actions)
+            .child(row().flex_1().justify_end().min_w_0()
+                .child(icon("icons/search.svg", 13., DIM()))
+                .child(Input::new(&self.search).w(px(230.))))
     }
 
     fn matches_filter(&self, name: &str, cx: &App) -> bool {
@@ -436,8 +438,8 @@ impl Repo {
                 .child(div().absolute().left(lane_x(column, self.compact) - px(7.)).top(px(height / 2. - 7.))
                     .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE()))))
             .child(counts.flex_1())
-            .when(selected, |s| s.bg(rgb(mix(SURFACE(), ACCENT(), 0.16))).border_1().border_color(rgb(ACCENT())))
-            .hover(|s| s.bg(rgb(HOVER())))
+            .when(selected, |s| s.bg(rgb(wip_selection_fill())).border_1().border_color(rgb(ACCENT())))
+            .when(!selected, |s| s.hover(|s| s.bg(rgb(HOVER()))))
             .on_click(cx.listener(|s, _, w, _| s.changes(w)))
     }
 
@@ -512,10 +514,10 @@ impl Repo {
                 let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
                 div().w(px(width)).flex_none().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email)).into_any_element()
             }
-            GraphCol::Author => label(r.author.clone(), DIM()).text_xs().w(px(self.layout.author)).flex_none().px_2().into_any_element(),
+            GraphCol::Author => label(r.author.clone(), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { DIM() }).text_xs().w(px(self.layout.author)).flex_none().px_2().into_any_element(),
             GraphCol::Message => label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).flex_1().px_2().into_any_element(),
-            GraphCol::Date => label(ago(r.time), MUTED()).text_xs().w(px(self.layout.date)).flex_none().px_2().into_any_element(),
-            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_xs().font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
+            GraphCol::Date => label(ago(r.time), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { MUTED() }).text_xs().w(px(self.layout.date)).flex_none().px_2().into_any_element(),
+            GraphCol::Sha => label(r.short_id.clone(), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { DIM() }).text_xs().font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
         }
     }
 
@@ -524,7 +526,7 @@ impl Repo {
         if wip && i == 0 { return self.wip_row(cx).into_any_element(); }
         let i = if wip { i - 1 } else { i };
         let (height, _, node_r, _) = metrics(self.compact);
-        let mut line = row().id(i + 1).h(px(height)).w_full().cursor_pointer()
+        let mut line = row().id(i + 1).relative().h(px(height)).w_full().cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER())));
         let id = if let Some(results) = &self.results {
             let (id, text) = &results[i];
@@ -538,18 +540,19 @@ impl Repo {
             let wip_into = self.dirty() && head_id.as_deref() == Some(r.id.as_str());
             let refs_w = if self.layout.show_refs { self.layout.refs } else { 0. };
             let node_x = refs_w + f32::from(lane_x(r.column, self.compact));
-            for col in self.layout.visible() {
-                line = line.child(self.column_cell(col, r, head, wip_into, cx));
-            }
+            // Paint the streak first so author, message, SHA, pills and the node stay visible.
             if selected {
                 line = line.child(div().absolute().left(px(node_x)).right_0().top_0().h(px(height))
-                    .bg(rgb(mix(SURFACE(), ACCENT(), 0.22)))
+                    .bg(rgb(selection_fill()))
                     .border_1().border_color(rgb(ACCENT()))
                     .rounded_l(px(node_r)));
             }
+            for col in self.layout.visible() {
+                line = line.child(self.column_cell(col, r, head, wip_into, cx));
+            }
             r.id.clone()
         };
-        let line = line.relative()
+        let line = line
             .on_click(cx.listener({
                 let id = id.clone();
                 move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)

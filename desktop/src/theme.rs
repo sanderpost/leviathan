@@ -190,6 +190,33 @@ pub fn lane_rgb(color: usize) -> (u8, u8, u8) {
     (((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8)
 }
 
+/// Fill used behind a selected graph row. Painted before the row content.
+pub fn selection_fill() -> u32 {
+    mix(SURFACE(), ACCENT(), 0.22)
+}
+
+/// Fill used behind the selected WIP row.
+pub fn wip_selection_fill() -> u32 {
+    mix(SURFACE(), ACCENT(), 0.16)
+}
+
+fn channel_lum(c: u32) -> f32 {
+    let c = c as f32 / 255.;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// WCAG contrast ratio between two `0xRRGGBB` colours.
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let lum = |rgb: u32| {
+        0.2126 * channel_lum((rgb >> 16) & 0xff)
+            + 0.7152 * channel_lum((rgb >> 8) & 0xff)
+            + 0.0722 * channel_lum(rgb & 0xff)
+    };
+    let (l1, l2) = (lum(a), lum(b));
+    let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 /// Mix `fg` over `bg` at `alpha` (0–1). Used for lane bands and selection fills.
 pub fn mix(bg: u32, fg: u32, alpha: f32) -> u32 {
     let ch = |shift: u32| {
@@ -252,6 +279,20 @@ mod tests {
         assert_eq!(mix(0x000000, 0xffffff, 0.0), 0x000000);
         assert_eq!(mix(0x000000, 0xffffff, 1.0), 0xffffff);
         assert_eq!(mix(0x000000, 0xffffff, 0.5), 0x808080);
+    }
+
+    #[test]
+    fn selected_row_text_contrasts_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            set_theme(kind);
+            let fill = selection_fill();
+            let wip = wip_selection_fill();
+            assert!(contrast_ratio(TEXT(), fill) >= 4.5, "{kind:?} message on selection");
+            assert!(contrast_ratio(TEXT(), wip) >= 4.5, "{kind:?} WIP label on selection");
+            assert!(contrast_ratio(TEXT(), HOVER()) >= 4.5, "{kind:?} text on hover");
+            assert!(contrast_ratio(DIM(), HOVER()) >= 3.0, "{kind:?} secondary text on hover");
+        }
+        set_theme(ThemeKind::Dark);
     }
 
     #[test]
