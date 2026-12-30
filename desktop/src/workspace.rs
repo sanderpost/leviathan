@@ -116,10 +116,92 @@ impl Workspace {
         if !paths.is_empty() {
             this.open(paths.into_iter().map(Open::Discover).collect(), w, cx);
         }
+        this.start_automation(w, cx);
         if std::env::var("LEVIATHAN_VIEW").ok().as_deref() == Some("settings") {
             this.open_settings(cx);
         }
         this
+    }
+
+    fn start_automation(&self, w: &Window, cx: &mut Context<Self>) {
+        if !cfg!(debug_assertions) { return; }
+        let Ok(dir) = std::env::var("LEVIATHAN_AUTOMATION") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let _ = fs::create_dir_all(&dir);
+        cx.spawn_in(w, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
+                let command_path = dir.join("command");
+                let Ok(command) = fs::read_to_string(&command_path) else { continue };
+                let _ = fs::remove_file(&command_path);
+                let command = command.trim().to_string();
+                if command.is_empty() { continue; }
+                let result = view.update_in(cx, |this, w, cx| this.automate(&command, w, cx))
+                    .unwrap_or_else(|_| "err window closed".into());
+                let tmp = dir.join("result.tmp");
+                let _ = fs::write(&tmp, result);
+                let _ = fs::rename(&tmp, dir.join("result"));
+            }
+        }).detach();
+    }
+
+    fn automate(&mut self, command: &str, w: &mut Window, cx: &mut Context<Self>) -> String {
+        let mut parts = command.splitn(2, ' ');
+        let verb = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim();
+        match verb {
+            "tabs" => {
+                let names = self.tabs.iter().map(|t| t.read(cx).info.path.clone()).collect::<Vec<_>>().join("|");
+                format!("ok tabs={} active={} settings={} about={} switcher={} error={}", names, self.active.unwrap_or(999), self.settings_window.is_some() as u8, self.about_open as u8, self.switcher_open as u8, self.error.clone().unwrap_or_default())
+            }
+            "tab-select" => {
+                if let Ok(i) = rest.parse::<usize>() { self.select(Some(i), w, cx); }
+                format!("ok active={}", self.active.unwrap_or(999))
+            }
+            "tab-close" => {
+                if let Some(i) = self.active { self.close(i, w, cx); }
+                format!("ok tabs={}", self.tabs.len())
+            }
+            "tab-close-others" => {
+                if let Some(i) = self.active { self.close_others(i, w, cx); }
+                format!("ok tabs={}", self.tabs.len())
+            }
+            "tab-reorder" => {
+                let mut n = rest.split_whitespace();
+                if let (Some(from), Some(to)) = (n.next().and_then(|s| s.parse().ok()), n.next().and_then(|s| s.parse().ok())) {
+                    self.reorder_tab(from, to, w, cx);
+                }
+                "ok reorder".into()
+            }
+            "switcher" => { self.switcher_open = !self.switcher_open; cx.notify(); format!("ok switcher={}", self.switcher_open as u8) }
+            "settings" => { self.open_settings(cx); "ok settings".into() }
+            "about" => { self.about_open = true; cx.notify(); "ok about".into() }
+            "updates" => { self.check_for_updates(true, w, cx); "ok updates".into() }
+            "open" => { self.open(vec![Open::Discover(rest.into())], w, cx); "ok open".into() }
+            "init" => {
+                let mut n = rest.splitn(2, ' ');
+                let path = n.next().unwrap_or("").to_string();
+                let branch = n.next().unwrap_or("main").to_string();
+                self.open(vec![Open::Init(path, branch)], w, cx);
+                "ok init".into()
+            }
+            "clone" => {
+                let mut n = rest.splitn(2, ' ');
+                let url = n.next().unwrap_or("").to_string();
+                let dest = n.next().unwrap_or("").to_string();
+                self.open(vec![Open::Clone(url, dest)], w, cx);
+                "ok clone".into()
+            }
+            "recent-remove" => {
+                self.recent.retain(|p| p != rest);
+                self.save(cx);
+                format!("ok recents={}", self.recent.len())
+            }
+            _ => {
+                let Some(i) = self.active else { return "err no repository tab".into() };
+                self.tabs[i].update(cx, |repo, cx| repo.automate(command, w, cx))
+            }
+        }
     }
 
     fn save(&self, cx: &App) {
@@ -261,7 +343,7 @@ impl Workspace {
     }
 
     fn about_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
-        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+        div().id("about-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
             .child(col().w(px(360.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                 .child(plain("Leviathan", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                 .child(plain(format!("Version {}", update::current_version()), DIM()).text_sm())
@@ -273,7 +355,7 @@ impl Workspace {
         if let Some(offer) = &self.update_offer {
             let notes = offer.notes.clone();
             let version = offer.version.clone();
-            return Some(div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            return Some(div().id("update-offer-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
                 .child(col().w(px(460.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                     .child(plain("Update available", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                     .child(plain(format!("Leviathan {version} is ready to install."), DIM()).text_sm())
@@ -289,7 +371,7 @@ impl Workspace {
                         })))));
         }
         self.update_status.as_ref().map(|status| {
-            div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            div().id("update-status-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
                 .child(col().w(px(420.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                     .child(plain(status.clone(), TEXT()).text_sm())
                     .child(row().child(button(cx, "Close", |this, _, cx| { this.update_status = None; cx.notify(); }))))

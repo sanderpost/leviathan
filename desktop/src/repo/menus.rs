@@ -4,12 +4,38 @@ use crate::pills::{group_pills, GraphPill};
 use tools::Menu;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
+/// Context-menu `on_click` does not fire on Linux. See
+/// https://github.com/longbridge/gpui-kit/issues/3134
+/// Activate on mouse-down, and keep the item handler so Enter still works.
+pub(super) fn click_item(
+    label: impl Into<SharedString>,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
+) -> PopupMenuItem {
+    let label = label.into();
+    let mouse = handler.clone();
+    let rendered = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        let mouse = mouse.clone();
+        let rendered = rendered.clone();
+        div()
+            .id(rendered.clone())
+            .w_full()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                mouse(&ClickEvent::default(), window, cx);
+            })
+            .child(rendered.clone())
+    })
+    .on_click(handler)
+}
+
 pub(super) fn act(
     repo: Entity<Repo>,
     label: impl Into<SharedString>,
     f: impl Fn(&mut Repo, &mut Window, &mut Context<Repo>) + Clone + 'static,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+    click_item(label, move |_, w, cx| {
         let handle = w.window_handle();
         let f = f.clone();
         let repo = repo.clone();
@@ -27,7 +53,7 @@ pub(super) fn act(
 }
 
 pub(super) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+    click_item(label, move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
 }
@@ -451,7 +477,7 @@ impl MenuModel {
             if let Some(pr) = self.pr_for(&local.name) {
                 let url = pr.url.clone();
                 let noun = self.forge_noun();
-                menu = menu.item(PopupMenuItem::new(format!("Open {noun} #{}", pr.number)).on_click(move |_, _, cx| {
+                menu = menu.item(click_item(format!("Open {noun} #{}", pr.number), move |_, _, cx| {
                     if url.starts_with("https://") || url.starts_with("http://") { cx.open_url(&url); }
                 }));
             } else if local.is_head {
@@ -868,11 +894,11 @@ impl Repo {
         let abs = std::path::Path::new(&workdir).join(&file.path).to_string_lossy().into_owned();
         {
             let abs = abs.clone();
-            menu = menu.item(PopupMenuItem::new("Open File").on_click(move |_, _, _| open_path(abs.clone())));
+            menu = menu.item(click_item("Open File", move |_, _, _| open_path(abs.clone())));
         }
         {
             let abs = abs.clone();
-            menu = menu.item(PopupMenuItem::new("Reveal").on_click(move |_, _, _| reveal(abs.clone())));
+            menu = menu.item(click_item("Reveal", move |_, _, _| reveal(abs.clone())));
         }
         menu.item(copy_item("Copy Path", file.path))
     }
@@ -890,7 +916,7 @@ impl Repo {
         let abs = std::path::Path::new(&workdir).join(&path).to_string_lossy().into_owned();
         {
             let abs = abs.clone();
-            menu = menu.item(PopupMenuItem::new("Open File").on_click(move |_, _, _| open_path(abs.clone())));
+            menu = menu.item(click_item("Open File", move |_, _, _| open_path(abs.clone())));
         }
         menu.item(copy_item("Copy Path", path))
     }

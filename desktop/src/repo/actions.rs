@@ -129,10 +129,18 @@ fn execute(op: Operation, path: &str, label: String, journal: &mut Journal) -> R
 }
 
 pub(super) struct ActionConfirm {
-    message: String,
+    pub(super) message: String,
     label: String,
     op: Operation,
     guard: Option<Guard>,
+}
+
+impl Repo {
+    pub(super) fn confirm_pending(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pending) = self.action_confirm.take() else { return false };
+        self.perform(pending.label, pending.op, pending.guard, w, cx);
+        true
+    }
 }
 
 fn is_push_rejected(message: &str) -> bool {
@@ -305,7 +313,7 @@ impl Repo {
                     }).text_color(rgb(REMOVED())))))
     }
 
-    fn perform(&mut self, label: String, op: Operation, guard: Option<Guard>, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn perform(&mut self, label: String, op: Operation, guard: Option<Guard>, w: &Window, cx: &mut Context<Self>) {
         let Some(mut journal) = self.journal.take() else { return };
         self.cancel_read();
         self.refresh_id += 1;
