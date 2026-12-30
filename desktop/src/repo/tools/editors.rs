@@ -96,7 +96,7 @@ impl Repo {
         let Screen::Merge(editor) = &self.screen else { return };
         let content = editor.result.read(cx).value().to_string();
         if stage && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
-            self.notice = Some(("Resolve every conflict marker before staging.".into(), AMBER));
+            self.notice = Some(("Resolve every conflict marker before staging.".into(), AMBER()));
             return;
         }
         let path = editor.path.clone();
@@ -129,12 +129,12 @@ impl Repo {
             let conflict = row_data.conflict;
             let ordinal = row_data.ordinal;
             let mut line = row().id(i).h(px(DIFF_ROW)).w_full()
-                .child(div().w(px(3.)).h_full().bg(rgb(if conflict.is_some() { accent } else { SURFACE })))
-                .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM).w(px(36.)).text_xs().font_family(mono_font()))
-                .child(label(if row_data.placeholder { "(no lines on this side)".into() } else { row_data.text.clone() }, if row_data.placeholder { DIM } else { TEXT })
+                .child(div().w(px(3.)).h_full().bg(rgb(if conflict.is_some() { accent } else { SURFACE() })))
+                .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM()).w(px(36.)).text_xs().font_family(mono_font()))
+                .child(label(if row_data.placeholder { "(no lines on this side)".into() } else { row_data.text.clone() }, if row_data.placeholder { DIM() } else { TEXT() })
                     .font_family(mono_font()).text_xs().flex_1());
             if conflict.is_some() {
-                line = line.bg(rgb(mix(SURFACE, accent, if selected { 0.25 } else if current { 0.17 } else { 0.12 })))
+                line = line.bg(rgb(mix(SURFACE(), accent, if selected { 0.25 } else if current { 0.17 } else { 0.12 })))
                     .cursor_pointer()
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Screen::Merge(editor) = &mut s.screen {
@@ -153,9 +153,9 @@ impl Repo {
             list = list.child(line);
         }
         col().flex_1().min_w_0()
-            .child(row().flex_none().h(px(32.)).px_2().gap_2().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
+            .child(row().flex_none().h(px(32.)).px_2().gap_2().bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
                 .child(div().px_1().rounded_sm().border_1().border_color(rgb(accent)).text_color(rgb(accent)).text_xs().font_weight(FontWeight::BOLD).child(badge))
-                .child(label(commit.map(|c| format!("Commit {c} on")).unwrap_or_else(|| format!("Side {badge}")), DIM).text_xs())
+                .child(label(commit.map(|c| format!("Commit {c} on")).unwrap_or_else(|| format!("Side {badge}")), DIM()).text_xs())
                 .child(label(branch, accent).text_xs().font_weight(FontWeight::SEMIBOLD)))
             .child(list)
     }
@@ -176,25 +176,25 @@ impl Repo {
                     OutputSource::Unresolved => Some(MERGE_UNRESOLVED),
                 };
                 output = output.child(row().id(("out", i)).h(px(DIFF_ROW)).w_full()
-                    .when_some(accent, |s, c| s.bg(rgb(mix(SURFACE, c, if row_data.source == OutputSource::Unresolved { 0.26 } else { 0.18 }))))
-                    .child(div().w(px(3.)).h_full().bg(rgb(accent.unwrap_or(SURFACE))))
-                    .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM).w(px(40.)).text_xs().font_family(mono_font()))
-                    .child(label(if row_data.placeholder { "(unresolved conflict)".into() } else { row_data.text.clone() }, TEXT).font_family(mono_font()).text_xs().flex_1()));
+                    .when_some(accent, |s, c| s.bg(rgb(mix(SURFACE(), c, if row_data.source == OutputSource::Unresolved { 0.26 } else { 0.18 }))))
+                    .child(div().w(px(3.)).h_full().bg(rgb(accent.unwrap_or(SURFACE()))))
+                    .child(label(row_data.line_number.map(|n| n.to_string()).unwrap_or_default(), DIM()).w(px(40.)).text_xs().font_family(mono_font()))
+                    .child(label(if row_data.placeholder { "(unresolved conflict)".into() } else { row_data.text.clone() }, TEXT()).font_family(mono_font()).text_xs().flex_1()));
             }
         }
         col().flex_1().min_h_0()
             .child(bar()
                 .child(icon_text_button(cx, "merge-back", gpui_component::IconName::ChevronLeft.path(), "Graph", "Back to graph", |s, w, _| s.back(w)))
-                .child(label(file_name(&editor.path).to_string(), TEXT).font_weight(FontWeight::SEMIBOLD))
-                .child(label(format!("({} conflict{})", editor.data.conflicts, if editor.data.conflicts == 1 { "" } else { "s" }), DIM).text_xs().flex_1())
-                .child(button(cx, "Save", |s, w, cx| s.save_merge(true, w, cx)).bg(rgb(mix(SURFACE, ADDED, 0.45)))))
+                .child(label(file_name(&editor.path).to_string(), TEXT()).font_weight(FontWeight::SEMIBOLD))
+                .child(label(format!("({} conflict{})", editor.data.conflicts, if editor.data.conflicts == 1 { "" } else { "s" }), DIM()).text_xs().flex_1())
+                .child(button(cx, "Save", |s, w, cx| s.save_merge(true, w, cx)).bg(rgb(mix(SURFACE(), ADDED(), 0.45)))))
             .child(div().flex().flex_1().min_h_0()
                 .child(self.merge_side_pane(editor, true, cx))
-                .child(div().w(px(1.)).bg(rgb(LINE)))
+                .child(div().w(px(1.)).bg(rgb(LINE())))
                 .child(self.merge_side_pane(editor, false, cx)))
-            .child(col().h(px(220.)).flex_none().border_t_1().border_color(rgb(LINE))
-                .child(row().flex_none().h(px(34.)).px_3().gap_2().bg(rgb(PANEL))
-                    .child(label("Output", TEXT).font_weight(FontWeight::SEMIBOLD).flex_1())
+            .child(col().h(px(220.)).flex_none().border_t_1().border_color(rgb(LINE()))
+                .child(row().flex_none().h(px(34.)).px_3().gap_2().bg(rgb(PANEL()))
+                    .child(label("Output", TEXT()).font_weight(FontWeight::SEMIBOLD).flex_1())
                     .child(label(format!("conflict {} of {} · {unresolved} unresolved", editor.current + 1, conflicts.len().max(1)), MERGE_A).text_xs())
                     .child(button(cx, "↑", |s, _, cx| {
                         if let Screen::Merge(e) = &mut s.screen {
@@ -225,7 +225,7 @@ impl Repo {
                 .child(output))
     }
 
-    pub(super) fn plan(&mut self, base: Option<String>, w: &Window, cx: &mut Context<Self>) {
+    pub(in crate::repo) fn plan(&mut self, base: Option<String>, w: &Window, cx: &mut Context<Self>) {
         let start = base.clone();
         self.read("Planning rebase", w, cx, move |r| {
             Ok((r.head()?.peel_to_commit()?.id().to_string(), rebase::plan(r, start.as_deref())?))
@@ -240,18 +240,18 @@ impl Repo {
     fn run_plan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Plan(plan) = &self.screen else { return };
         if !plan.steps.iter().find(|s| s.action != "drop").is_some_and(|s| matches!(s.action, "pick" | "reword" | "edit")) {
-            self.notice = Some(("Keep at least one commit. The first kept commit cannot be squashed or fixed up.".into(), AMBER));
+            self.notice = Some(("Keep at least one commit. The first kept commit cannot be squashed or fixed up.".into(), AMBER()));
             return;
         }
         if self.data.as_ref().and_then(|d| d.status.head_id.as_ref()) != Some(&plan.head) {
-            self.notice = Some(("HEAD changed. Reopen the rebase plan.".into(), RED));
+            self.notice = Some(("HEAD changed. Reopen the rebase plan.".into(), RED()));
             return;
         }
         let mut steps = vec![];
         for todo in &plan.steps {
             let message = (todo.action == "reword").then(|| todo.message.read(cx).value().to_string());
             if message.as_ref().is_some_and(|s| s.trim().is_empty()) {
-                self.notice = Some(("A reworded message cannot be empty.".into(), RED));
+                self.notice = Some(("A reworded message cannot be empty.".into(), RED()));
                 return;
             }
             steps.push(rebase::Step { action: todo.action.into(), id: todo.id.clone(), message });
@@ -260,22 +260,32 @@ impl Repo {
     }
 
     pub(super) fn plan_view(&self, plan: &Plan, cx: &Context<Self>) -> Div {
-        let mut list = col().id("rebase").overflow_y_scroll().p_3().gap_2();
+        let mut list = col().id("rebase").overflow_y_scroll().p_3().gap_1();
         for (i, step) in plan.steps.iter().enumerate() {
-            let mut actions = row().child(label(format!("⠿  {}", &step.id[..7]), BLUE).id("handle").cursor_move()
-                .on_drag(DragStep(i, step.id[..7].into()), |drag, _, _, cx| cx.new(|_| DragLabel(drag.1.clone()))));
-            for (title, to) in [("↑", i.saturating_sub(1)), ("↓", (i + 1).min(plan.steps.len() - 1))] {
-                actions = actions.child(button(cx, title, move |s, _, _| {
-                    if let Screen::Plan(p) = &mut s.screen { p.steps.swap(i, to); }
-                }));
-            }
+            let action_color = match step.action {
+                "reword" => RENAMED(),
+                "squash" | "fixup" => lane(4),
+                "drop" => REMOVED(),
+                "edit" => MODIFIED(),
+                _ => TEXT(),
+            };
+            let mut pills = row().gap_1();
             for action in ["pick", "reword", "edit", "squash", "fixup", "drop"] {
-                actions = actions.child(button(cx, action, move |s, _, _| {
-                    if let Screen::Plan(p) = &mut s.screen { p.steps[i].action = action; }
-                }).when(step.action == action, |s| s.bg(rgb(ACTIVE)).text_color(rgb(BLUE))));
+                let on = step.action == action;
+                pills = pills.child(div().id(SharedString::from(format!("todo-{i}-{action}")))
+                    .px_1p5().h(px(20.)).rounded_sm().text_xs().cursor_pointer()
+                    .when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(action_color)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |s| s.text_color(rgb(DIM())).hover(|s| s.bg(rgb(HOVER()))))
+                    .child(action)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Screen::Plan(p) = &mut s.screen { p.steps[i].action = action; }
+                        cx.notify();
+                    })));
             }
-            list = list.child(row().id(i).flex_none().child(actions)
-                .drag_over::<DragStep>(|s, _, _, _| s.bg(rgb(ACTIVE)))
+            list = list.child(row().id(i).flex_none().h(px(if step.action == "reword" { 72. } else { 32. })).px_2().gap_2()
+                .rounded_md().border_1().border_color(rgb(LINE()))
+                .when(step.action == "drop", |s| s.opacity(0.55))
+                .drag_over::<DragStep>(|s, _, _, _| s.bg(rgb(ACTIVE())))
                 .on_drop(cx.listener(move |s, drag: &DragStep, _, cx| {
                     if let Screen::Plan(plan) = &mut s.screen && drag.0 < plan.steps.len() {
                         let step = plan.steps.remove(drag.0);
@@ -283,11 +293,15 @@ impl Repo {
                         cx.notify();
                     }
                 }))
-                .child(if step.action == "reword" { Input::new(&step.message).h(px(66.)).into_any_element() }
-                    else { label(step.message.read(cx).value(), TEXT).flex_1().into_any_element() }));
+                .child(label("⠿", DIM()).id(SharedString::from(format!("handle-{i}"))).cursor_move()
+                    .on_drag(DragStep(i, step.id[..7].into()), |drag, _, _, cx| cx.new(|_| DragLabel(drag.1.clone()))))
+                .child(label(step.id[..7.min(step.id.len())].to_string(), ACCENT()).font_family(mono_font()).text_xs().w(px(62.)).flex_none())
+                .child(pills)
+                .child(if step.action == "reword" { Input::new(&step.message).h(px(66.)).flex_1().into_any_element() }
+                    else { label(step.message.read(cx).value(), TEXT()).flex_1().into_any_element() }));
         }
-        col().flex_1().child(bar().child(label("Interactive rebase · oldest first · automatic stash", TEXT).flex_1())
-            .child(button(cx, "Start rebase", Self::run_plan).text_color(rgb(AMBER)))).child(list)
+        col().flex_1().child(bar().child(label("Interactive rebase · oldest first · drag to reorder · automatic stash", TEXT()).flex_1())
+            .child(button(cx, "Start rebase", Self::run_plan).text_color(rgb(AMBER())))).child(list)
     }
 }
 

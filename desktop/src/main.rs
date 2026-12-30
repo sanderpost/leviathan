@@ -3,9 +3,12 @@
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
 
+mod avatars;
 mod branch_tree;
+mod columns;
 mod merge;
 mod pills;
+mod prefs;
 mod repo;
 mod theme;
 mod ui;
@@ -16,7 +19,8 @@ use workspace::Workspace;
 fn main() {
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
+        let prefs = prefs::load();
+        Theme::change(if prefs.theme.is_dark() { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         {
             let theme = Theme::global_mut(cx);
             theme.font_family = ui::ui_font().into();

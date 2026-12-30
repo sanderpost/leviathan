@@ -40,7 +40,7 @@ pub(super) struct Form {
     submit: Option<Submit>,
 }
 
-fn optional(text: &str) -> Option<String> {
+pub(super) fn optional(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.into())
 }
 
@@ -51,7 +51,7 @@ impl Repo {
         self.focus.focus(w);
     }
 
-    fn form(&mut self, title: &str, fields: &[(&'static str, &str)], choices: &'static [&'static str],
+    pub(super) fn form(&mut self, title: &str, fields: &[(&'static str, &str)], choices: &'static [&'static str],
         submit: impl Fn(&[String], usize) -> Git + 'static, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_read();
         let fields: Vec<_> = fields.iter().map(|&(hint, value)| {
@@ -67,11 +67,11 @@ impl Repo {
         for (hint, field) in &form.fields {
             let value = field.read(cx).value().trim().to_owned();
             if value.is_empty() && !hint.contains("optional") {
-                self.notice = Some((format!("Missing: {hint}"), AMBER));
+                self.notice = Some((format!("Missing: {hint}"), AMBER()));
                 return;
             }
             if value.starts_with('-') && !hint.starts_with("Description") && !hint.starts_with("Message") {
-                self.notice = Some((format!("{hint} cannot start with a dash"), AMBER));
+                self.notice = Some((format!("{hint} cannot start with a dash"), AMBER()));
                 return;
             }
             args.push(value);
@@ -97,7 +97,7 @@ impl Repo {
             |v, i| Git::BranchCreate { name: v[0].clone(), start: Some(v[1].clone()), checkout: i == 0 }, w, cx);
     }
 
-    fn new_tag(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_tag(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.form("Create tag", &[("Name", ""), ("Target", target), ("Message (optional, creates annotated tag)", "")], &["Create tag"],
             |v, _| Git::TagCreate { name: v[0].clone(), target: v[1].clone(), message: optional(&v[2]) }, w, cx);
     }
@@ -112,6 +112,14 @@ impl Repo {
             |v, _| Git::RemoteAdd { name: v[0].clone(), url: v[1].clone() }, w, cx);
     }
 
+    pub(super) fn add_tree_from(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.form("Add worktree", &[("Destination", ""), ("Start revision / existing branch", start), ("New branch (optional)", "")],
+            &["Add worktree", "Detach HEAD", "Add without tracking"], |v, i| Git::WorktreeAdd {
+                dest: v[0].clone(), target: optional(&v[1]), new_branch: if i == 1 { None } else { optional(&v[2]) },
+                detach: i == 1, no_track: i == 2,
+            }, w, cx);
+    }
+
     pub(super) fn add_tree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.form("Add worktree", &[("Destination", ""), ("Start revision / existing branch", "HEAD"), ("New branch (optional)", "")],
             &["Add worktree", "Detach HEAD", "Add without tracking"], |v, i| Git::WorktreeAdd {
@@ -123,7 +131,7 @@ impl Repo {
     fn branch_menu(&self, b: &refs::BranchInfo, cx: &Context<Self>) -> Div {
         let branch = b.clone();
         let id = b.target.clone();
-        let mut panel = col().gap_2().child(label(b.full_name.clone(), GREEN).text_xl())
+        let mut panel = col().gap_2().child(label(b.full_name.clone(), GREEN()).text_xl())
             .child(row().child(button(cx, if b.worktree_path.is_some() { "Open worktree" } else { "Checkout" },
                 move |s, w, cx| s.checkout(&branch, w, cx)))
                 .child(button(cx, "Create branch here", move |s, w, cx| s.new_branch(&id, w, cx))));
@@ -170,13 +178,13 @@ impl Repo {
         }
         if !b.is_head {
             let mut delete = row().child(self.action(cx, if b.remote.is_some() { "Delete remote branch" } else { "Delete branch" },
-                Git::BranchDelete { name: b.name.clone(), remote: b.remote.clone(), force: false }).text_color(rgb(RED)));
+                Git::BranchDelete { name: b.name.clone(), remote: b.remote.clone(), force: false }).text_color(rgb(RED())));
             if b.remote.is_none() {
-                delete = delete.child(self.action(cx, "Force delete", Git::BranchDelete { name: b.name.clone(), remote: None, force: true }).text_color(rgb(RED)));
+                delete = delete.child(self.action(cx, "Force delete", Git::BranchDelete { name: b.name.clone(), remote: None, force: true }).text_color(rgb(RED())));
                 if let Some(upstream) = &b.upstream && let Some((remote, _)) = upstream.split_once('/') {
                     delete = delete.child(self.action(cx, "Delete local & upstream", Git::BranchDeleteBoth {
                         local: b.name.clone(), remote: remote.into(), remote_branch: upstream.clone(), force: false,
-                    }).text_color(rgb(RED)));
+                    }).text_color(rgb(RED())));
                 }
             }
             panel = panel.child(delete);
@@ -198,7 +206,7 @@ impl Repo {
                     .child(button(cx, "Apply patch", |s, w, cx| s.form("Apply patch", &[("Patch path", "")], &["Apply patch"],
                         |v, _| Git::PatchApply { file: v[0].clone() }, w, cx)))
                     .child(self.action(cx, "Force push with lease", Git::Push { force: true, skip_lease: false }))
-                    .child(self.action(cx, "Discard all changes", Git::DiscardAll).text_color(rgb(RED))))
+                    .child(self.action(cx, "Discard all changes", Git::DiscardAll).text_color(rgb(RED()))))
                 .child(heading("WORKTREES"))
                 .child(row().child(button(cx, "Add worktree", |s, w, cx| s.add_tree(w, cx)))
                     .child(self.action(cx, "Preview prune", Git::WorktreePrune { dry_run: true }))
@@ -216,13 +224,13 @@ impl Repo {
                     .child(button(cx, "Git LFS", |s, w, cx| s.read("Loading LFS", w, cx, |r| extras::lfs_info(&ops::workdir(r)?),
                         |s, info, _, _| s.screen = Screen::Lfs(info)))))
                 .child(heading("KEYBOARD"))
-                .child(label("Ctrl / ⌘  +  O  open    T  new tab    W  close tab    R  refresh    F  search", DIM))
-                .child(label("Ctrl / ⌘  +  Enter  commit    Shift + Enter  commit & push    S  save & resolve", DIM))
-                .child(label("Ctrl / ⌘  +  click to compare commits    ↑ ↓ navigate    Esc  back", DIM)),
+                .child(label("Ctrl / ⌘  +  O  open    T  new tab    W  close tab    R  refresh    F  search", DIM()))
+                .child(label("Ctrl / ⌘  +  Enter  commit    Shift + Enter  commit & push    S  save & resolve", DIM()))
+                .child(label("Ctrl / ⌘  +  click to compare commits    ↑ ↓ navigate    Esc  back", DIM())),
             Menu::Branch(b) => self.branch_menu(b, cx),
             Menu::Remote(r) => {
                 let remote = r.clone();
-                panel.child(label(r.name.clone(), BLUE)).child(label(r.url.clone().unwrap_or_default(), TEXT))
+                panel.child(label(r.name.clone(), BLUE())).child(label(r.url.clone().unwrap_or_default(), TEXT()))
                     .child(row().child(self.action(cx, "Fetch & prune", Git::Fetch { remote: Some(r.name.clone()), prune: true }))
                         .child(button(cx, "Edit URL", move |s, w, cx| {
                             let name = remote.name.clone();
@@ -233,11 +241,11 @@ impl Repo {
             }
             Menu::Tag(tag) => {
                 let id = tag.target.clone();
-                let mut panel = panel.child(label(tag.name.clone(), AMBER)).child(row()
+                let mut panel = panel.child(label(tag.name.clone(), AMBER())).child(row()
                     .child(button(cx, "View commit", move |s, w, cx| s.inspect(id.clone(), false, w, cx)))
                     .child(self.action(cx, "Delete local tag", Git::TagDelete { name: tag.name.clone() })));
                 for remote in self.data.iter().flat_map(|d| &d.refs.remotes) {
-                    panel = panel.child(row().id(SharedString::from(remote.name.clone())).child(label(remote.name.clone(), TEXT))
+                    panel = panel.child(row().id(SharedString::from(remote.name.clone())).child(label(remote.name.clone(), TEXT()))
                         .child(self.action(cx, "Push tag", Git::TagPush { name: tag.name.clone(), remote: remote.name.clone() }))
                         .child(self.action(cx, "Delete remote tag", Git::TagDeleteRemote { name: tag.name.clone(), remote: remote.name.clone() })));
                 }
@@ -246,7 +254,7 @@ impl Repo {
             Menu::Stash(st) => {
                 let index = st.index as u64;
                 let id = st.target.clone();
-                panel.child(label(st.message.clone(), TEXT)).child(row()
+                panel.child(label(st.message.clone(), TEXT())).child(row()
                     .child(button(cx, "Inspect", move |s, w, cx| s.inspect(id.clone(), false, w, cx)))
                     .child(self.action(cx, "Apply", Git::StashApply { index }))
                     .child(self.action(cx, "Pop", Git::StashPop { index }))
@@ -257,8 +265,8 @@ impl Repo {
             Menu::Tree(t) => {
                 let path = t.path.clone();
                 let target = path.clone();
-                let mut panel = panel.child(label(path.clone(), BLUE))
-                    .child(label(t.lock_reason.clone().or(t.prunable_reason.clone()).unwrap_or_default(), AMBER))
+                let mut panel = panel.child(label(path.clone(), BLUE()))
+                    .child(label(t.lock_reason.clone().or(t.prunable_reason.clone()).unwrap_or_default(), AMBER()))
                     .child(button(cx, "Open in tab", move |s, w, cx| { s.back(w); cx.emit(OpenTab(path.clone())); }));
                 if !t.is_main {
                     panel = panel.child(if t.locked { self.action(cx, "Unlock", Git::WorktreeUnlock { target }) }
@@ -271,7 +279,7 @@ impl Repo {
                         let mut actions = row().flex_wrap();
                         for (name, force, delete_branch) in [("Remove", false, false), ("Remove & delete branch", false, true),
                             ("Force remove", true, false), ("Force remove & delete branch", true, true)] {
-                            actions = actions.child(self.action(cx, name, Git::WorktreeRemove { target: t.path.clone(), force, delete_branch }).text_color(rgb(RED)));
+                            actions = actions.child(self.action(cx, name, Git::WorktreeRemove { target: t.path.clone(), force, delete_branch }).text_color(rgb(RED())));
                         }
                         panel = panel.child(actions);
                     }
@@ -287,7 +295,7 @@ impl Repo {
                 for mode in ["soft", "mixed", "hard"] {
                     reset = reset.child(self.action(cx, mode, Git::Reset { target: id.clone(), mode: mode.into() }));
                 }
-                panel.child(label(id.clone(), BLUE))
+                panel.child(label(id.clone(), BLUE()))
                     .child(row().child(self.action(cx, "Checkout detached", Git::Checkout { target: id.clone(), remote: false, auto_stash: true }))
                         .child(button(cx, "Branch", move |s, w, cx| s.new_branch(&branch, w, cx)))
                         .child(button(cx, "Tag", move |s, w, cx| s.new_tag(&tag, w, cx)))
@@ -303,7 +311,7 @@ impl Repo {
                         .child(self.action(cx, "Revert without commit", Git::Revert { id: id.clone(), no_commit: true })))
                     .child(heading("REWRITE HISTORY"))
                     .child(row().child(button(cx, "Interactive rebase from here", move |s, w, cx| s.plan(base.clone(), w, cx)))
-                        .child(self.action(cx, "Drop commit", Git::CommitDrop { id: id.clone() }).text_color(rgb(RED))))
+                        .child(self.action(cx, "Drop commit", Git::CommitDrop { id: id.clone() }).text_color(rgb(RED()))))
                     .child(heading("RESET TO COMMIT")).child(reset)
             }
             Menu::Settings => panel.child(heading("APPEARANCE"))
@@ -314,10 +322,10 @@ impl Repo {
                         |s, _, _| s.highlight = !s.highlight))
                     .child(button(cx, if self.tree { "File view: tree" } else { "File view: path" },
                         |s, _, _| s.tree = !s.tree)))
-                .child(label("These options apply to this window only.", DIM)),
+                .child(label("These options apply to this window only.", DIM())),
             Menu::Conflict(file) => {
                 let edit = file.clone();
-                panel.child(label(file.clone(), TEXT)).child(row()
+                panel.child(label(file.clone(), TEXT())).child(row()
                     .child(button(cx, "Merge editor", move |s, w, cx| s.merge_editor(edit.clone(), w, cx)))
                     .child(self.action(cx, "Ours", Git::ConflictTake { file: file.clone(), side: "ours".into(), delete_orig: false }))
                     .child(self.action(cx, "Theirs", Git::ConflictTake { file: file.clone(), side: "theirs".into(), delete_orig: false }))
@@ -345,52 +353,93 @@ impl Repo {
             move |s, data, _, _| s.screen = Screen::Reflog(name, data));
     }
 
+    pub(super) fn sheet_overlay(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut card = col().w(px(520.)).max_h(px(560.)).p_5().gap_3().rounded_lg()
+            .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg();
+        match &self.screen {
+            Screen::Form(form) => {
+                card = card.child(label(form.title.clone(), TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD));
+                for (hint, field) in &form.fields {
+                    card = card.child(heading(*hint)).child(Input::new(field));
+                }
+                let mut choices = row().mt_2().gap_2();
+                choices = choices.child(button(cx, "Cancel", |s, w, _| s.back(w)));
+                for (i, title) in form.choices.iter().enumerate() {
+                    choices = choices.child(button(cx, *title, move |s, w, cx| s.submit(i, w, cx)).text_color(rgb(GREEN())));
+                }
+                card = card.child(choices);
+            }
+            Screen::Menu(menu) => {
+                card = card.child(self.menu_view(menu, cx));
+                card = card.child(row().child(button(cx, "Close", |s, w, _| s.back(w))));
+            }
+            _ => {}
+        }
+        div().absolute().inset_0().flex().items_center().justify_center()
+            .bg(gpui::rgba(0x00000088))
+            .child(card)
+    }
+
     pub(super) fn tool_view(&self, cx: &Context<Self>) -> Div {
         let mut root = col().flex_1().child(bar().child(button(cx, "‹ Back", |s, w, _| s.back(w)))
-            .child(label(self.info.name.clone(), DIM)));
+            .child(label(self.info.name.clone(), DIM())));
         let mut body = col().gap_2().p_6();
         match &self.screen {
             Screen::Main => unreachable!(),
             Screen::Menu(menu) => body = body.child(self.menu_view(menu, cx)),
             Screen::Form(form) => {
-                body = body.child(label(form.title.clone(), TEXT).text_xl());
+                body = body.child(label(form.title.clone(), TEXT()).text_xl());
                 for (hint, field) in &form.fields {
                     body = body.child(heading(*hint)).child(Input::new(field));
                 }
                 let mut choices = row().mt_3();
                 for (i, title) in form.choices.iter().enumerate() {
-                    choices = choices.child(button(cx, *title, move |s, w, cx| s.submit(i, w, cx)).text_color(rgb(GREEN)));
+                    choices = choices.child(button(cx, *title, move |s, w, cx| s.submit(i, w, cx)).text_color(rgb(GREEN())));
                 }
                 body = body.child(choices);
             }
             Screen::Merge(editor) => return root.child(self.editor_view(editor, cx)),
             Screen::Plan(plan) => return root.child(self.plan_view(plan, cx)),
             Screen::Blame(file, blame) => {
-                root = root.child(bar().child(label(format!("Blame · HEAD · {file}"), BLUE)));
+                root = root.child(bar().child(label(format!("Blame · HEAD · {file}"), BLUE()).flex_1())
+                    .child(label(format!("{} lines · {} hunks", blame.lines.len(), blame.hunks.len()), DIM()).text_xs()));
                 return root.child(uniform_list("blame", blame.lines.len(), cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                     let Screen::Blame(_, data) = &s.screen else { return vec![] };
                     range.map(|i| {
                         let index = data.hunks.partition_point(|h| h.start_line <= i + 1).saturating_sub(1);
-                        let mut line = row().id(i).h(px(26.)).px_2();
+                        let mut line = row().id(i).h(px(22.)).px_2();
                         if let Some(h) = data.hunks.get(index) {
                             let id = h.id.clone();
-                            let days = (chrono::Utc::now().timestamp() - h.time) / 86400;
-                            let color = if days < 7 { GREEN } else if days < 90 { BLUE } else { DIM };
-                            line = line.cursor_pointer().hover(|s| s.bg(rgb(LINE)))
+                            let days = ((chrono::Utc::now().timestamp() - h.time) / 86400).max(0) as f32;
+                            let heat = (1. - (days / 365.).min(1.)) * 0.28;
+                            let first = h.start_line == i + 1;
+                            line = line.cursor_pointer().bg(rgb(mix(SURFACE(), lane(index), heat)))
+                                .hover(|s| s.bg(rgb(HOVER())))
                                 .on_click(cx.listener(move |s, _, w, cx| s.inspect(id.clone(), false, w, cx)))
-                                .child(label(format!("{}  {}  {}  {}", h.short_id, h.author, date(h.time), h.summary), color).w(px(430.)).flex_none());
+                                .child(div().w(px(3.)).h_full().flex_none().bg(rgb(lane(index))))
+                                .child(label(if first { h.short_id.clone() } else { String::new() }, ACCENT()).w(px(62.)).flex_none().font_family(mono_font()).text_xs())
+                                .child(label(if first { h.author.clone() } else { String::new() }, TEXT()).w(px(110.)).flex_none().text_xs())
+                                .child(label(if first { ago(h.time) } else { String::new() }, DIM()).w(px(64.)).flex_none().text_xs())
+                                .child(label(if first { h.summary.clone() } else { String::new() }, DIM()).w(px(220.)).flex_none().text_xs());
                         }
-                        line.child(label(format!("{}", i+1), DIM).w(px(50.))).child(changes::code(&data.lines[i], data.spans.as_ref().and_then(|v| v.get(i)).map(Vec::as_slice)))
+                        line.child(label(format!("{}", i+1), MUTED()).w(px(44.)).flex_none().text_xs())
+                            .child(changes::code(&data.lines[i], data.spans.as_ref().and_then(|v| v.get(i)).map(Vec::as_slice)))
                     }).collect::<Vec<_>>()
                 })).with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained).flex_1());
             }
             Screen::History(file, data) => {
-                body = body.child(heading(format!("File history · {file}")));
-                for entry in &data.entries {
+                body = body.child(heading(format!("File history · {file} · {} revisions", data.entries.len())));
+                for (i, entry) in data.entries.iter().enumerate() {
                     let id = entry.id.clone();
                     let file = file.clone();
-                    body = body.child(button(cx, format!("{}   {}   {}   {}", entry.short_id, date(entry.time), entry.author, entry.summary),
-                        move |s, w, cx| {
+                    body = body.child(row().id(("hist", i)).flex_none().h(px(36.)).px_2().gap_2().rounded_md()
+                        .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                        .child(div().size(px(22.)).rounded_full().bg(rgb(lane(entry.author.len()))).flex().items_center().justify_center()
+                            .child(label(initials(&entry.author), NODE_INK()).text_xs().font_weight(FontWeight::BOLD)))
+                        .child(col().flex_1()
+                            .child(label(entry.summary.clone(), TEXT()).text_sm())
+                            .child(label(format!("{} · {} · {}", entry.author, ago(entry.time), entry.short_id), DIM()).text_xs()))
+                        .on_click(cx.listener(move |s, _, w, cx| {
                             let (id, file) = (id.clone(), file.clone());
                             s.read("Reading revision", w, cx, move |r| diff::commit_detail(r, &id), move |s, detail, w, cx| {
                                 let path = detail.files.iter().find(|f| f.path == file || f.old_path.as_ref() == Some(&file))
@@ -402,7 +451,7 @@ impl Repo {
                                 s.selection = Selection::Commit(detail);
                                 if let Some(path) = path { s.show_patch(Source::Commit(id), path, w, cx); }
                             });
-                        }));
+                        })));
                 }
             }
             Screen::Reflog(name, log) => {
@@ -413,7 +462,7 @@ impl Repo {
                     let branch = id.clone();
                     body = body.child(row().id(entry.index).flex_none()
                         .child(label(format!("{}  {}  {}  {}", &id[..7], date(entry.timestamp), entry.actor, entry.message),
-                            if entry.unreachable { AMBER } else { TEXT }).flex_1())
+                            if entry.unreachable { AMBER() } else { TEXT() }).flex_1())
                         .when(entry.available, |r| r
                             .child(button(cx, "View", move |s, w, cx| s.inspect(id.clone(), false, w, cx)))
                             .child(button(cx, "Branch", move |s, w, cx| s.new_branch(&branch, w, cx)))
@@ -427,7 +476,7 @@ impl Repo {
             Screen::Restore(id, files) => {
                 body = body.child(heading(format!("Restore from {} · {} differing files", &id[..7], files.len())));
                 for (i, path) in files.iter().enumerate() {
-                    body = body.child(row().id(i).child(label(path.clone(), TEXT).flex_1())
+                    body = body.child(row().id(i).child(label(path.clone(), TEXT()).flex_1())
                         .child(self.action(cx, "Restore", Git::ReflogRestore { id: id.clone(), files: vec![path.clone()] })));
                 }
             }
@@ -439,14 +488,14 @@ impl Repo {
                         |v, _| Git::SubmoduleAdd { url: v[0].clone(), sub: v[1].clone() }, w, cx))));
                 for (i, module) in data.submodules.iter().enumerate() {
                     let path = FsPath::new(&self.info.path).join(&module.path).to_string_lossy().into_owned();
-                    body = body.child(row().id(i).child(label(format!("{} · {}", module.path, module.state), TEXT).flex_1())
+                    body = body.child(row().id(i).child(label(format!("{} · {}", module.path, module.state), TEXT()).flex_1())
                         .child(self.action(cx, "Update", Git::SubmoduleUpdate { sub: Some(module.path.clone()) }))
                         .child(button(cx, "Open", move |_, _, cx| cx.emit(OpenTab(path.clone())))));
                 }
             }
             Screen::Lfs(data) => {
                 body = body.child(heading("GIT LFS"));
-                if !data.installed { body = body.child(label("Install git-lfs and ensure it is available on PATH.", AMBER)); }
+                if !data.installed { body = body.child(label("Install git-lfs and ensure it is available on PATH.", AMBER())); }
                 else {
                     body = body.child(row().child(self.action(cx, "Install locally", Git::LfsInstall))
                         .child(self.action(cx, "Pull", Git::LfsPull)).child(self.action(cx, "Fetch", Git::LfsFetch))
@@ -454,11 +503,11 @@ impl Repo {
                         .child(button(cx, "Track", |s, w, cx| s.form("Track pattern", &[("Pattern", "")], &["Track"],
                             |v, _| Git::LfsTrack { pattern: v[0].clone() }, w, cx))));
                     for (i, pattern) in data.patterns.iter().enumerate() {
-                        body = body.child(row().id(i).child(label(pattern.clone(), BLUE))
+                        body = body.child(row().id(i).child(label(pattern.clone(), BLUE()))
                             .child(self.action(cx, "Untrack", Git::LfsUntrack { pattern: pattern.clone() })));
                     }
                     for file in &data.files {
-                        body = body.child(label(file.path.clone(), if file.downloaded { GREEN } else { DIM }).flex_none());
+                        body = body.child(label(file.path.clone(), if file.downloaded { GREEN() } else { DIM() }).flex_none());
                     }
                 }
             }
@@ -472,7 +521,7 @@ impl Repo {
                     let url = pr.url.clone();
                     body = body.child(row().id(pr.number).flex_none()
                         .child(label(format!("#{}  {}  {} → {}  {}", pr.number, pr.title, pr.head, pr.base, pr.review.as_deref().unwrap_or("")),
-                            if pr.draft { DIM } else { TEXT }).flex_1())
+                            if pr.draft { DIM() } else { TEXT() }).flex_1())
                         .when(url.starts_with("https://") || url.starts_with("http://"), |r| r.child(
                             button(cx, "Browser", move |_, _, cx| cx.open_url(&url))))
                         .child(self.action(cx, "Checkout", Git::PrCheckout { number: pr.number as u64 })));

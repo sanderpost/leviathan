@@ -172,6 +172,55 @@ impl Repo {
         button(cx, title, move |this, w, cx| this.run(title, action.clone(), w, cx))
     }
 
+    pub(super) fn reset_worktree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let count = self.data.as_ref().map(|d| {
+            let mut files = HashSet::new();
+            for f in d.status.staged.iter().chain(&d.status.unstaged).chain(&d.status.conflicted) {
+                files.insert(f.path.clone());
+            }
+            files.len()
+        }).unwrap_or(0);
+        if count == 0 { return; }
+        self.reset_confirm = Some(count);
+        cx.notify();
+        cx.spawn_in(w, async move |view, cx| {
+            let _ = view.update_in(cx, |this, w, _| {
+                if this.reset_confirm.is_some() { this.reset_focus.focus(w); }
+            });
+        }).detach();
+    }
+
+    pub(super) fn reset_confirm_overlay(&self, count: usize, cx: &Context<Self>) -> impl IntoElement {
+        let noun = if count == 1 { "file" } else { "files" };
+        let message = format!("{count} {noun} will be discarded.");
+        div().id("reset-confirm").absolute().inset_0().flex().items_center().justify_center()
+            .occlude()
+            .track_focus(&self.reset_focus)
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.reset_confirm.is_some() && matches!(e.keystroke.key.as_str(), "escape" | "enter") {
+                    s.reset_confirm = None;
+                    s.focus.focus(w);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .bg(gpui::rgba(0x00000088))
+            .child(col().w(px(420.)).p_5().gap_3().rounded_lg()
+                .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(label("Reset the working tree?", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
+                .child(div().text_sm().text_color(rgb(DIM())).child(message))
+                .child(div().text_sm().text_color(rgb(DIM())).child("This includes staged, unstaged, and untracked changes."))
+                .child(row().mt_2().gap_2().justify_end()
+                    .child(button(cx, "Cancel", |s, _, cx| {
+                        s.reset_confirm = None;
+                        cx.notify();
+                    }).bg(rgb(ACTIVE())).border_1().border_color(rgb(ACCENT())))
+                    .child(button(cx, "Reset", |s, w, cx| {
+                        s.reset_confirm = None;
+                        s.start("Discard all".into(), Operation::Run(Git::DiscardAll, false), None, w, cx);
+                    }).text_color(rgb(REMOVED())))))
+    }
+
     pub(super) fn run(&mut self, title: &str, action: Git, w: &mut Window, cx: &mut Context<Self>) {
         let question = confirmation(&action);
         self.start(title.into(), Operation::Run(action, false), question, w, cx);
@@ -242,9 +291,9 @@ impl Repo {
                             this.no_verify = false;
                             this.sign = None;
                         }
-                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER)) }
-                            else if !out.output.is_empty() { Some((out.output, GREEN)) }
-                            else { Some((format!("{label} complete"), GREEN)) };
+                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER())) }
+                            else if !out.output.is_empty() { Some((out.output, GREEN())) }
+                            else { Some((format!("{label} complete"), GREEN())) };
                         if let Some(url) = out.url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
                             cx.open_url(&url);
                         }
@@ -255,7 +304,7 @@ impl Repo {
                         this.selected_id = None;
                         this.jump_head_pending = committed;
                     }
-                    Err(e) => this.notice = Some((e.0, RED)),
+                    Err(e) => this.notice = Some((e.0, RED())),
                 }
                 this.refresh(w, cx);
             });

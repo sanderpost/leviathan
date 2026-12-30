@@ -1,3 +1,4 @@
+#![allow(non_snake_case)]
 use crate::theme::*;
 use gpui::{prelude::*, *};
 use gpui_component::{input::InputState, tooltip::Tooltip};
@@ -7,11 +8,11 @@ use std::borrow::Cow;
 pub use crate::theme::*;
 
 // Back-compat aliases used throughout the desktop client.
-pub const BG: u32 = SURFACE;
-pub const BLUE: u32 = ACCENT;
-pub const GREEN: u32 = ADDED;
-pub const RED: u32 = REMOVED;
-pub const AMBER: u32 = MODIFIED;
+pub fn BG() -> u32 { SURFACE() }
+pub fn BLUE() -> u32 { ACCENT() }
+pub fn GREEN() -> u32 { ADDED() }
+pub fn RED() -> u32 { REMOVED() }
+pub fn AMBER() -> u32 { MODIFIED() }
 
 const EXTRA_ICONS: &[(&str, &str)] = &[
     ("icons/refresh-cw.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>"#),
@@ -37,6 +38,8 @@ const EXTRA_ICONS: &[(&str, &str)] = &[
     ("icons/x.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#),
     ("icons/panel-left.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"#),
     ("icons/ellipsis.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>"#),
+    ("icons/wrench.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#),
+    ("icons/bot.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V5"/><circle cx="12" cy="4" r="1"/><circle cx="9" cy="13" r="1"/><circle cx="15" cy="13" r="1"/></svg>"#),
 ];
 
 pub struct Assets;
@@ -64,7 +67,7 @@ pub struct DragLabel(pub String);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label(self.0.clone(), TEXT).bg(rgb(PANEL)).px_2().py_1().rounded_md().border_1().border_color(rgb(LINE))
+        label(self.0.clone(), TEXT()).bg(rgb(PANEL())).px_2().py_1().rounded_md().border_1().border_color(rgb(LINE()))
     }
 }
 
@@ -77,7 +80,7 @@ pub fn row() -> Div {
 }
 
 pub fn bar() -> Div {
-    row().flex_none().h(px(TOOLBAR_HEIGHT)).px_2().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
+    row().flex_none().h(px(TOOLBAR_HEIGHT)).px_2().bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
 }
 
 pub fn label(text: impl Into<SharedString>, color: u32) -> Div {
@@ -85,7 +88,7 @@ pub fn label(text: impl Into<SharedString>, color: u32) -> Div {
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    label(text, DIM).font_weight(FontWeight::SEMIBOLD).text_xs().mt_3().mb_1().px_2().flex_none()
+    label(text, DIM()).font_weight(FontWeight::SEMIBOLD).text_xs().mt_3().mb_1().px_2().flex_none()
 }
 
 pub fn icon(path: impl Into<SharedString>, size_px: f32, color: u32) -> Svg {
@@ -98,9 +101,9 @@ pub fn icon_button<T: 'static>(
 ) -> Stateful<Div> {
     let tip = tip.into();
     div().id(id).flex().items_center().justify_center().flex_none().size(px(28.)).rounded_md()
-        .cursor_pointer().text_color(rgb(DIM))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .child(svg().path(path.into()).size(px(15.)).text_color(rgb(DIM)))
+        .cursor_pointer().text_color(rgb(DIM()))
+        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
+        .child(svg().path(path.into()).size(px(15.)).text_color(rgb(DIM())))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
@@ -115,9 +118,9 @@ pub fn icon_button_sm<T: 'static>(
 ) -> Stateful<Div> {
     let tip = tip.into();
     div().id(id).flex().items_center().justify_center().flex_none().size(px(20.)).rounded_sm()
-        .cursor_pointer().text_color(rgb(DIM))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .child(svg().path(path.into()).size(px(12.)).text_color(rgb(DIM)))
+        .cursor_pointer().text_color(rgb(DIM()))
+        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
+        .child(svg().path(path.into()).size(px(12.)).text_color(rgb(DIM())))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
@@ -133,9 +136,9 @@ pub fn icon_text_button<T: 'static>(
 ) -> Stateful<Div> {
     let tip = tip.into();
     row().id(id).flex_none().h(px(28.)).px_2().gap_1p5().rounded_md()
-        .text_sm().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT))
-        .hover(|s| s.bg(rgb(HOVER)))
-        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(DIM)).flex_none())
+        .text_sm().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT()))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(DIM())).flex_none())
         .child(title.into())
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .on_click(cx.listener(move |this, _, w, cx| {
@@ -151,8 +154,8 @@ pub fn button<T: 'static>(
 ) -> Stateful<Div> {
     let title = title.into();
     div().id(title.clone()).flex_none().px_2().py_1().rounded_md()
-        .text_sm().whitespace_nowrap().cursor_pointer().bg(rgb(HOVER)).text_color(rgb(TEXT))
-        .hover(|s| s.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
+        .text_sm().whitespace_nowrap().cursor_pointer().bg(rgb(HOVER())).text_color(rgb(TEXT()))
+        .hover(|s| s.bg(rgb(ACTIVE())).text_color(rgb(TEXT())))
         .child(title).on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
             click(this, w, cx);
@@ -166,9 +169,9 @@ pub fn ghost_button<T: 'static>(
 ) -> Stateful<Div> {
     let title = title.into();
     div().id(title.clone()).flex_none().px_2().py_0p5().rounded_md()
-        .text_xs().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT))
-        .border_1().border_color(rgb(LINE))
-        .hover(|s| s.bg(rgb(HOVER)))
+        .text_xs().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT()))
+        .border_1().border_color(rgb(LINE()))
+        .hover(|s| s.bg(rgb(HOVER())))
         .child(title).on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
             click(this, w, cx);
@@ -203,8 +206,8 @@ pub fn ago(seconds: i64) -> String {
 
 pub fn pill(text: impl Into<SharedString>, color: u32, filled: bool) -> Div {
     div().flex_none().px_1p5().h(px(PILL_HEIGHT)).rounded_sm().text_xs().border_1().border_color(rgb(color))
-        .when(filled, |s| s.bg(rgb(mix(SURFACE, color, 0.30))).text_color(rgb(TEXT)).font_weight(FontWeight::SEMIBOLD))
-        .when(!filled, |s| s.bg(rgb(mix(SURFACE, color, 0.16))).text_color(rgb(TEXT)))
+        .when(filled, |s| s.bg(rgb(mix(SURFACE(), color, 0.30))).text_color(rgb(TEXT())).font_weight(FontWeight::SEMIBOLD))
+        .when(!filled, |s| s.bg(rgb(mix(SURFACE(), color, 0.16))).text_color(rgb(TEXT())))
         .child(text.into())
 }
 
