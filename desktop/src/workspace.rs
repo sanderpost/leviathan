@@ -776,7 +776,7 @@ impl Render for Workspace {
             let item = row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
                 .cursor_pointer()
                 .when(active, |s| s.bg(rgb(SURFACE())))
-                .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
+                .when(!active, |s| s.bg(rgb(PANEL())).opacity(0.82).hover(|s| s.bg(rgb(HOVER())).opacity(1.)))
                 .border_r_1().border_color(rgb(LINE()))
                 .on_drag(DragTab(i), |drag, _, _, cx| cx.new(|_| DragTab(drag.0)))
                 .drag_over::<DragTab>(|s, _, _, _| s.bg(rgb(ACTIVE())))

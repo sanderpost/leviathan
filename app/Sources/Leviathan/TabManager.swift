@@ -199,6 +199,7 @@ final class TabManager {
 struct RepoTabBar: View {
     @Environment(\.appColors) private var colors
     let manager: TabManager
+    var connectedToContent = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: (id: UUID, distance: CGFloat)?
     @State private var widths: [UUID: CGFloat] = [:]
@@ -324,10 +325,15 @@ struct RepoTabBar: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Switch repository tab")
+
+            Spacer(minLength: 24)
         }
-        .frame(height: 30)
+        .frame(height: WindowChrome.tabBarHeight)
+        .background(WindowDragRegion())
         .background(colors.panel)
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) {
+            if !connectedToContent { Divider() }
+        }
     }
 }
 
@@ -371,7 +377,7 @@ private struct RepoTabItem: View {
         }
         .padding(.horizontal, 10)
         .frame(minWidth: 110, maxWidth: 220, maxHeight: .infinity)
-        .background(active ? colors.surface : (hovering ? Color.primary.opacity(0.06) : .clear), ignoresSafeAreaEdges: [])
+        .background(active ? colors.surface : (hovering ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03)), ignoresSafeAreaEdges: [])
         .overlay(alignment: .top) {
             if active {
                 Rectangle().fill(Color.accentColor).frame(height: 2)
@@ -380,6 +386,7 @@ private struct RepoTabItem: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1).padding(.vertical, 5)
         }
+        .opacity(active ? 1 : 0.82)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: select)

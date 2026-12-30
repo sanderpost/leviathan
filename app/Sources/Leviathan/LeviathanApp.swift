@@ -66,7 +66,8 @@ struct LeviathanApp: App {
             RootView()
                 .modifier(AppAppearance())
         }
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Leviathan") {
@@ -169,10 +170,12 @@ enum Recents {
 
 struct RootView: View {
     @State private var tabs = TabManager()
+    @StateObject private var chrome = WindowChromeState()
 
     var body: some View {
         VStack(spacing: 0) {
-            RepoTabBar(manager: tabs)
+            RepoTabBar(manager: tabs, connectedToContent: tabs.activeTab?.displayStore != nil)
+                .padding(.leading, chrome.isFullScreen ? 8 : WindowChrome.trafficLightInset)
             Group {
                 if let tab = tabs.activeTab, let store = tab.displayStore {
                     RepoView(store: store, isOpening: tab.isOpening) {
@@ -190,6 +193,9 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(WindowChromeConfigurator())
+        .toolbar(.hidden, for: .windowToolbar)
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 1080, minHeight: 660)
         .task {
             AppDelegate.openInTab = { p in
