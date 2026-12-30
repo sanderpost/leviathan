@@ -15,6 +15,7 @@ mod automation;
 mod changes;
 mod history;
 mod menus;
+mod reflog;
 mod tools;
 mod worktree_menus;
 pub fn menus_reveal(path: &str) { menus::reveal(path.to_string()); }
@@ -172,6 +173,8 @@ pub struct Repo {
     push_rejected: Option<String>,
     push_stale_lease: bool,
     reflog_limit: usize,
+    reflog_selection: Option<usize>,
+    reflog_picker_open: bool,
 }
 
 impl Repo {
@@ -209,7 +212,7 @@ impl Repo {
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
-            push_rejected: None, push_stale_lease: false, reflog_limit: 500,
+            push_rejected: None, push_stale_lease: false, reflog_limit: 500, reflog_selection: None, reflog_picker_open: false,
         };
         cx.subscribe(&this.find, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {

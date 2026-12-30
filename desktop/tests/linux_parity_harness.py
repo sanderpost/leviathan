@@ -274,8 +274,13 @@ def main():
         record(results, "merge", git("rev-parse", "--abbrev-ref", "HEAD") == "main", git("log", "-1", "--pretty=%s"))
 
         app.cmd("screen reflog")
-        time.sleep(0.5)
-        record(results, "reflog", app.status().get("screen") == "reflog", app.status().get("screen", ""))
+        screen = ""
+        for _ in range(20):
+            screen = app.status().get("screen", "")
+            if screen == "reflog":
+                break
+            time.sleep(0.2)
+        record(results, "reflog", screen == "reflog", screen)
         app.cmd("screen blame README.md")
         screen = ""
         for _ in range(20):

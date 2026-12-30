@@ -423,6 +423,9 @@ impl Repo {
     }
 
     pub(super) fn tool_view(&self, cx: &Context<Self>) -> Div {
+        if matches!(self.screen, Screen::Reflog(..)) {
+            return self.reflog_view(cx);
+        }
         let mut root = col().flex_1().child(bar().child(button(cx, "‹ Back", |s, w, _| s.back(w)))
             .child(label(self.info.name.clone(), DIM())));
         let mut body = col().gap_2().p_6();
@@ -513,96 +516,7 @@ impl Repo {
                     body = body.child(hist);
                 }
             }
-            Screen::Reflog(name, log) => {
-                let current = name.clone();
-                body = body.child(heading(format!("Reflog · {name} · {} entries", log.total)));
-                let mut refs = row().gap_1().flex_wrap();
-                refs = refs.child(button(cx, "HEAD", |s, w, cx| { s.reflog_limit = 500; s.reflog("HEAD".into(), w, cx); })
-                    .when(current == "HEAD", |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
-                if let Some(data) = &self.data {
-                    for branch in &data.refs.local {
-                        let full = branch.full_name.clone();
-                        let on = current == full;
-                        refs = refs.child(button(cx, branch.name.clone(), move |s, w, cx| {
-                            s.reflog_limit = 500;
-                            s.reflog(full.clone(), w, cx);
-                        }).when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
-                    }
-                }
-                body = body.child(refs);
-                for entry in &log.entries {
-                    let id = entry.target.clone();
-                    let restore = id.clone();
-                    let branch = id.clone();
-                    let tag = id.clone();
-                    let checkout = id.clone();
-                    let cherry = id.clone();
-                    let reset_soft = id.clone();
-                    let reset_mixed = id.clone();
-                    let reset_hard = id.clone();
-                    let compare_head = id.clone();
-                    let compare_prev = entry.previous.clone();
-                    let copy_sha = id.clone();
-                    let copy_ref = format!("{name}@{{{}}}", entry.index);
-                    let recovery = entry.previous.clone().and_then(|prev| {
-                        if entry.message.starts_with("reset:") { Some(("Recover Pre-Reset State…", prev)) }
-                        else if entry.message.starts_with("commit (amend):") { Some(("Recover Original Commit…", prev)) }
-                        else if entry.message.starts_with("rebase (start):") || entry.message.starts_with("rebase (finish): refs/heads/") {
-                            Some(("Recover Pre-Rebase Tip…", prev))
-                        } else { None }
-                    });
-                    let switch_back = entry.message.strip_prefix("checkout: moving from ").and_then(|rest| {
-                        rest.split_once(" to ").map(|(from, _)| from.to_string())
-                    }).filter(|from| self.data.as_ref().is_some_and(|d| d.refs.local.iter().any(|b| !b.is_head && b.name == *from)));
-                    let mut line = row().id(entry.index).flex_none().flex_wrap().gap_1()
-                        .child(label(format!("{}  {}  {}  {}", &id[..id.len().min(7)], date(entry.timestamp), entry.actor, entry.message),
-                            if entry.unreachable { AMBER() } else { TEXT() }).flex_1())
-                        .when(self.data.as_ref().and_then(|d| d.status.head_id.as_deref()) == Some(entry.target.as_str()), |s| s.child(label("HEAD", ACCENT()).text_xs()))
-                        .when(entry.message.starts_with("commit (amend):") || entry.message.starts_with("rebase (finish):"), |s| s.child(label("Rewritten", MODIFIED()).text_xs()))
-                        .when(!entry.available, |s| s.child(label("Unavailable", DIM()).text_xs()))
-                        .when(entry.unreachable, |s| s.child(label("Unreachable", AMBER()).text_xs()));
-                    if entry.available {
-                        let view_id = id.clone();
-                        line = line
-                            .child(button(cx, "View", move |s, w, cx| s.inspect(view_id.clone(), false, w, cx)))
-                            .child(button(cx, "Branch", move |s, w, cx| s.new_branch(&branch, w, cx)))
-                            .child(button(cx, "Tag", move |s, w, cx| s.new_tag(&tag, w, cx)))
-                            .child(button(cx, "Checkout", move |s, w, cx| s.run("Checkout", Git::Checkout { target: checkout.clone(), remote: false, auto_stash: true }, w, cx)))
-                            .child(button(cx, "Cherry-pick", move |s, w, cx| s.run("Cherry-pick", Git::CherryPick { id: cherry.clone(), no_commit: false }, w, cx)))
-                            .child(button(cx, "Compare HEAD", move |s, w, cx| s.compare(compare_head.clone(), "HEAD".into(), w, cx)))
-                            .child(button(cx, "Soft", move |s, w, cx| s.run("Reset", Git::Reset { target: reset_soft.clone(), mode: "soft".into() }, w, cx)))
-                            .child(button(cx, "Mixed", move |s, w, cx| s.run("Reset", Git::Reset { target: reset_mixed.clone(), mode: "mixed".into() }, w, cx)))
-                            .child(button(cx, "Hard", move |s, w, cx| s.run("Reset", Git::Reset { target: reset_hard.clone(), mode: "hard".into() }, w, cx)))
-                            .child(button(cx, "Restore files", move |s, w, cx| {
-                                let (id, target) = (restore.clone(), restore.clone());
-                                s.read("Listing files", w, cx, move |r| reflog::files(r, &target),
-                                    move |s, files, _, _| s.screen = Screen::Restore(id, files));
-                            }));
-                    }
-                    if let Some(prev) = compare_prev {
-                        line = line.child(button(cx, "Compare previous", move |s, w, cx| s.compare(prev.clone(), id.clone(), w, cx)));
-                    }
-                    if let Some((title, prev)) = recovery {
-                        line = line.child(button(cx, title, move |s, w, cx| s.new_branch(&prev, w, cx)));
-                    }
-                    if let Some(from) = switch_back {
-                        line = line.child(button(cx, format!("Switch Back to {from}"), move |s, w, cx| {
-                            s.run("Checkout", Git::Checkout { target: from.clone(), remote: false, auto_stash: true }, w, cx);
-                        }));
-                    }
-                    line = line
-                        .child(button(cx, "Copy SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_sha.clone()))))
-                        .child(button(cx, "Copy ref", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_ref.clone()))));
-                    body = body.child(line);
-                }
-                if log.total > log.entries.len() {
-                    let name = name.clone();
-                    body = body.child(button(cx, "Load More", move |s, w, cx| {
-                        s.reflog_limit += 500;
-                        s.reflog(name.clone(), w, cx);
-                    }));
-                }
-            }
+            Screen::Reflog(..) => unreachable!(),
             Screen::Restore(id, files) => {
                 body = body.child(heading(format!("Restore from {} · {} differing files", &id[..id.len().min(7)], files.len())));
                 body = body.child(plain("Only the working tree changes. Files with local changes cannot be restored.", DIM()).text_xs());
