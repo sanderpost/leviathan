@@ -207,7 +207,7 @@ impl Repo {
             .bg(gpui::rgba(0x00000088))
             .child(col().w(px(420.)).p_5().gap_3().rounded_lg()
                 .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
-                .child(label("Reset the working tree?", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
+                .child(plain("Reset the working tree?", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
                 .child(div().text_sm().text_color(rgb(DIM())).child(message))
                 .child(div().text_sm().text_color(rgb(DIM())).child("This includes staged, unstaged, and untracked changes."))
                 .child(row().mt_2().gap_2().justify_end()
@@ -224,6 +224,25 @@ impl Repo {
     pub(super) fn run(&mut self, title: &str, action: Git, w: &mut Window, cx: &mut Context<Self>) {
         let question = confirmation(&action);
         self.start(title.into(), Operation::Run(action, false), question, w, cx);
+    }
+
+    pub(super) fn delete_tag_from_remotes(&mut self, name: String, remotes: Vec<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if remotes.is_empty() { return; }
+        if remotes.len() == 1 {
+            self.run("Delete remote tag", Git::TagDeleteRemote { name, remote: remotes[0].clone() }, w, cx);
+            return;
+        }
+        let question = format!("Delete tag {name} from all remotes ({})? This deletes the tag on those remotes for everyone. Your local tag will not be removed.", remotes.join(", "));
+        let answer = w.prompt(PromptLevel::Warning, &question, Some(&self.info.path), &["Cancel", "Delete from All Remotes"], cx);
+        cx.spawn_in(w, async move |view, cx| {
+            if let Ok(1) = answer.await {
+                let _ = view.update_in(cx, |this, w, cx| {
+                    for remote in remotes {
+                        this.start("Delete remote tag".into(), Operation::Run(Git::TagDeleteRemote { name: name.clone(), remote }, false), None, w, cx);
+                    }
+                });
+            }
+        }).detach();
     }
 
     pub(super) fn undo(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {

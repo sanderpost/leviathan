@@ -1,7 +1,7 @@
 //! Native right-click menus matching the macOS Leviathan actions.
 use super::*;
 use crate::pills::{group_pills, GraphPill};
-use tools::optional;
+use tools::{optional, Menu};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
 fn act(
@@ -50,6 +50,30 @@ fn open_path(path: String) {
 }
 
 impl Repo {
+    fn toggle_pin(&mut self, full_name: String) {
+        self.filter.pin = if self.filter.pin.as_deref() == Some(full_name.as_str()) { None } else { Some(full_name) };
+    }
+
+    fn toggle_solo(&mut self, full_name: String) {
+        if let Some(i) = self.filter.include.iter().position(|n| n == &full_name) {
+            self.filter.include.remove(i);
+        } else {
+            self.filter.exclude.retain(|n| n != &full_name);
+            self.filter.include.push(full_name);
+        }
+    }
+
+    fn toggle_hide(&mut self, full_name: String) {
+        if let Some(i) = self.filter.exclude.iter().position(|n| n == &full_name) {
+            self.filter.exclude.remove(i);
+        } else {
+            self.filter.include.retain(|n| n != &full_name);
+            self.filter.exclude.push(full_name);
+        }
+    }
+}
+
+impl MenuModel {
     fn find_branch(&self, name: &str) -> Option<refs::BranchInfo> {
         self.data.as_ref().and_then(|d| {
             d.refs.local.iter().chain(d.refs.remote.iter())
@@ -58,7 +82,25 @@ impl Repo {
         })
     }
 
-    pub(super) fn commit_menu(&self, menu: PopupMenu, id: String, repo: Entity<Self>) -> PopupMenu {
+    fn linked_worktree(&self, full_name: &str) -> Option<worktree::WorktreeInfo> {
+        self.data.as_ref().and_then(|d| {
+            d.trees.iter().find(|t| !t.is_main && t.branch.as_deref() == Some(full_name)).cloned()
+        })
+    }
+
+    fn forge_ready(&self) -> bool {
+        self.forge.as_ref().and_then(|f| f.authenticated) == Some(true)
+    }
+
+    fn forge_noun(&self) -> &'static str {
+        if self.forge.as_ref().and_then(|f| f.provider.as_deref()) == Some("gitlab") { "Merge Request" } else { "Pull Request" }
+    }
+
+    fn pr_for(&self, branch: &str) -> Option<leviathan_core::forge::PullRequest> {
+        self.prs.iter().find(|p| p.head == branch && p.cross != Some(true)).cloned()
+    }
+
+    pub(super) fn commit_menu(&self, menu: PopupMenu, id: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let Some(row) = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == id)) else {
             return menu.item(copy_item("Copy SHA", id));
         };
@@ -74,7 +116,8 @@ impl Repo {
         for r in &locals {
             if let Some(path) = r.worktree_path.clone() {
                 let name = r.name.clone();
-                menu = menu.item(act(repo.clone(), format!("Open Worktree for {name}"), move |s, _, cx| {
+                let label = crate::theme::file_name(&path).to_string();
+                menu = menu.item(act(repo.clone(), format!("Open Worktree for {name} ({label})"), move |s, _, cx| {
                     s.back_and_open(path.clone(), cx);
                 }));
             } else if let Some(info) = self.find_branch(&r.name) {
@@ -116,12 +159,18 @@ impl Repo {
             menu = menu.item(act(repo.clone(), format!("Merge {name} into {current}"), move |s, w, cx| {
                 s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: false }, w, cx);
             }));
-            for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
-                let name = name.clone();
-                menu = menu.item(act(repo.clone(), format!("Merge {name}: {title}"), move |s, w, cx| {
-                    s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
-                }));
-            }
+            let merge_name = name.clone();
+            let merge_repo = repo.clone();
+            menu = menu.submenu(format!("Merge {name} Options"), w, cx, move |menu, _, _| {
+                let mut menu = menu;
+                for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
+                    let name = merge_name.clone();
+                    menu = menu.item(act(merge_repo.clone(), title, move |s, w, cx| {
+                        s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                    }));
+                }
+                menu
+            });
             let onto = name.clone();
             menu = menu.item(act(repo.clone(), format!("Rebase {current} onto {name}"), move |s, w, cx| {
                 s.run("Rebase", Git::Rebase { onto: onto.clone() }, w, cx);
@@ -168,15 +217,23 @@ impl Repo {
                 s.run("Drop commit", Git::CommitDrop { id: id.clone() }, w, cx);
             }));
         }
-        for (title, mode) in [
-            ("Reset Soft: keep all changes staged", "soft"),
-            ("Reset Mixed: keep working copy, unstage", "mixed"),
-            ("Reset Hard: discard all changes", "hard"),
-        ] {
+        {
             let id = id.clone();
-            menu = menu.item(act(repo.clone(), format!("{title}"), move |s, w, cx| {
-                s.run("Reset", Git::Reset { target: id.clone(), mode: mode.into() }, w, cx);
-            }));
+            let reset_repo = repo.clone();
+            menu = menu.submenu(format!("Reset {current} to This Commit"), w, cx, move |menu, _, _| {
+                let mut menu = menu;
+                for (title, mode) in [
+                    ("Soft: keep all changes staged", "soft"),
+                    ("Mixed: keep working copy, unstage", "mixed"),
+                    ("Hard: discard all changes", "hard"),
+                ] {
+                    let id = id.clone();
+                    menu = menu.item(act(reset_repo.clone(), title, move |s, w, cx| {
+                        s.run("Reset", Git::Reset { target: id.clone(), mode: mode.into() }, w, cx);
+                    }));
+                }
+                menu
+            });
         }
         if !locals.is_empty() || !remotes.is_empty() {
             menu = menu.separator();
@@ -184,9 +241,20 @@ impl Repo {
                 if let Some(info) = self.find_branch(&r.name) && info.worktree_path.is_none() {
                     let name = info.name.clone();
                     let remote = info.remote.clone();
+                    let delete_name = name.clone();
                     menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
-                        s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: remote.clone(), force: false }, w, cx);
+                        s.run("Delete branch", Git::BranchDelete { name: delete_name.clone(), remote: remote.clone(), force: false }, w, cx);
                     }));
+                    if let Some(rem) = self.data.as_ref().and_then(|d| d.refs.remote.iter().find(|b| b.name.ends_with(&format!("/{name}"))).cloned()) {
+                        let local = name.clone();
+                        let remote_name = rem.remote.clone().unwrap_or_default();
+                        let remote_branch = rem.name.clone();
+                        menu = menu.item(act(repo.clone(), format!("Delete {name} and {}…", rem.name), move |s, w, cx| {
+                            s.run("Delete branches", Git::BranchDeleteBoth {
+                                local: local.clone(), remote: remote_name.clone(), remote_branch: remote_branch.clone(), force: false,
+                            }, w, cx);
+                        }));
+                    }
                 }
             }
         }
@@ -199,10 +267,7 @@ impl Repo {
                     move |v, _| Git::PatchCreate { id: id.clone(), dest: v[0].clone() }, w, cx);
             }));
         }
-        menu = menu.item(act(repo.clone(), "Apply Patch…", |s, w, cx| {
-            s.form("Apply patch", &[("Patch path", "")], &["Apply patch"],
-                |v, _| Git::PatchApply { file: v[0].clone() }, w, cx);
-        }));
+        menu = menu.item(act(repo.clone(), "Apply Patch…", |s, w, cx| s.apply_patch(w, cx)));
         menu = menu.separator();
         menu = menu.item(copy_item("Copy SHA", id.clone()));
         menu = menu.item(copy_item("Copy Message", summary));
@@ -213,12 +278,12 @@ impl Repo {
         }
         {
             let id = id.clone();
-            menu = menu.item(act(repo.clone(), "Create Annotated Tag Here…", move |s, w, cx| s.new_tag(&id, w, cx)));
+            menu = menu.item(act(repo, "Create Annotated Tag Here…", move |s, w, cx| s.new_tag_ex(&id, true, w, cx)));
         }
         menu
     }
 
-    pub(super) fn pill_menu(&self, menu: PopupMenu, pill: GraphPill, commit: String, repo: Entity<Self>) -> PopupMenu {
+    pub(super) fn pill_menu(&self, menu: PopupMenu, pill: GraphPill, commit: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         if pill.tag {
             if let Some(tag) = self.data.as_ref().and_then(|d| d.refs.tags.iter().find(|t| t.name == pill.name).cloned()) {
                 return self.tag_menu(menu, tag, repo);
@@ -231,7 +296,13 @@ impl Repo {
             .or_else(|| remote.as_ref().map(|b| b.name.clone()))
             .unwrap_or_else(|| pill.display.clone());
         let is_head = local.as_ref().is_some_and(|b| b.is_head);
-        let mut menu = menu.min_w(px(240.));
+        let row = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == commit)).cloned();
+        let short = row.as_ref().map(|r| r.short_id.clone()).unwrap_or_else(|| commit[..7.min(commit.len())].to_string());
+        let parents = row.as_ref().map(|r| r.parents.len()).unwrap_or(1);
+        let summary = row.as_ref().map(|r| r.summary.clone()).unwrap_or_default();
+        let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
+        let linked = local.as_ref().and_then(|b| self.linked_worktree(&b.full_name));
+        let mut menu = menu.min_w(px(260.));
 
         if is_head {
             menu = menu.item(act(repo.clone(), "Pull (fast-forward if possible)", |s, w, cx| {
@@ -250,6 +321,24 @@ impl Repo {
             menu = menu.item(act(repo.clone(), format!("Force Push {target} (with lease)"), |s, w, cx| {
                 s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
             }));
+            if let Some(local) = local.clone() {
+                let candidates = self.data.as_ref().map(|d| d.refs.remote.clone()).unwrap_or_default();
+                if !candidates.is_empty() {
+                    let branch = local.name.clone();
+                    let up_repo = repo.clone();
+                    menu = menu.submenu("Set Upstream", w, cx, move |menu, _, _| {
+                        let mut menu = menu;
+                        for remote in &candidates {
+                            let branch = branch.clone();
+                            let upstream = remote.name.clone();
+                            menu = menu.item(act(up_repo.clone(), remote.name.clone(), move |s, w, cx| {
+                                s.run("Set upstream", Git::BranchUpstream { name: branch.clone(), upstream: upstream.clone() }, w, cx);
+                            }));
+                        }
+                        menu
+                    });
+                }
+            }
             menu = menu.separator();
         } else {
             if let Some(path) = pill.worktree_path.clone() {
@@ -257,7 +346,10 @@ impl Repo {
                 menu = menu.item(act(repo.clone(), format!("Open Worktree ({label})"), move |s, _, cx| {
                     s.back_and_open(path.clone(), cx);
                 }));
-            } else if let Some(info) = local.clone().or(remote.clone()) {
+            } else if let Some(info) = local.clone() {
+                let name = info.name.clone();
+                menu = menu.item(act(repo.clone(), format!("Check Out {name}"), move |s, w, cx| s.checkout(&info, w, cx)));
+            } else if let Some(info) = remote.clone() {
                 let name = info.name.clone();
                 menu = menu.item(act(repo.clone(), format!("Check Out {name}"), move |s, w, cx| s.checkout(&info, w, cx)));
             }
@@ -272,12 +364,18 @@ impl Repo {
             menu = menu.item(act(repo.clone(), format!("Merge {target} into {current}"), move |s, w, cx| {
                 s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: false }, w, cx);
             }));
-            for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
-                let target = target.clone();
-                menu = menu.item(act(repo.clone(), format!("Merge: {title}"), move |s, w, cx| {
-                    s.run("Merge", Git::Merge { target: target.clone(), mode: mode.into(), delete_orig: false }, w, cx);
-                }));
-            }
+            let merge_target = target.clone();
+            let merge_repo = repo.clone();
+            menu = menu.submenu("Merge Options", w, cx, move |menu, _, _| {
+                let mut menu = menu;
+                for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
+                    let target = merge_target.clone();
+                    menu = menu.item(act(merge_repo.clone(), title, move |s, w, cx| {
+                        s.run("Merge", Git::Merge { target: target.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                    }));
+                }
+                menu
+            });
             let onto = target.clone();
             menu = menu.item(act(repo.clone(), format!("Rebase {current} onto {target}"), move |s, w, cx| {
                 s.run("Rebase", Git::Rebase { onto: onto.clone() }, w, cx);
@@ -285,64 +383,184 @@ impl Repo {
             menu = menu.separator();
         }
 
+        if pill.worktree_path.is_none() && !is_head {
+            let branch = target.clone();
+            let commit_id = commit.clone();
+            let short = short.clone();
+            let wt_repo = repo.clone();
+            menu = menu.submenu("Create Worktree From", w, cx, move |menu, _, _| {
+                let branch = branch.clone();
+                let commit_id = commit_id.clone();
+                menu.item(act(wt_repo.clone(), branch.clone(), move |s, w, cx| s.add_tree_from(&branch, w, cx)))
+                    .item(act(wt_repo.clone(), format!("Commit {short}"), move |s, w, cx| s.add_tree_from(&commit_id, w, cx)))
+            });
+        } else {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Create Worktree Here…", move |s, w, cx| s.add_tree_from(&commit, w, cx)));
+        }
+
+        menu = menu.separator();
         {
             let commit = commit.clone();
             menu = menu.item(act(repo.clone(), "Create Branch Here…", move |s, w, cx| s.new_branch(&commit, w, cx)));
         }
-        if pill.worktree_path.is_none() && !is_head {
-            let target = target.clone();
-            menu = menu.item(act(repo.clone(), "Create Worktree Here…", move |s, w, cx| s.add_tree_from(&target, w, cx)));
+        {
+            let commit = commit.clone();
+            let reset_repo = repo.clone();
+            menu = menu.submenu(format!("Reset {current} to This Commit"), w, cx, move |menu, _, _| {
+                let mut menu = menu;
+                for (title, mode) in [
+                    ("Soft: keep all changes staged", "soft"),
+                    ("Mixed: keep working copy, unstage", "mixed"),
+                    ("Hard: discard all changes", "hard"),
+                ] {
+                    let commit = commit.clone();
+                    menu = menu.item(act(reset_repo.clone(), title, move |s, w, cx| {
+                        s.run("Reset", Git::Reset { target: commit.clone(), mode: mode.into() }, w, cx);
+                    }));
+                }
+                menu
+            });
         }
+        if head_id.as_deref() == Some(commit.as_str()) {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Edit Commit Message…", move |s, w, cx| {
+                s.inspect(commit.clone(), false, w, cx);
+                s.amend = true;
+            }));
+        }
+        {
+            let base = row.as_ref().and_then(|r| r.parents.first().cloned());
+            menu = menu.item(act(repo.clone(), "Interactive Rebase from Here…", move |s, w, cx| s.plan(base.clone(), w, cx)));
+        }
+        {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Cherry-pick Commit", move |s, w, cx| {
+                s.run("Cherry-pick", Git::CherryPick { id: commit.clone(), no_commit: false }, w, cx);
+            }));
+        }
+        {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Revert Commit", move |s, w, cx| {
+                s.run("Revert", Git::Revert { id: commit.clone(), no_commit: false }, w, cx);
+            }));
+        }
+        if parents <= 1 {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Drop Commit…", move |s, w, cx| {
+                s.run("Drop commit", Git::CommitDrop { id: commit.clone() }, w, cx);
+            }));
+        }
+
+        if let Some(local) = local.clone() && self.forge_ready() {
+            menu = menu.separator();
+            if let Some(pr) = self.pr_for(&local.name) {
+                let url = pr.url.clone();
+                let noun = self.forge_noun();
+                menu = menu.item(PopupMenuItem::new(format!("Open {noun} #{}", pr.number)).on_click(move |_, _, cx| {
+                    if url.starts_with("https://") || url.starts_with("http://") { cx.open_url(&url); }
+                }));
+            } else if local.is_head {
+                let noun = self.forge_noun();
+                menu = menu.item(act(repo.clone(), format!("Create {noun}…"), |s, w, cx| s.create_pr_form(w, cx)));
+            }
+        }
+
         menu = menu.separator();
-        if let Some(info) = local.clone() {
-            let old = info.name.clone();
-            menu = menu.item(act(repo.clone(), format!("Rename {old}…"), move |s, w, cx| {
-                let old = old.clone();
-                let rename = old.clone();
-                s.form("Rename branch", &[("New name", &old)], &["Rename"],
-                    move |v, _| Git::BranchRename { old: rename.clone(), new: v[0].clone() }, w, cx);
+        menu = menu.item(act(repo.clone(), "Apply Patch…", |s, w, cx| s.apply_patch(w, cx)));
+        {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Create Patch from Commit…", move |s, w, cx| {
+                let id = commit.clone();
+                s.form("Export commit patch", &[("Destination", "")], &["Export"],
+                    move |v, _| Git::PatchCreate { id: id.clone(), dest: v[0].clone() }, w, cx);
             }));
         }
-        if let Some(info) = local.clone() && !info.is_head && info.worktree_path.is_none() {
-            let name = info.name.clone();
-            menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
-                s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: None, force: false }, w, cx);
-            }));
+
+        if local.is_some() || remote.is_some() {
+            menu = menu.separator();
+            if let Some(info) = local.clone() {
+                let old = info.name.clone();
+                menu = menu.item(act(repo.clone(), format!("Rename {old}…"), move |s, w, cx| {
+                    let old = old.clone();
+                    let rename = old.clone();
+                    s.form("Rename branch", &[("New name", &old)], &["Rename"],
+                        move |v, _| Git::BranchRename { old: rename.clone(), new: v[0].clone() }, w, cx);
+                }));
+            }
+            if let Some(local) = local.clone() && !local.is_head && linked.is_none() {
+                let name = local.name.clone();
+                menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
+                    s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: None, force: false }, w, cx);
+                }));
+            }
+            if let Some(info) = remote.clone() {
+                let name = info.name.clone();
+                let remote_name = info.remote.clone();
+                menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
+                    s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: remote_name.clone(), force: false }, w, cx);
+                }));
+            }
+            if let (Some(local), Some(remote)) = (local.clone(), remote.clone()) && !local.is_head && linked.is_none() {
+                if let Some((remote_name, _)) = remote.name.split_once('/') {
+                    let local_name = local.name.clone();
+                    let remote_branch = remote.name.clone();
+                    let remote_name = remote_name.to_string();
+                    menu = menu.item(act(repo.clone(), format!("Delete {} and {}…", local.name, remote.name), move |s, w, cx| {
+                        s.run("Delete branches", Git::BranchDeleteBoth {
+                            local: local_name.clone(), remote: remote_name.clone(), remote_branch: remote_branch.clone(), force: false,
+                        }, w, cx);
+                    }));
+                }
+            }
         }
-        if let Some(info) = remote.clone() {
-            let name = info.name.clone();
-            let remote_name = info.remote.clone();
-            menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
-                s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: remote_name.clone(), force: false }, w, cx);
-            }));
-        }
-        if let (Some(local), Some(remote)) = (local.clone(), remote.clone()) && !local.is_head && local.worktree_path.is_none() {
-            if let Some((remote_name, _)) = remote.name.split_once('/') {
-                let local_name = local.name.clone();
-                let remote_branch = remote.name.clone();
-                let remote_name = remote_name.to_string();
-                menu = menu.item(act(repo.clone(), format!("Delete {} and {}…", local.name, remote.name), move |s, w, cx| {
-                    s.run("Delete branches", Git::BranchDeleteBoth {
-                        local: local_name.clone(), remote: remote_name.clone(), remote_branch: remote_branch.clone(), force: false,
-                    }, w, cx);
+
+        menu = menu.separator();
+        menu = menu.item(copy_item("Copy Branch Name", target.clone()));
+        menu = menu.item(copy_item("Copy Commit SHA", commit.clone()));
+        menu = menu.item(copy_item("Copy Commit Message", summary));
+
+        if let Some(full_name) = local.as_ref().map(|b| b.full_name.clone()).or_else(|| remote.as_ref().map(|b| b.full_name.clone())) {
+            menu = menu.separator();
+            let pinned = self.filter.pin.as_deref() == Some(full_name.as_str());
+            let solo = self.filter.include.iter().any(|n| n == &full_name);
+            let hidden = self.filter.exclude.iter().any(|n| n == &full_name);
+            {
+                let full_name = full_name.clone();
+                menu = menu.item(act(repo.clone(), if pinned { "Unpin from Left" } else { "Pin to Left" }, move |s, w, cx| {
+                    s.toggle_pin(full_name.clone());
+                    s.results = None;
+                    s.refresh(w, cx);
+                }));
+            }
+            {
+                let full_name = full_name.clone();
+                let label = if solo { format!("Unsolo {target}") } else { format!("Solo {target}") };
+                menu = menu.item(act(repo.clone(), label, move |s, w, cx| {
+                    s.toggle_solo(full_name.clone());
+                    s.results = None;
+                    s.refresh(w, cx);
+                }));
+            }
+            {
+                let label = if hidden { format!("Show {target}") } else { format!("Hide {target}") };
+                menu = menu.item(act(repo.clone(), label, move |s, w, cx| {
+                    s.toggle_hide(full_name.clone());
+                    s.results = None;
+                    s.refresh(w, cx);
                 }));
             }
         }
-        menu = menu.separator();
-        menu = menu.item(copy_item("Copy Branch Name", target));
-        menu = menu.item(copy_item("Copy Commit SHA", commit.clone()));
-        if let Some(row) = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == commit)) {
-            menu = menu.item(copy_item("Copy Commit Message", row.summary.clone()));
-        }
+
         menu = menu.separator();
         {
             let commit = commit.clone();
             menu = menu.item(act(repo.clone(), "Create Tag Here…", move |s, w, cx| s.new_tag(&commit, w, cx)));
         }
-        menu
+        menu.item(act(repo, "Create Annotated Tag Here…", move |s, w, cx| s.new_tag_ex(&commit, true, w, cx)))
     }
 
-    pub(super) fn branch_context_menu(&self, menu: PopupMenu, b: refs::BranchInfo, repo: Entity<Self>) -> PopupMenu {
+    pub(super) fn branch_context_menu(&self, menu: PopupMenu, b: refs::BranchInfo, repo: Entity<Repo>) -> PopupMenu {
         let current = self.data.as_ref().and_then(|d| d.status.branch.clone());
         let mut menu = menu.min_w(px(240.));
         if let Some(path) = b.worktree_path.clone() {
@@ -444,7 +662,7 @@ impl Repo {
         menu
     }
 
-    pub(super) fn tag_menu(&self, menu: PopupMenu, tag: refs::TagInfo, repo: Entity<Self>) -> PopupMenu {
+    pub(super) fn tag_menu(&self, menu: PopupMenu, tag: refs::TagInfo, repo: Entity<Repo>) -> PopupMenu {
         let remotes = self.data.as_ref().map(|d| d.refs.remotes.clone()).unwrap_or_default();
         let mut menu = menu.min_w(px(220.));
         {
@@ -490,6 +708,9 @@ impl Repo {
         menu
     }
 
+}
+
+impl Repo {
     pub(super) fn remote_menu(&self, menu: PopupMenu, remote: refs::RemoteInfo, repo: Entity<Self>) -> PopupMenu {
         let mut menu = menu.min_w(px(200.));
         {
@@ -670,6 +891,59 @@ impl Repo {
 
     fn back_and_open(&mut self, path: String, cx: &mut Context<Self>) {
         cx.emit(OpenTab(path));
+    }
+
+    fn tag_target(&self) -> String {
+        self.selected_id.clone().unwrap_or_else(|| "HEAD".into())
+    }
+
+    pub(super) fn repository_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(240.))
+            .item(act(repo.clone(), "Show Reflog…", |s, w, cx| s.reflog("HEAD".into(), w, cx)))
+            .item(act(repo.clone(), "Apply Patch…", |s, w, cx| s.apply_patch(w, cx)))
+            .item(act(repo.clone(), "Discard All Changes…", |s, w, cx| s.reset_worktree(w, cx)))
+            .separator()
+            .item(act(repo.clone(), "Pull / merge requests", |s, w, cx| s.open_requests(w, cx)))
+            .item(act(repo.clone(), "Submodules", |s, w, cx| s.open_modules(w, cx)))
+            .item(act(repo, "Git LFS", |s, w, cx| s.open_lfs(w, cx)))
+    }
+
+    pub(super) fn branch_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo.clone(), "New Branch…", |s, w, cx| s.new_branch("HEAD", w, cx)))
+            .item(act(repo, "Create Tag…", |s, w, cx| s.new_tag("HEAD", w, cx)))
+    }
+
+    pub(super) fn commit_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        let target = self.tag_target();
+        menu.min_w(px(220.))
+            .item(act(repo, "Create Tag…", move |s, w, cx| s.new_tag(&target, w, cx)))
+    }
+
+    pub(super) fn push_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(240.))
+            .item(act(repo.clone(), "Push", |s, w, cx| {
+                s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx);
+            }))
+            .item(act(repo, "Force Push (with lease)", |s, w, cx| {
+                s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
+            }))
+    }
+
+    pub(super) fn worktrees_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo.clone(), "Add Worktree…", |s, w, cx| s.add_tree(w, cx)))
+            .item(act(repo.clone(), "Preview Prune", |s, w, cx| {
+                s.run("Preview prune", Git::WorktreePrune { dry_run: true }, w, cx);
+            }))
+            .item(act(repo, "Prune", |s, w, cx| {
+                s.run("Prune", Git::WorktreePrune { dry_run: false }, w, cx);
+            }))
+    }
+
+    pub(super) fn help_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo, "Keyboard Shortcuts", |s, w, _| s.menu(Menu::Help, w)))
     }
 }
 
