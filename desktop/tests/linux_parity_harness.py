@@ -1,14 +1,31 @@
 #!/usr/bin/env python3
 """Drive the debug GPUI app through LEVIATHAN_AUTOMATION and check git state."""
-import json, os, shutil, subprocess, time
+import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
-ROOT = Path("/tmp/leviathan-harness")
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+ROOT = Path(os.environ.get("LEVIATHAN_HARNESS_ROOT", "/tmp/leviathan-harness"))
 REPO = ROOT / "repo"
 REMOTE = ROOT / "remote.git"
 AUTO = ROOT / "auto"
-APP = Path("/agent/repos/leviathan/desktop/target/debug/leviathan-desktop")
+APP = Path(os.environ.get(
+    "LEVIATHAN_DESKTOP_BIN",
+    REPO_ROOT / "desktop" / "target" / "debug" / "leviathan-desktop",
+))
 RESULTS = ROOT / "results.json"
+
+def lavapipe_icd():
+    configured = os.environ.get("VK_ICD_FILENAMES")
+    if configured:
+        return configured
+    for candidate in (
+        "/usr/share/vulkan/icd.d/lvp_icd.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return ""
 
 def sh(args, cwd=None, check=True):
     return subprocess.run(args, cwd=cwd, check=check, text=True, capture_output=True)
@@ -73,19 +90,32 @@ class App:
     def __init__(self):
         env = os.environ.copy()
         env.update({
-            "DISPLAY": ":1",
-            "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json",
+            "DISPLAY": os.environ.get("DISPLAY", ":1"),
             "XDG_CONFIG_HOME": str(ROOT / "config"),
             "LEVIATHAN_AUTOMATION": str(AUTO),
         })
+        icd = lavapipe_icd()
+        if icd:
+            env["VK_ICD_FILENAMES"] = icd
+        runtime = env.get("XDG_RUNTIME_DIR")
+        if not runtime:
+            runtime = str(ROOT / "runtime")
+            Path(runtime).mkdir(parents=True, exist_ok=True)
+            os.chmod(runtime, 0o700)
+            env["XDG_RUNTIME_DIR"] = runtime
         env.pop("WAYLAND_DISPLAY", None)
-        self.proc = subprocess.Popen([str(APP), str(REPO)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not APP.exists():
+            raise SystemExit(f"desktop binary not found: {APP}")
+        self.proc = subprocess.Popen([str(APP), str(REPO)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.wait_ready()
 
     def wait_ready(self):
         for _ in range(80):
             if self.proc.poll() is not None:
-                raise SystemExit("app exited")
+                err = ""
+                if self.proc.stderr:
+                    err = self.proc.stderr.read().decode("utf-8", "replace")[-2000:]
+                raise SystemExit(f"app exited: {err}")
             try:
                 status = self.cmd("status")
                 if "branch=" in status and "rows=" in status and "rows=0" not in status:
@@ -452,6 +482,8 @@ def main():
     print(f"PASS {sum(1 for v in results.values() if v['result']=='Pass')} FAIL {len(failed)}")
     for k in failed:
         print("FAIL", k, results[k]["detail"][:300])
+    if failed:
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
