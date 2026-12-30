@@ -39,6 +39,16 @@ mod tests {
         "Close other tabs",
         "Create pull request",
         "Force Push",
+        "Find in diff",
+        "Switch repository tab",
+        "OPEN TABS",
+        "SUBMODULES",
+        "GIT LFS",
+        "Diff View",
+        "Show in Graph",
+        "Unreachable",
+        "Add and open",
+        "Save again to mark the file resolved anyway",
     ];
 
     #[test]

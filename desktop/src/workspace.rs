@@ -15,6 +15,14 @@ pub struct Workspace {
     opening: bool,
     error: Option<String>,
     settings_open: bool,
+    switcher_open: bool,
+}
+
+struct DragTab(usize);
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        label("Move tab", ACCENT()).px_2().py_1().bg(rgb(PANEL())).rounded_md()
+    }
 }
 
 fn clone_dest(url: &str, path: &str) -> String {
@@ -65,7 +73,7 @@ impl Workspace {
             path: input(cx, w, "Local repository or destination folder", "", 1),
             remote: input(cx, w, "HTTPS, SSH or local URL", "", 1),
             branch: input(cx, w, "Initial branch", "main", 1),
-            opening: false, error: None, settings_open: false,
+            opening: false, error: None, settings_open: false, switcher_open: false,
         };
         let mut paths = std::env::args().skip(1).filter(|p| !p.starts_with('-')).collect::<Vec<_>>();
         let default_branch = prefs::get().default_branch_name;
@@ -207,6 +215,44 @@ impl Workspace {
                 .child(plain("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
                 .child(plain("Pull requests use the GitHub CLI (gh) or GitLab CLI (glab) and their existing login. Leviathan never stores tokens.", DIM()).text_xs())
                 .child(row().child(button(cx, "Close", |this, _, _| this.settings_open = false))))
+    }
+
+    fn reorder_tab(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() { return; }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(active) = self.active {
+            self.active = Some(if active == from { to } else if from < active && to >= active { active - 1 } else if from > active && to <= active { active + 1 } else { active });
+        }
+        self.save(cx);
+        if let Some(i) = self.active { self.select(Some(i), w, cx); }
+    }
+
+    fn tab_switcher(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut list = col().id("tab-switcher").absolute().top(px(TAB_HEIGHT)).right(px(40.)).w(px(320.)).max_h(px(360.)).overflow_y_scroll()
+            .p_2().gap_1().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg().rounded_md();
+        list = list.child(heading("OPEN TABS"));
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let repo = tab.read(cx);
+            let title = format!("{}. {}{}", i + 1, repo.info.name, repo.data_branch().map(|b| format!(" ({b})")).unwrap_or_default());
+            list = list.child(button(cx, title, move |this, w, cx| {
+                this.switcher_open = false;
+                this.select(Some(i), w, cx);
+            }));
+        }
+        let open: Vec<_> = self.tabs.iter().map(|t| t.read(cx).info.path.clone()).collect();
+        let recents: Vec<_> = self.recent.iter().filter(|p| !open.contains(p)).take(10).cloned().collect();
+        if !recents.is_empty() {
+            list = list.child(heading("RECENT REPOSITORIES"));
+            for path in recents {
+                let name = file_name(&path).to_string();
+                list = list.child(button(cx, name, move |this, w, cx| {
+                    this.switcher_open = false;
+                    this.open(vec![Open::Discover(path.clone())], w, cx);
+                }));
+            }
+        }
+        list
     }
 
     fn close_others(&mut self, keep: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -374,12 +420,16 @@ impl Render for Workspace {
             let repo = tab.read(cx);
             let name = repo.info.name.clone();
             let branch = repo.data_branch();
+            let worktree = repo.info.is_worktree == Some(true);
             tabs = tabs.child(row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
                 .cursor_pointer()
                 .when(active, |s| s.bg(rgb(SURFACE())))
                 .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
                 .border_r_1().border_color(rgb(LINE()))
-                .child(icon("icons/git-branch.svg", 11., if active { ACCENT() } else { DIM() }))
+                .on_drag(DragTab(i), |drag, _, _, cx| cx.new(|_| DragTab(drag.0)))
+                .drag_over::<DragTab>(|s, _, _, _| s.bg(rgb(ACTIVE())))
+                .on_drop(cx.listener(move |this, drag: &DragTab, w, cx| this.reorder_tab(drag.0, i, w, cx)))
+                .child(icon(if worktree { "icons/folder.svg" } else { "icons/git-branch.svg" }, 11., if active { ACCENT() } else { DIM() }))
                 .child(label(name, if active { TEXT() } else { DIM() }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
                 .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED()).text_xs().max_w(px(90.)))))
                 .child(icon_button_sm(cx, ("close-tab", i), "icons/x.svg", "Close tab", move |this, w, cx| this.close(i, w, cx)))
@@ -417,7 +467,9 @@ impl Render for Workspace {
                 .child(tabs)
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
                 .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx)))
+                .child(icon_button(cx, "tab-switcher", "icons/git-branch.svg", "Switch repository tab", |this, _, _| this.switcher_open = !this.switcher_open))
                 .child(icon_button(cx, "settings", "icons/settings.svg", "Settings", |this, _, _| this.settings_open = true)))
+            .when(self.switcher_open, |s| s.child(self.tab_switcher(cx)))
             .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT()).px_3().py_1()))
             .when_some(self.error.clone(), |s, e| s.child(bar().child(label(e, RED()).flex_1())
                 .child(button(cx, "Dismiss", |this, _, _| this.error = None))))

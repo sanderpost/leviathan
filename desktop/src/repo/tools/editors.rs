@@ -95,10 +95,13 @@ impl Repo {
     pub(in crate::repo) fn save_merge(&mut self, stage: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Merge(editor) = &self.screen else { return };
         let content = editor.result.read(cx).value().to_string();
-        if stage && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
-            self.notice = Some(("Resolve every conflict marker before staging.".into(), AMBER()));
+        if stage && !self.merge_markers_confirm && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
+            self.merge_markers_confirm = true;
+            self.notice = Some(("Unresolved conflicts remain. Save again to mark the file resolved anyway.".into(), AMBER()));
+            cx.notify();
             return;
         }
+        self.merge_markers_confirm = false;
         let path = editor.path.clone();
         let original = editor.original.clone();
         self.read("Checking current file", w, cx, move |r| {

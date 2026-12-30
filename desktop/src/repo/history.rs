@@ -361,6 +361,59 @@ impl Repo {
                     })));
             }
         }
+        if !d.submodules.submodules.is_empty() {
+            scroll = scroll.child(section(cx, 7, "SUBMODULES", "icons/folder.svg", d.submodules.submodules.len(), self.sections[7]));
+            if self.sections[7] {
+                scroll = scroll.child(row().px_2().gap_1()
+                    .child(button(cx, "Update all", |s, w, cx| s.run("Update submodules", Git::SubmoduleUpdate { sub: None }, w, cx)))
+                    .child(button(cx, "Sync", |s, w, cx| s.run("Sync submodules", Git::SubmoduleSync, w, cx)))
+                    .child(button(cx, "Add", |s, w, cx| s.form("Add submodule", &[("URL", ""), ("Path", "")], &["Add"],
+                        |v, _| Git::SubmoduleAdd { url: v[0].clone(), sub: v[1].clone() }, w, cx))));
+                for (i, module) in d.submodules.submodules.iter().enumerate() {
+                    let path = std::path::Path::new(&self.info.path).join(&module.path).to_string_lossy().into_owned();
+                    let open = path.clone();
+                    let update = module.path.clone();
+                    let url = module.url.clone();
+                    let reveal = path.clone();
+                    let mut line = row().id(("sub", i)).flex_none().h(px(22.)).px_3().gap_1()
+                        .child(label(format!("{} · {}", module.path, module.state), TEXT()).text_xs().flex_1())
+                        .child(button(cx, "Update", move |s, w, cx| s.run("Update submodule", Git::SubmoduleUpdate { sub: Some(update.clone()) }, w, cx)));
+                    if module.state != "uninitialized" {
+                        line = line.child(button(cx, "Open", move |_, _, cx| cx.emit(OpenTab(open.clone()))));
+                    }
+                    if let Some(url) = url {
+                        line = line.child(button(cx, "Copy URL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))));
+                    }
+                    line = line.child(button(cx, "Reveal", move |_, _, _| menus::reveal(reveal.clone())));
+                    scroll = scroll.child(line);
+                }
+            }
+        }
+        if let Some(lfs) = &d.lfs && (lfs.installed || !lfs.patterns.is_empty()) {
+            scroll = scroll.child(section(cx, 8, "GIT LFS", "icons/folder.svg", lfs.files.len(), self.sections[8]));
+            if self.sections[8] {
+                if !lfs.installed {
+                    scroll = scroll.child(label("Install git-lfs and ensure it is on PATH.", AMBER()).px_3().text_xs());
+                } else {
+                    scroll = scroll.child(row().px_2().gap_1().flex_wrap()
+                        .child(button(cx, "Track", |s, w, cx| s.form("Track pattern", &[("Pattern", "")], &["Track"],
+                            |v, _| Git::LfsTrack { pattern: v[0].clone() }, w, cx)))
+                        .child(button(cx, "Pull", |s, w, cx| s.run("LFS pull", Git::LfsPull, w, cx)))
+                        .child(button(cx, "Fetch", |s, w, cx| s.run("LFS fetch", Git::LfsFetch, w, cx)))
+                        .child(button(cx, "Prune", |s, w, cx| s.run("LFS prune", Git::LfsPrune, w, cx)))
+                        .child(button(cx, "Install", |s, w, cx| s.run("Install LFS", Git::LfsInstall, w, cx))));
+                }
+                for (i, pattern) in lfs.patterns.iter().enumerate() {
+                    let pattern = pattern.clone();
+                    scroll = scroll.child(row().id(("lfs", i)).px_3()
+                        .child(label(pattern.clone(), TEXT()).text_xs().flex_1())
+                        .child(button(cx, "Untrack", move |s, w, cx| s.run("Untrack", Git::LfsUntrack { pattern: pattern.clone() }, w, cx))));
+                }
+                let missing = lfs.files.iter().filter(|f| !f.downloaded).count();
+                scroll = scroll.child(label(format!("{} LFS file{}{}", lfs.files.len(), if lfs.files.len() == 1 { "" } else { "s" },
+                    if missing > 0 { format!(" · {missing} not downloaded") } else { String::new() }), if missing > 0 { AMBER() } else { DIM() }).px_3().text_xs());
+            }
+        }
         scroll = scroll.child(section(cx, 6, "TAGS", "icons/tag.svg", d.refs.tags.len(), self.sections[6]));
         if self.sections[6] {
             for t in d.refs.tags.iter().filter(|t| self.matches_filter(&t.name, cx)) {

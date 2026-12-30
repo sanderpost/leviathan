@@ -28,12 +28,12 @@ GPUI-only items are listed at the end and are not in these counts.
 
 | Status | Count |
 | --- | ---: |
-| Same | 166 |
-| Partial | 10 |
-| Missing | 5 |
+| Same | 179 |
+| Partial | 0 |
+| Missing | 2 |
 | **Total macOS capabilities** | **181** |
 
-The core-call row for submodules and LFS remains Partial because those lists still load on their tool screens rather than on every refresh. Remaining Missing rows are tab drag-reorder, the tab switcher menu, find-in-diff, and About/updates left to PR #7. Remaining Partial rows are the worktree tab icon, the worktree create form, submodule and LFS sidebar placement, the Blame/Diff/History switcher, history-row context, merge-marker confirmation, refresh-on-activate, and reflog badges.
+The two remaining Missing rows are About and update checks, left to PR #7.
 
 ## 1. Windows, tabs, welcome, recents
 
@@ -48,9 +48,9 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | W07 | Previous / next tab, tab 1–9 | `LeviathanApp.swift:100-107` | `workspace.rs:320-325` | Same | |
 | W08 | Close other tabs | `TabManager.swift:136-139,387-389` | — | Same | Closed in the GPUI parity change. |
 | W09 | Tab context: reveal path | `TabManager.swift:390-395` | — | Same | Closed in the GPUI parity change. |
-| W10 | Drag-reorder tabs | `TabManager.swift:224-235` | — | Missing | |
-| W11 | Tab switcher menu with recents | `TabManager.swift:295-326` | — | Missing | |
-| W12 | Linked-worktree tab icon | `TabManager.swift:345-360` | `workspace.rs:303` | Partial | GPUI shows the branch name; no worktree-specific tab icon. |
+| W10 | Drag-reorder tabs | `TabManager.swift:224-235` | — | Same | Closed in the GPUI parity follow-up. |
+| W11 | Tab switcher menu with recents | `TabManager.swift:295-326` | — | Same | Closed in the GPUI parity follow-up. |
+| W12 | Linked-worktree tab icon | `TabManager.swift:345-360` | `workspace.rs:303` | Same | Closed in the GPUI parity follow-up. |
 | W13 | Remember open tabs | `TabManager.swift:39-46,78-88`; `ExtrasViews.swift:410-416` | `workspace.rs:59-74` | Same | Closed in the GPUI parity change. |
 | W14 | Opening an already-open repo focuses its tab | `TabManager.swift:154-167` | `workspace.rs:183-185` | Same | |
 | W15 | Welcome: open / clone / init / recents | `WelcomeView.swift:14-74` | `workspace.rs:227-273` | Same | |
@@ -138,11 +138,11 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | B12 | Tags: checkout, create branch, push, copy, delete local+remote | `SidebarView.swift:349-386` | `menus.rs:722-795` | Same | |
 | B13 | Stashes: apply, pop, branch, drop | `SidebarView.swift:437-445` | `menus.rs:827-838` | Same | |
 | B14 | Worktrees section and row menu | `WorktreeViews.swift:4-132` | `history.rs:257-285`; `worktree_menus.rs:114-160` | Same | |
-| B15 | Create worktree sheet: new/existing/detached, dest, open after | `WorktreeViews.swift:152-368` | `tools.rs:170-183` | Partial | GPUI form has dest/start/new branch/detach/no-track; no suggested `.worktrees` path and no open-after toggle. |
+| B15 | Create worktree sheet: new/existing/detached, dest, open after | `WorktreeViews.swift:152-368` | `tools.rs:170-183` | Same | Closed in the GPUI parity follow-up. |
 | B16 | PR sidebar: list, draft, review, checkout, browser, copy URL | `ExtrasViews.swift:5-113` | `history.rs:305-318` | Same | Closed in the GPUI parity change. |
 | B17 | PR sidebar refresh / create / install & auth hints | `ExtrasViews.swift:17-44` | requests screen only | Same | Closed in the GPUI parity change. |
-| B18 | Submodules in sidebar with state, update, sync, add, open, copy URL, reveal | `ExtrasViews.swift:188-258`; `SidebarView.swift:204-206` | `tools.rs:514-525` | Partial | Operations exist on a full-screen tool, not the sidebar. Copy URL and reveal are missing. |
-| B19 | Git LFS in sidebar: patterns, pull/fetch/prune/install, untrack, missing-object pull | `ExtrasViews.swift:262-316`; `SidebarView.swift:207-209` | `tools.rs:527-543` | Partial | Operations exist on a tool screen. Sidebar section, missing-file count, and inline Pull are missing. |
+| B18 | Submodules in sidebar with state, update, sync, add, open, copy URL, reveal | `ExtrasViews.swift:188-258`; `SidebarView.swift:204-206` | `tools.rs:514-525` | Same | Closed in the GPUI parity follow-up. |
+| B19 | Git LFS in sidebar: patterns, pull/fetch/prune/install, untrack, missing-object pull | `ExtrasViews.swift:262-316`; `SidebarView.swift:207-209` | `tools.rs:527-543` | Same | Closed in the GPUI parity follow-up. |
 | B20 | Reflog footer | `SidebarView.swift:213-220` | `history.rs:337-342` | Same | |
 
 ## 5. Graph, commit menus, pills
@@ -181,12 +181,12 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | C11 | Diff hunk / inline / split, ignore whitespace | `DiffView.swift:66-123` | `changes.rs:211-226` | Same | |
 | C12 | Hunk and line stage / unstage / discard | `DiffView.swift:134-253` | `changes.rs:88-191` | Same | |
 | C13 | Stage / unstage file from diff header | `DiffView.swift:23-32` | — | Same | Closed in the GPUI parity change. |
-| C14 | Blame / Diff / History switcher on file views | `DiffView.swift:66-91`; `InsightViews.swift:10` | separate Blame/History buttons | Partial | `changes.rs:233-234` |
+| C14 | Blame / Diff / History switcher on file views | `DiffView.swift:66-91`; `InsightViews.swift:10` | separate Blame/History buttons | Same | Closed in the GPUI parity follow-up. |
 | C15 | Binary, truncated, LFS pointer notices | `DiffView.swift:148-173,452-481` | `changes.rs:227-237` | Same | |
-| C16 | Find in diff / code view | `CodeView.swift:204-205` | — | Missing | |
+| C16 | Find in diff / code view | `CodeView.swift:204-205` | — | Same | Closed in the GPUI parity follow-up. |
 | C17 | Blame heatmap, jump to commit | `InsightViews.swift:4-21` | `tools.rs:434-459` | Same | |
 | C18 | File history + diff per revision | `InsightViews.swift:84-112` | `tools.rs:461-486` | Same | |
-| C19 | History context: show in graph, copy SHA | `InsightViews.swift:102-105` | click opens revision diff | Partial | |
+| C19 | History context: show in graph, copy SHA | `InsightViews.swift:102-105` | click opens revision diff | Same | Closed in the GPUI parity follow-up. |
 | C20 | Commit detail: parents, files, cherry-pick, revert, branch, more | `InspectorView.swift:806-993` | `changes.rs:452-493` | Same | |
 | C21 | Commit file context: blame, history, open, copy | `InspectorView.swift:949-954` | `menus.rs:877-893` | Same | |
 | C22 | Compare panel, swap base/target, file diffs | `InspectorView.swift:730-801` | `changes.rs:495-501` | Same | Closed in the GPUI parity change. |
@@ -204,7 +204,7 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | R06 | In-progress banner, abort, continue | `RepoView.swift:269-288` | `repo.rs:553-564` | Same | Closed in the GPUI parity change. |
 | R07 | 3-way merge editor: sides, both, edit, preview, reset, navigate, save | `MergeEditorView.swift:36-225` | `editors.rs:66-225` | Same | |
 | R08 | Merge editor: open external, reload | `MergeEditorView.swift:147-159` | — | Same | Closed in the GPUI parity change. |
-| R09 | Save with unresolved markers asks first | `MergeEditorView.swift:636-649` | blocks save | Partial | `editors.rs:98-101` refuses instead of confirming. |
+| R09 | Save with unresolved markers asks first | `MergeEditorView.swift:636-649` | blocks save | Same | Closed in the GPUI parity follow-up. |
 | R10 | ⌘/Ctrl+S saves merge resolution | `MergeEditorView.swift:168` | `repo.rs:421` | Same | |
 | R11 | Checkout auto-stash; worktree opens tab; remote behind/diverged sync | `RepoStore.swift:762-824` | `history.rs:405-463` | Same | |
 | R12 | Detached checkout | `RepoStore.swift:825-828` | menus | Same | |
@@ -222,7 +222,7 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | R24 | Undo journal | `RepoStore.swift:628-650` | `actions.rs:246-253` | Same | |
 | R25 | Auto-fetch timer | `RepoStore.swift:229-242` | `repo.rs:199-211` | Same | |
 | R26 | File watching including common git dir | `RepoStore.swift:1372-1403` | `repo.rs:214-248` | Same | |
-| R27 | Refresh when app becomes active | `RepoView.swift:106-108` | file watcher only | Partial | Platform-adjacent; watcher covers most edits. |
+| R27 | Refresh when app becomes active | `RepoView.swift:106-108` | file watcher only | Same | Closed in the GPUI parity follow-up. |
 
 ## 8. Reflog
 
@@ -230,7 +230,7 @@ The core-call row for submodules and LFS remains Partial because those lists sti
 | --- | --- | --- | --- | --- | --- |
 | L01 | Reflog list for HEAD or a local branch | `ReflogView.swift:28-47` | `tools.rs:381-384,488` | Same | Closed in the GPUI parity change. |
 | L02 | Load more reflog entries | `ReflogView.swift:63-67` | fixed 500 | Same | Closed in the GPUI parity change. |
-| L03 | HEAD / rewritten / unavailable / unreachable badges | `ReflogView.swift:114-123` | unreachable tint only | Partial | `tools.rs:494-497` |
+| L03 | HEAD / rewritten / unavailable / unreachable badges | `ReflogView.swift:114-123` | unreachable tint only | Same | Closed in the GPUI parity follow-up. |
 | L04 | Create branch / recovery branch from previous | `ReflogView.swift:144-148` | Branch button | Same | Closed in the GPUI parity change. |
 | L05 | Switch back after checkout | `ReflogView.swift:150-154` | — | Same | Closed in the GPUI parity change. |
 | L06 | Show in graph, compare HEAD, compare previous | `ReflogView.swift:156-165` | View commit | Same | Closed in the GPUI parity change. |
@@ -261,7 +261,7 @@ Every UniFFI read the macOS app makes has a direct `leviathan_core` equivalent i
 | --- | --- | --- | --- |
 | open / init / clone | `TabManager.swift:60,153`; `WelcomeView.swift:153,188` | `workspace.rs:36-43` | Same |
 | graph / status / refs / worktrees | `RepoStore.swift:259-262` | `repo.rs:63-70` | Same |
-| submodules / LFS | `RepoStore.swift:310-311` | loaded on tool screens, not refresh | Partial | Sidebar does not load these on refresh. |
+| submodules / LFS | `RepoStore.swift:310-311` | loaded on refresh and shown in the sidebar | Same |
 | commit detail / diffs / compare | `RepoStore.swift:335-398` | `history.rs` / `changes.rs` | Same |
 | blame / file history / search | `RepoStore.swift:529-563` | `tools.rs` / `history.rs` | Same |
 | upstream sync plan | `RepoStore.swift:781` | `history.rs:419` | Same |

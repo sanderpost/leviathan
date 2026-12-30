@@ -163,6 +163,9 @@ impl Repo {
 
     fn patch_row(&self, p: &Patch, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let mut item = row().id(i).h(px(DIFF_ROW)).gap_0().min_w_full();
+        if !self.find_query.is_empty() && row_matches(p, i, &self.find_query) {
+            item = item.bg(rgb(mix(SURFACE(), ACCENT(), 0.22)));
+        }
         match p.rows[i] {
             Line::Header(h) => {
                 item = item.h(px(26.)).bg(rgb(HUNK_BG()));
@@ -230,8 +233,12 @@ impl Repo {
                 .child(label(path.clone(), TEXT()).flex_1().font_family(mono_font()))
                 .child(label(format!("+{}", file.additions), ADDED()))
                 .child(label(format!("−{}", file.deletions), REMOVED())))
-            .child(controls.child(button(cx, "Blame", move |s, w, cx| s.blame(path.clone(), w, cx)))
+            .child(controls
+                .child(button(cx, "Blame", { let path = path.clone(); move |s, w, cx| s.blame(path.clone(), w, cx) }))
+                .child(button(cx, "Diff View", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
                 .child(button(cx, "History", move |s, w, cx| s.file_history(history.clone(), w, cx)))
+                .child(Input::new(&self.find).w(px(160.)))
+                .when(!self.find_query.is_empty(), |s| s.child(label(format!("{} matches", patch_matches(patch, &self.find_query)), ACCENT()).text_xs()))
                 .when(matches!(patch.source, Source::Work(false)), |s| {
                     let file = file.path.clone();
                     s.child(button(cx, "Stage File", move |s, w, cx| s.run("Stage", Git::Stage { files: vec![file.clone()] }, w, cx)))
@@ -571,6 +578,26 @@ impl Repo {
             }).collect::<Vec<_>>()
         })).flex_1())
     }
+}
+
+fn row_text(p: &Patch, i: usize) -> String {
+    match p.rows[i] {
+        Line::Header(h) => p.file.hunks[h].header.clone(),
+        Line::Unified(h, j) => p.file.hunks[h].lines[j].content.clone(),
+        Line::Pair(h, a, b) => {
+            let left = a.map(|j| p.file.hunks[h].lines[j].content.as_str()).unwrap_or("");
+            let right = b.map(|j| p.file.hunks[h].lines[j].content.as_str()).unwrap_or("");
+            format!("{left} {right}")
+        }
+    }
+}
+
+fn row_matches(p: &Patch, i: usize, query: &str) -> bool {
+    row_text(p, i).to_lowercase().contains(&query.to_lowercase())
+}
+
+fn patch_matches(p: &Patch, query: &str) -> usize {
+    (0..p.rows.len()).filter(|&i| row_matches(p, i, query)).count()
 }
 
 #[derive(Clone)]

@@ -77,6 +77,9 @@ impl Repo {
             args.push(value);
         }
         if let Some(submit) = &form.submit {
+            if form.title == "Add worktree" && choice == 1 {
+                self.open_worktree_after = Some(args[0].clone());
+            }
             self.run(form.choices[choice], submit(&args, choice), w, cx);
         } else {
             self.compare(args[0].clone(), args[1].clone(), w, cx);
@@ -167,20 +170,26 @@ impl Repo {
             |v, _| Git::RemoteAdd { name: v[0].clone(), url: v[1].clone() }, w, cx);
     }
 
+    fn suggested_worktree_dest(&self, slug: &str) -> String {
+        let main = self.data.as_ref()
+            .and_then(|d| d.trees.iter().find(|t| t.is_main).map(|t| t.path.clone()))
+            .unwrap_or_else(|| self.info.path.clone());
+        let slug = slug.replace('/', "__").replace(' ', "-");
+        let slug = if slug.is_empty() { "worktree".into() } else { slug };
+        format!("{main}.worktrees/{slug}")
+    }
+
     pub(super) fn add_tree_from(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.form("Add worktree", &[("Destination", ""), ("Start revision / existing branch", start), ("New branch (optional)", "")],
-            &["Add worktree", "Detach HEAD", "Add without tracking"], |v, i| Git::WorktreeAdd {
-                dest: v[0].clone(), target: optional(&v[1]), new_branch: if i == 1 { None } else { optional(&v[2]) },
-                detach: i == 1, no_track: i == 2,
+        let dest = self.suggested_worktree_dest(start);
+        self.form("Add worktree", &[("Destination", &dest), ("Start revision / existing branch", start), ("New branch (optional)", "")],
+            &["Add worktree", "Add and open", "Detach HEAD", "Add without tracking"], |v, i| Git::WorktreeAdd {
+                dest: v[0].clone(), target: optional(&v[1]), new_branch: if i == 2 { None } else { optional(&v[2]) },
+                detach: i == 2, no_track: i == 3,
             }, w, cx);
     }
 
     pub(super) fn add_tree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.form("Add worktree", &[("Destination", ""), ("Start revision / existing branch", "HEAD"), ("New branch (optional)", "")],
-            &["Add worktree", "Detach HEAD", "Add without tracking"], |v, i| Git::WorktreeAdd {
-                dest: v[0].clone(), target: optional(&v[1]), new_branch: if i == 1 { None } else { optional(&v[2]) },
-                detach: i == 1, no_track: i == 2,
-            }, w, cx);
+        self.add_tree_from("HEAD", w, cx);
     }
 
     fn branch_menu(&self, b: &refs::BranchInfo, cx: &Context<Self>) -> Div {
@@ -433,7 +442,12 @@ impl Repo {
             Screen::Merge(editor) => return root.child(self.editor_view(editor, cx)),
             Screen::Plan(plan) => return root.child(self.plan_view(plan, cx)),
             Screen::Blame(file, blame) => {
+                let diff_file = file.clone();
+                let hist_file = file.clone();
                 root = root.child(bar().child(label(format!("Blame · HEAD · {file}"), BLUE()).flex_1())
+                    .child(button(cx, "Blame", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
+                    .child(button(cx, "Diff View", move |s, w, cx| s.show_patch(Source::Commit(s.data.as_ref().and_then(|d| d.status.head_id.clone()).unwrap_or_else(|| "HEAD".into())), diff_file.clone(), w, cx)))
+                    .child(button(cx, "History", move |s, w, cx| s.file_history(hist_file.clone(), w, cx)))
                     .child(label(format!("{} lines · {} hunks", blame.lines.len(), blame.hunks.len()), DIM()).text_xs()));
                 return root.child(uniform_list("blame", blame.lines.len(), cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                     let Screen::Blame(_, data) = &s.screen else { return vec![] };
@@ -460,17 +474,27 @@ impl Repo {
                 })).with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained).flex_1());
             }
             Screen::History(file, data) => {
+                let blame_file = file.clone();
+                let diff_file = file.clone();
+                body = body.child(row().gap_1()
+                    .child(button(cx, "Blame", move |s, w, cx| s.blame(blame_file.clone(), w, cx)))
+                    .child(button(cx, "Diff View", move |s, w, cx| s.show_patch(Source::Commit(s.selected_id.clone().unwrap_or_else(|| "HEAD".into())), diff_file.clone(), w, cx)))
+                    .child(button(cx, "History", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
                 body = body.child(heading(format!("File history · {file} · {} revisions", data.entries.len())));
                 for (i, entry) in data.entries.iter().enumerate() {
                     let id = entry.id.clone();
                     let file = file.clone();
-                    body = body.child(row().id(("hist", i)).flex_none().h(px(36.)).px_2().gap_2().rounded_md()
+                    let jump = entry.id.clone();
+                    let copy = entry.id.clone();
+                    let hist = row().id(("hist", i)).flex_none().h(px(36.)).px_2().gap_2().rounded_md()
                         .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
                         .child(div().size(px(22.)).rounded_full().bg(rgb(lane(entry.author.len()))).flex().items_center().justify_center()
                             .child(label(initials(&entry.author), NODE_INK()).text_xs().font_weight(FontWeight::BOLD)))
                         .child(col().flex_1()
                             .child(label(entry.summary.clone(), TEXT()).text_sm())
                             .child(label(format!("{} · {} · {}", entry.author, ago(entry.time), entry.short_id), DIM()).text_xs()))
+                        .child(button(cx, "Show in Graph", move |s, w, cx| s.inspect(jump.clone(), false, w, cx)))
+                        .child(button(cx, "Copy SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let (id, file) = (id.clone(), file.clone());
                             s.read("Reading revision", w, cx, move |r| diff::commit_detail(r, &id), move |s, detail, w, cx| {
@@ -483,7 +507,8 @@ impl Repo {
                                 s.selection = Selection::Commit(detail);
                                 if let Some(path) = path { s.show_patch(Source::Commit(id), path, w, cx); }
                             });
-                        })));
+                        }));
+                    body = body.child(hist);
                 }
             }
             Screen::Reflog(name, log) => {
@@ -529,7 +554,11 @@ impl Repo {
                     }).filter(|from| self.data.as_ref().is_some_and(|d| d.refs.local.iter().any(|b| !b.is_head && b.name == *from)));
                     let mut line = row().id(entry.index).flex_none().flex_wrap().gap_1()
                         .child(label(format!("{}  {}  {}  {}", &id[..id.len().min(7)], date(entry.timestamp), entry.actor, entry.message),
-                            if entry.unreachable { AMBER() } else { TEXT() }).flex_1());
+                            if entry.unreachable { AMBER() } else { TEXT() }).flex_1())
+                        .when(self.data.as_ref().and_then(|d| d.status.head_id.as_deref()) == Some(entry.target.as_str()), |s| s.child(label("HEAD", ACCENT()).text_xs()))
+                        .when(entry.message.starts_with("commit (amend):") || entry.message.starts_with("rebase (finish):"), |s| s.child(label("Rewritten", MODIFIED()).text_xs()))
+                        .when(!entry.available, |s| s.child(label("Unavailable", DIM()).text_xs()))
+                        .when(entry.unreachable, |s| s.child(label("Unreachable", AMBER()).text_xs()));
                     if entry.available {
                         let view_id = id.clone();
                         line = line

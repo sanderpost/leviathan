@@ -386,6 +386,9 @@ impl Repo {
                     }
                 }
                         this.refresh(w, cx);
+                        if let Some(path) = this.open_worktree_after.take() {
+                            cx.emit(OpenTab(path));
+                        }
                         if updates_submodules { this.maybe_update_submodules(w, cx); }
             });
         }).detach();
