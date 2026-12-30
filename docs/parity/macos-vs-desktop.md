@@ -85,7 +85,7 @@ About and update checks are Same now that PR #7 is on `main`.
 | M17 | Show working changes | `LeviathanApp.swift:135` | `repo.rs:396` | Same | | Not testable (not exercised in this Linux pass) |
 | M18 | Focus commit message | `LeviathanApp.swift:136` | `repo.rs:413-416` | Same | | Not testable (not exercised in this Linux pass) |
 | M19 | Filter sidebar | `LeviathanApp.swift:137` | `repo.rs:398-400` | Same | | Not testable (not exercised in this Linux pass) |
-| M20 | Add submodule / track LFS from menu | `LeviathanApp.swift:139-140` | `menus.rs:945-946`; `tools.rs:518,534` | Same | Reached from Repository menu / tool screens. | Not testable (not exercised in this Linux pass) |
+| M20 | Add submodule / track LFS from menu | `LeviathanApp.swift:139-140` | `menus.rs:945-946`; `tools.rs:518,534` | Same | Reached from Repository menu / tool screens. | Pass |
 | M21 | Commit ⌘↩ and Commit & Push ⇧⌘↩ | `InspectorView.swift:708,719` | `repo.rs:419-420` | Same | | Pass |
 | M22 | Search commits ⌘F | `RepoView.swift:226-247` | `history.rs:197-199`; `repo.rs:402-405` | Same | | Pass |
 | M23 | Toggle sidebar | not a macOS shortcut | `repo.rs:417`; `history.rs:194` | GPUI-only | | Not testable (not exercised in this Linux pass) |
@@ -141,8 +141,8 @@ About and update checks are Same now that PR #7 is on `main`.
 | B15 | Create worktree sheet: new/existing/detached, dest, open after | `WorktreeViews.swift:152-368` | `tools.rs:170-183` | Same | Closed in the GPUI parity follow-up. | Not testable (not exercised in this Linux pass) |
 | B16 | PR sidebar: list, draft, review, checkout, browser, copy URL | `ExtrasViews.swift:5-113` | `history.rs:305-318` | Same | Closed in the GPUI parity change. | Not testable (not exercised in this Linux pass) |
 | B17 | PR sidebar refresh / create / install & auth hints | `ExtrasViews.swift:17-44` | requests screen only | Same | Closed in the GPUI parity change. | Not testable (not exercised in this Linux pass) |
-| B18 | Submodules in sidebar with state, update, sync, add, open, copy URL, reveal | `ExtrasViews.swift:188-258`; `SidebarView.swift:204-206` | `tools.rs:514-525` | Same | Closed in the GPUI parity follow-up. | Not testable (not exercised in this Linux pass) |
-| B19 | Git LFS in sidebar: patterns, pull/fetch/prune/install, untrack, missing-object pull | `ExtrasViews.swift:262-316`; `SidebarView.swift:207-209` | `tools.rs:527-543` | Same | Closed in the GPUI parity follow-up. | Not testable (not exercised in this Linux pass) |
+| B18 | Submodules in sidebar with state, update, sync, add, open, copy URL, reveal | `ExtrasViews.swift:188-258`; `SidebarView.swift:204-206` | `tools.rs:514-525` | Same | Closed in the GPUI parity follow-up. | Pass |
+| B19 | Git LFS in sidebar: patterns, pull/fetch/prune/install, untrack, missing-object pull | `ExtrasViews.swift:262-316`; `SidebarView.swift:207-209` | `tools.rs:527-543` | Same | Closed in the GPUI parity follow-up. | Pass |
 | B20 | Reflog footer | `SidebarView.swift:213-220` | `history.rs:337-342` | Same | | Not testable (not exercised in this Linux pass) |
 
 ## 5. Graph, commit menus, pills
@@ -217,11 +217,11 @@ About and update checks are Same now that PR #7 is on `main`.
 | R19 | Worktree create / lock / unlock / prune / remove ± force ± branch | `RepoStore.swift:1185-1254` | `worktree_menus.rs`; `tools.rs:296-318` | Same | | Not testable (not exercised in this Linux pass) |
 | R20 | Create / checkout PR, push first | `RepoStore.swift:1300-1312` | `actions.rs:107-109`; `tools.rs:545-559` | Same | | Not testable (not exercised in this Linux pass) |
 | R21 | Submodule update / sync / add / open | `RepoStore.swift:1318-1328` | `tools.rs:514-525` | Same | | Not testable (not exercised in this Linux pass) |
-| R22 | LFS track / untrack / pull / fetch / prune / install | `RepoStore.swift:1331-1337` | `tools.rs:527-543` | Same | | Not testable (not exercised in this Linux pass) |
+| R22 | LFS track / untrack / pull / fetch / prune / install | `RepoStore.swift:1331-1337` | `tools.rs:527-543` | Same | | Pass |
 | R23 | Conflict take / mark resolved / save | `RepoStore.swift:1348-1358` | changes / editors | Same | | Not testable (not exercised in this Linux pass) |
 | R24 | Undo journal | `RepoStore.swift:628-650` | `actions.rs:246-253` | Same | | Pass |
 | R25 | Auto-fetch timer | `RepoStore.swift:229-242` | `repo.rs:199-211` | Same | | Not testable (not exercised in this Linux pass) |
-| R26 | File watching including common git dir | `RepoStore.swift:1372-1403` | `repo.rs:214-248` | Same | | Not testable (not exercised in this Linux pass) |
+| R26 | File watching including common git dir | `RepoStore.swift:1372-1403` | `repo.rs:214-248` | Same | | Pass |
 | R27 | Refresh when app becomes active | `RepoView.swift:106-108` | file watcher only | Same | Closed in the GPUI parity follow-up. | Not testable (not exercised in this Linux pass) |
 
 ## 8. Reflog
@@ -317,9 +317,9 @@ Run on 2026-12-30 under xvfb with lavapipe (`VK_ICD_FILENAMES=/usr/share/vulkan/
 
 | Manual (Linux) | Count |
 | --- | ---: |
-| Pass | 27 |
+| Pass | 32 |
 | Fail | 3 |
-| Not testable | 155 |
+| Not testable | 150 |
 
 Windows was not run on this VM, so the Windows check is still open.
 
