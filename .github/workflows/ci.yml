@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   macos:
     # macos-15 / macos-latest are Apple Silicon. GitHub has been cancelling those
@@ -36,7 +40,9 @@ jobs:
         run: cargo test --locked --manifest-path bindings/Cargo.toml --all-targets -- --test-threads=1
       - name: Swift binding smoke test
         run: ./scripts/test-bindings.sh
-      - run: ./scripts/build.sh debug
+      - name: Build macOS app
+        if: github.event_name == 'push'
+        run: ./scripts/build.sh debug
 
   linux-desktop:
     runs-on: ubuntu-22.04
@@ -72,19 +78,24 @@ jobs:
       - name: Linux parity harness
         run: xvfb-run -a python3 desktop/tests/linux_parity_harness.py
       - uses: actions/setup-dotnet@v4
+        if: github.event_name == 'push'
         with:
           dotnet-version: "8.0.x"
       - name: Install Velopack CLI
+        if: github.event_name == 'push'
         run: |
           dotnet tool install -g vpk --version 1.2.161
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Build desktop client
+        if: github.event_name == 'push'
         run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
       - name: Package Linux artifacts
+        if: github.event_name == 'push'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)"
           bash packaging/linux-packages.sh "$version"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: leviathan-desktop-linux
           path: build/desktop/*
@@ -114,24 +125,30 @@ jobs:
       - name: Test desktop
         run: cargo test --locked --manifest-path desktop/Cargo.toml --all-targets -- --test-threads=1
       - name: Install Inno Setup
+        if: github.event_name == 'push'
         run: choco install innosetup --yes --no-progress
       - uses: actions/setup-dotnet@v4
+        if: github.event_name == 'push'
         with:
           dotnet-version: "8.0.x"
       - name: Install Velopack CLI
+        if: github.event_name == 'push'
         shell: bash
         run: |
           dotnet tool install -g vpk --version 1.2.161
           echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Build desktop client
+        if: github.event_name == 'push'
         run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
       - name: Package Windows artifacts
+        if: github.event_name == 'push'
         shell: pwsh
         run: |
           $version = (Select-String -Path desktop/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           $env:VERSION = $version
           ./packaging/windows-packages.ps1
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: leviathan-desktop-windows
           path: build/desktop/*
