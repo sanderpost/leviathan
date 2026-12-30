@@ -371,10 +371,6 @@ impl Repo {
                             cx.open_url(&url);
                         }
                         if this.focus.contains_focused(w, cx) { this.focus.focus(w); }
-                        this.screen = Screen::Main;
-                        this.patch = None;
-                        this.selection = Selection::Worktree;
-                        this.selected_id = None;
                         this.jump_head_pending = committed;
                         this.push_rejected = None;
                         this.push_stale_lease = false;

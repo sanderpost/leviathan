@@ -25,7 +25,13 @@ pub(super) struct Patch {
     pub file: diff::FileDiff,
     pub version: u64,
     rows: Vec<Line>,
-    widest: usize,
+    content_chars: usize,
+    left_widest: usize,
+    right_widest: usize,
+    max_old: u32,
+    max_new: u32,
+    show_old: bool,
+    show_new: bool,
     selection: BTreeSet<(usize, usize)>,
     anchor: Option<(usize, usize)>,
 }
@@ -49,7 +55,8 @@ pub(super) fn version(file: &diff::FileDiff) -> u64 {
 impl Patch {
     fn new(file: diff::FileDiff, source: Source, split: bool) -> Self {
         let mut rows = vec![];
-        let mut widest = 0;
+        let mut left_widest = 0;
+        let mut right_widest = 0;
         let mut max = 0;
         for (h, hunk) in file.hunks.iter().enumerate() {
             rows.push(Line::Header(h));
@@ -72,17 +79,34 @@ impl Patch {
                     rows.push(Line::Pair(h, Some(i), Some(i)));
                     i += 1;
                 }
-                for (j, row) in rows[start..].iter().enumerate() {
-                    let width = match *row {
-                        Line::Unified(_, a) => lines[a].content.len(),
-                        Line::Pair(_, a, b) => [a, b].into_iter().flatten().map(|k| lines[k].content.len()).max().unwrap_or(0),
-                        Line::Header(_) => 0,
-                    };
-                    if width > max { max = width; widest = start + j; }
+                for row in &rows[start..] {
+                    match *row {
+                        Line::Unified(_, a) => {
+                            let width = lines[a].content.len();
+                            if width > max { max = width; }
+                        }
+                        Line::Pair(_, a, b) => {
+                            if let Some(k) = a { left_widest = left_widest.max(lines[k].content.len()); }
+                            if let Some(k) = b { right_widest = right_widest.max(lines[k].content.len()); }
+                            let width = left_widest.max(right_widest);
+                            if width > max { max = width; }
+                        }
+                        Line::Header(_) => {}
+                    }
                 }
             }
         }
-        Self { version: version(&file), file, source, rows, widest, selection: BTreeSet::new(), anchor: None }
+        let lines = file.hunks.iter().flat_map(|h| &h.lines);
+        let mut max_old = 0;
+        let mut max_new = 0;
+        let mut show_old = false;
+        let mut show_new = false;
+        for line in lines {
+            if let Some(n) = line.old_no { show_old = true; max_old = max_old.max(n); }
+            if let Some(n) = line.new_no { show_new = true; max_new = max_new.max(n); }
+        }
+        Self { version: version(&file), file, source, rows, content_chars: max, left_widest, right_widest,
+            max_old, max_new, show_old, show_new, selection: BTreeSet::new(), anchor: None }
     }
 
     fn select(&mut self, h: usize, i: usize, shift: bool) {
@@ -116,7 +140,15 @@ pub(super) fn code(text: &str, spans: Option<&[SyntaxSpan]>) -> Div {
 }
 
 impl Repo {
-    pub(super) fn show_patch(&mut self, source: Source, path: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_patch(&mut self, source: Source, path: String, w: &Window, cx: &mut Context<Self>) {
+        self.load_patch(source, path, false, w, cx);
+    }
+
+    pub(super) fn reload_patch(&mut self, source: Source, path: String, w: &Window, cx: &mut Context<Self>) {
+        self.load_patch(source, path, true, w, cx);
+    }
+
+    fn load_patch(&mut self, source: Source, path: String, keep_scroll: bool, w: &Window, cx: &mut Context<Self>) {
         let (hl, ignore, full, split) = (self.highlight, self.ignore, self.full, self.split);
         self.read("Loading diff", w, cx, move |repo| {
             let file = match &source {
@@ -125,24 +157,37 @@ impl Repo {
                 Source::Compare(from, to) => diff::compare_file_diff(repo, from, to, &path, hl, ignore, full),
             }?;
             Ok(Patch::new(file, source, split))
-        }, |s, mut patch, _, _| {
+        }, move |s, mut patch, _, _| {
             if let Some(previous) = &mut s.patch
                 && previous.source == patch.source && previous.version == patch.version {
                 patch.selection = std::mem::take(&mut previous.selection);
                 patch.anchor = previous.anchor;
             }
+            let same_file = s.patch.as_ref().is_some_and(|p| p.file.path == patch.file.path);
             s.patch = Some(patch);
             s.screen = Screen::Main;
+            if !keep_scroll || !same_file { s.diff_scroll_x = 0.; }
         });
+    }
+
+    fn number_col_width(max_no: u32) -> f32 {
+        let digits = max_no.max(1).to_string().len().max(2) as f32;
+        digits * 7.4 + 8.
+    }
+
+    fn number_cell(n: Option<u32>, width: f32) -> Div {
+        div().w(px(width)).flex_none().h_full().pr_1()
+            .font_family(mono_font()).text_xs().text_right().whitespace_nowrap()
+            .text_color(rgb(DIM()))
+            .child(n.map(|n| n.to_string()).unwrap_or_default())
+    }
+
+    fn code_shift(scroll_x: f32) -> Div {
+        div().flex_none().ml(px(-scroll_x))
     }
 
     fn patch_line(&self, patch: &Patch, h: usize, i: usize, side: Option<bool>, cx: &Context<Self>) -> Stateful<Div> {
         let line = &patch.file.hunks[h].lines[i];
-        let num = |n: Option<u32>| n.map(|n| format!("{n:>5}")).unwrap_or_else(|| "     ".into());
-        let marker = match side {
-            None => format!("{} {} {}", num(line.old_no), num(line.new_no), line.origin),
-            Some(new) => format!("{} {}", num(if new { line.new_no } else { line.old_no }), line.origin),
-        };
         let (color, bg) = match line.origin.as_str() {
             "+" => (ADDED(), ADDED_BG()),
             "-" => (REMOVED(), REMOVED_BG()),
@@ -151,18 +196,42 @@ impl Repo {
         let edit = matches!(patch.source, Source::Work(_)) && !self.ignore && !self.full
             && self.reading.is_none() && color != DIM();
         let selected = patch.selection.contains(&(h, i));
-        row().id(if side == Some(true) { "right" } else { "left" }).h_full().flex_1().bg(rgb(if selected { mix(SURFACE(), ACCENT(), 0.22) } else { bg }))
-            .child(label(marker, color).flex_none().text_right().text_xs()
-                .w(px(if side.is_none() { 100. } else { 58. })))
-            .child(code(&line.content, line.spans.as_deref()))
+        let old_w = Self::number_col_width(patch.max_old.max(patch.max_new));
+        let new_w = old_w;
+        let mut gutter = row().flex_none().h_full().pl_1().gap_1();
+        match side {
+            None => {
+                if patch.show_old { gutter = gutter.child(Self::number_cell(line.old_no, old_w)); }
+                if patch.show_new { gutter = gutter.child(Self::number_cell(line.new_no, new_w)); }
+                gutter = gutter.child(div().w(px(12.)).flex_none().h_full()
+                    .font_family(mono_font()).text_xs().text_color(rgb(color))
+                    .child(if line.origin == "\\" { String::new() } else { line.origin.clone() }));
+            }
+            Some(new) => {
+                gutter = gutter.child(Self::number_cell(if new { line.new_no } else { line.old_no }, old_w));
+            }
+        }
+        let side_id = match side { Some(true) => "right", Some(false) => "left", None => "unified" };
+        row().id(SharedString::from(format!("{side_id}:{h}:{i}")))
+            .h_full().flex_1().min_w_0().overflow_hidden()
+            .bg(rgb(if selected { mix(SURFACE(), ACCENT(), 0.22) } else { bg }))
+            .child(gutter)
+            .child(row().flex_1().min_w_0().h_full().overflow_hidden().pl_1()
+                .child(Self::code_shift(self.diff_scroll_x)
+                    .child(code(&line.content, line.spans.as_deref()))))
             .when(edit, |s| s.cursor_pointer().on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 if let Some(p) = &mut s.patch { p.select(h, i, e.modifiers().shift); }
                 cx.notify();
             })))
     }
 
+    fn split_filler() -> Div {
+        div().flex_1().min_w_0().h_full().overflow_hidden()
+            .bg(rgb(mix(SURFACE(), TEXT(), 0.04)))
+    }
+
     fn patch_row(&self, p: &Patch, i: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let mut item = row().id(i).h(px(DIFF_ROW)).gap_0().min_w_full();
+        let mut item = row().id(i).h(px(DIFF_ROW)).gap_0().w_full().overflow_hidden();
         if !self.find_query.is_empty() && row_matches(p, i, &self.find_query) {
             item = item.bg(rgb(mix(SURFACE(), ACCENT(), 0.22)));
         }
@@ -197,48 +266,125 @@ impl Repo {
             }
             Line::Unified(h, j) => item.child(self.patch_line(p, h, j, None, cx)),
             Line::Pair(h, a, b) => {
-                for (new, index) in [(false, a), (true, b)] {
-                    item = if let Some(j) = index { item.child(self.patch_line(p, h, j, Some(new), cx)) }
-                        else { item.child(div().flex_1()) };
-                }
-                item
+                item = item.child(if let Some(j) = a { self.patch_line(p, h, j, Some(false), cx).into_any_element() }
+                    else { Self::split_filler().into_any_element() });
+                item = item.child(div().w(px(1.)).h_full().flex_none().bg(rgb(LINE())));
+                item.child(if let Some(j) = b { self.patch_line(p, h, j, Some(true), cx).into_any_element() }
+                    else { Self::split_filler().into_any_element() })
             }
         }
+    }
+
+    fn mode_segment(cx: &Context<Self>, id: &'static str, title: &'static str, on: bool,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        div().id(id).flex_none().px_3().py_1().rounded_md()
+            .text_sm().whitespace_nowrap().cursor_pointer()
+            .bg(rgb(if on { ACTIVE() } else { PANEL() }))
+            .text_color(rgb(if on { TEXT() } else { DIM() }))
+            .hover(|s| s.bg(rgb(ACTIVE())).text_color(rgb(TEXT())))
+            .child(title)
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                click(this, w, cx);
+                cx.notify();
+            }))
+    }
+
+    fn icon_toggle(cx: &Context<Self>, id: &'static str, path: &'static str, tip: &'static str, on: bool,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        let tip = tip.to_string();
+        div().id(id).flex().items_center().justify_center().flex_none().size(px(26.)).rounded_md()
+            .cursor_pointer()
+            .bg(rgb(if on { ACTIVE() } else { PANEL() }))
+            .hover(|s| s.bg(rgb(HOVER())))
+            .child(svg().path(path).size(px(14.)).text_color(rgb(if on { ACCENT() } else { DIM() })))
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                click(this, w, cx);
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn file_mode_bar(&self, file: &str, mode: &'static str, cx: &Context<Self>) -> Div {
+        let blame = file.to_string();
+        let history = file.to_string();
+        let diff = file.to_string();
+        let hunk_on = !self.split && !self.full;
+        let inline_on = !self.split && self.full;
+        let split_on = self.split;
+        let mut bar = bar()
+            .child(div().flex_1())
+            .child(row().gap_0p5().p_0p5().rounded_md().bg(rgb(HOVER()))
+                .child(Self::mode_segment(cx, "mode-blame", "Blame", mode == "blame", move |s, w, cx| s.blame(blame.clone(), w, cx)))
+                .child(Self::mode_segment(cx, "mode-diff", "Diff View", mode == "diff", move |s, w, cx| {
+                    if let Some(p) = &s.patch {
+                        s.show_patch(p.source.clone(), p.file.path.clone(), w, cx);
+                        return;
+                    }
+                    let file = diff.clone();
+                    if s.data.as_ref().is_some_and(|d| d.status.unstaged.iter().any(|f| f.path == file)) {
+                        s.show_patch(Source::Work(false), file, w, cx);
+                    } else if s.data.as_ref().is_some_and(|d| d.status.staged.iter().any(|f| f.path == file)) {
+                        s.show_patch(Source::Work(true), file, w, cx);
+                    } else {
+                        let id = s.selected_id.clone()
+                            .or_else(|| s.data.as_ref().and_then(|d| d.status.head_id.clone()))
+                            .unwrap_or_else(|| "HEAD".into());
+                        s.show_patch(Source::Commit(id), file, w, cx);
+                    }
+                }))
+                .child(Self::mode_segment(cx, "mode-history", "History", mode == "history", move |s, w, cx| s.file_history(history.clone(), w, cx))))
+            .child(div().flex_1().flex().justify_end().gap_1());
+        if mode != "blame" {
+            bar = bar.child(row().gap_0p5().p_0p5().rounded_md().bg(rgb(HOVER()))
+                .child(Self::icon_toggle(cx, "layout-hunk", "icons/list-hunk.svg", "Hunk — show changes with surrounding context", hunk_on, |s, w, cx| Self::set_layout(s, false, false, w, cx)))
+                .child(Self::icon_toggle(cx, "layout-inline", "icons/list-inline.svg", "Inline — show the full file in one column", inline_on, |s, w, cx| Self::set_layout(s, false, true, w, cx)))
+                .child(Self::icon_toggle(cx, "layout-split", "icons/split.svg", "Split — compare full files side by side", split_on, |s, w, cx| Self::set_layout(s, true, true, w, cx))));
+        }
+        if mode == "diff" {
+            bar = bar.child(Self::icon_toggle(cx, "ignore-space", "icons/pilcrow.svg",
+                if self.ignore { "Show whitespace changes" } else { "Ignore whitespace changes" },
+                self.ignore, |s, w, cx| {
+                    s.ignore = !s.ignore;
+                    if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
+                }));
+        }
+        bar
+    }
+
+    fn set_layout(s: &mut Self, split: bool, full: bool, w: &mut Window, cx: &mut Context<Self>) {
+        s.split = split;
+        s.full = full || split;
+        s.diff_scroll_x = 0.;
+        if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
+    }
+
+    fn max_diff_scroll(patch: &Patch, split: bool) -> f32 {
+        let chars = if split { patch.left_widest.max(patch.right_widest) } else { patch.content_chars };
+        (chars as f32 * 7.3 + 24.).max(0.)
     }
 
     pub(super) fn diff_view(&self, patch: &Patch, cx: &Context<Self>) -> Div {
         let file = &patch.file;
         let path = file.path.clone();
-        let history = path.clone();
-        let mut controls = bar().id("diff-controls").overflow_x_scroll();
-        for (title, split, full) in [("Hunk", false, false), ("Inline", false, true), ("Split", true, true)] {
-            let on = self.split == split && (split || self.full == full);
-            controls = controls.child(button(cx, title, move |s, w, cx| {
-                s.split = split;
-                s.full = full || split;
-                if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
-            }).when(on, |s| s.text_color(rgb(ACCENT())).bg(rgb(ACTIVE()))));
-        }
-        controls = controls.child(button(cx, "Ignore space", |s, w, cx| {
-            s.ignore = !s.ignore;
-            if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
-        }).when(self.ignore, |s| s.text_color(rgb(ACCENT())).bg(rgb(ACTIVE()))));
-        controls = controls.child(button(cx, "Syntax", |s, w, cx| {
-            s.highlight = !s.highlight;
-            if let Some(p) = &s.patch { s.show_patch(p.source.clone(), p.file.path.clone(), w, cx); }
-        }).when(self.highlight, |s| s.text_color(rgb(ACCENT())).bg(rgb(ACTIVE()))));
+        let (mark_color, mark) = Self::status_mark(&file.status);
         let lfs = file.hunks.iter().flat_map(|h| &h.lines).any(|l| l.content.starts_with("version https://git-lfs.github.com/spec/"));
+        let max_scroll = Self::max_diff_scroll(patch, self.split);
         col().flex_1().overflow_hidden()
-            .child(bar().child(icon_text_button(cx, "back-graph", gpui_component::IconName::ChevronLeft.path(), "Graph", "Back to graph", |s, w, _| s.back(w)))
-                .child(label(path.clone(), TEXT()).flex_1().font_family(mono_font()))
+            .child(bar()
+                .child(row().id("back-graph").flex_none().h(px(24.)).px_2().gap_1().rounded_full()
+                    .border_1().border_color(rgb(LINE())).cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .child(svg().path("icons/chevron-left.svg").size(px(13.)).text_color(rgb(DIM())))
+                    .child(label("Graph", TEXT()).text_sm())
+                    .on_click(cx.listener(|s, _, w, _| s.back(w))))
+                .child(label(mark, mark_color).w(px(12.)).text_xs())
+                .child(label(path.clone(), TEXT()).font_family(mono_font()))
+                .when_some(file.old_path.clone(), |s, old| s.child(label(format!("← {old}"), DIM()).text_xs()))
                 .child(label(format!("+{}", file.additions), ADDED()))
-                .child(label(format!("−{}", file.deletions), REMOVED())))
-            .child(controls
-                .child(button(cx, "Blame", { let path = path.clone(); move |s, w, cx| s.blame(path.clone(), w, cx) }))
-                .child(button(cx, "Diff View", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
-                .child(button(cx, "History", move |s, w, cx| s.file_history(history.clone(), w, cx)))
-                .child(Input::new(&self.find).w(px(160.)))
-                .when(!self.find_query.is_empty(), |s| s.child(label(format!("{} matches", patch_matches(patch, &self.find_query)), ACCENT()).text_xs()))
+                .child(label(format!("−{}", file.deletions), REMOVED()))
+                .child(div().flex_1())
                 .when(matches!(patch.source, Source::Work(false)), |s| {
                     let file = file.path.clone();
                     s.child(button(cx, "Stage File", move |s, w, cx| s.run("Stage", Git::Stage { files: vec![file.clone()] }, w, cx)))
@@ -246,19 +392,35 @@ impl Repo {
                 .when(matches!(patch.source, Source::Work(true)), |s| {
                     let file = file.path.clone();
                     s.child(button(cx, "Unstage File", move |s, w, cx| s.run("Unstage", Git::Unstage { files: vec![file.clone()] }, w, cx)))
-                }))
+                })
+                .child(icon_button(cx, "close-diff", "icons/x.svg", "Close (Esc)", |s, w, _| s.back(w))))
+            .child(self.file_mode_bar(&path, "diff", cx))
+            .when(self.find_open || !self.find_query.is_empty(), |s| s.child(bar().id("diff-find")
+                .child(Input::new(&self.find).w(px(220.)))
+                .when(!self.find_query.is_empty(), |s| s.child(label(format!("{} matches", patch_matches(patch, &self.find_query)), ACCENT()).text_xs()))))
             .when(lfs, |s| s.child(label("Git LFS pointer", AMBER()).p_2()))
             .when(file.truncated, |s| s.child(label("Large diff truncated", AMBER()).p_2()))
             .when(patch.rows.is_empty(), |s| s.child(label(if file.binary { "Binary file" } else { "No text changes" }, DIM()).p_3()))
             .when(matches!(patch.source, Source::Work(_)), |s| s.child(label(if self.ignore || self.full {
                 "Disable Full file and Ignore space to edit individual changes."
             } else { "Click changed lines to select · Shift-click for a range" }, DIM()).text_xs().p_1()))
-            .child(uniform_list(SharedString::from(format!("diff:{}", file.path)), patch.rows.len(),
-                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    let p = s.patch.as_ref().unwrap();
-                    range.map(|i| s.patch_row(p, i, cx)).collect::<Vec<_>>()
-                })).with_width_from_item(Some(patch.widest))
-                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained).flex_1())
+            .child(col().id("diff-body").flex_1().min_h_0().overflow_hidden()
+                .on_scroll_wheel(cx.listener(move |s, e: &ScrollWheelEvent, _, cx| {
+                    let delta = e.delta.pixel_delta(px(DIFF_ROW));
+                    let dx = if e.modifiers.shift { delta.y } else { delta.x };
+                    if dx == px(0.) { return; }
+                    let next = (s.diff_scroll_x - f32::from(dx)).clamp(0., max_scroll);
+                    if next != s.diff_scroll_x {
+                        s.diff_scroll_x = next;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(uniform_list(SharedString::from(format!("diff:{}", file.path)), patch.rows.len(),
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        let p = s.patch.as_ref().unwrap();
+                        range.map(|i| s.patch_row(p, i, cx)).collect::<Vec<_>>()
+                    })).track_scroll(self.diff_scroll.clone()).flex_1()))
     }
 
     fn composer(&self, state: &status::StatusInfo, cx: &Context<Self>) -> Div {
@@ -629,5 +791,32 @@ mod tests {
         split.select(0, 1, false);
         split.select(0, 5, true);
         assert_eq!(split.selection.into_iter().collect::<Vec<_>>(), [(0, 1), (0, 2), (0, 3), (0, 5)]);
+    }
+
+    #[test]
+    fn split_pairs_uneven_change_blocks_with_filler_rows() {
+        let mut lines = Vec::new();
+        for n in 26..=35 {
+            lines.push(diff::DiffLine {
+                origin: "-".into(), old_no: Some(n), new_no: None, content: format!("old {n}"), spans: None,
+            });
+        }
+        for n in 26..=27 {
+            lines.push(diff::DiffLine {
+                origin: "+".into(), old_no: None, new_no: Some(n), content: format!("new {n}"), spans: None,
+            });
+        }
+        let file = diff::FileDiff {
+            path: "main.rs".into(), old_path: None, status: "modified".into(), binary: false,
+            hunks: vec![diff::Hunk { header: "@@".into(), lines }],
+            additions: 2, deletions: 10, truncated: false,
+        };
+        let split = Patch::new(file, Source::Work(false), true);
+        assert_eq!(split.rows.len(), 11);
+        assert_eq!(split.rows[1], Line::Pair(0, Some(0), Some(10)));
+        assert_eq!(split.rows[2], Line::Pair(0, Some(1), Some(11)));
+        for (i, row) in split.rows.iter().enumerate().skip(3) {
+            assert_eq!(*row, Line::Pair(0, Some(i - 1), None));
+        }
     }
 }

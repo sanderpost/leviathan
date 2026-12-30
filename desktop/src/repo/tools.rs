@@ -446,10 +446,10 @@ impl Repo {
                 let diff_file = file.clone();
                 let hist_file = file.clone();
                 root = root.child(bar().child(label(format!("Blame · HEAD · {file}"), BLUE()).flex_1())
-                    .child(button(cx, "Blame", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
-                    .child(button(cx, "Diff View", move |s, w, cx| s.show_patch(Source::Commit(s.data.as_ref().and_then(|d| d.status.head_id.clone()).unwrap_or_else(|| "HEAD".into())), diff_file.clone(), w, cx)))
-                    .child(button(cx, "History", move |s, w, cx| s.file_history(hist_file.clone(), w, cx)))
-                    .child(label(format!("{} lines · {} hunks", blame.lines.len(), blame.hunks.len()), DIM()).text_xs()));
+                    .child(label(format!("{} lines · {} hunks", blame.lines.len(), blame.hunks.len()), DIM()).text_xs())
+                    .child(icon_button(cx, "close-blame", "icons/x.svg", "Close (Esc)", |s, w, _| s.back(w))))
+                    .child(self.file_mode_bar(file, "blame", cx));
+                let _ = (diff_file, hist_file);
                 return root.child(uniform_list("blame", blame.lines.len(), cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                     let Screen::Blame(_, data) = &s.screen else { return vec![] };
                     range.map(|i| {
@@ -469,7 +469,10 @@ impl Repo {
                                 .child(label(if first { ago(h.time) } else { String::new() }, DIM()).w(px(64.)).flex_none().text_xs())
                                 .child(label(if first { h.summary.clone() } else { String::new() }, DIM()).w(px(220.)).flex_none().text_xs());
                         }
-                        line.child(label(format!("{}", i+1), MUTED()).w(px(44.)).flex_none().text_xs())
+                        let digits = data.lines.len().max(1).to_string().len().max(2) as f32;
+                        line.child(div().w(px(digits * 7.4 + 8.)).flex_none().pr_1()
+                                .font_family(mono_font()).text_xs().text_right().whitespace_nowrap()
+                                .text_color(rgb(MUTED())).child(format!("{}", i + 1)))
                             .child(changes::code(&data.lines[i], data.spans.as_ref().and_then(|v| v.get(i)).map(Vec::as_slice)))
                     }).collect::<Vec<_>>()
                 })).with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained).flex_1());
@@ -477,10 +480,8 @@ impl Repo {
             Screen::History(file, data) => {
                 let blame_file = file.clone();
                 let diff_file = file.clone();
-                body = body.child(row().gap_1()
-                    .child(button(cx, "Blame", move |s, w, cx| s.blame(blame_file.clone(), w, cx)))
-                    .child(button(cx, "Diff View", move |s, w, cx| s.show_patch(Source::Commit(s.selected_id.clone().unwrap_or_else(|| "HEAD".into())), diff_file.clone(), w, cx)))
-                    .child(button(cx, "History", |_, _, _| {}).bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
+                body = body.child(self.file_mode_bar(file, "history", cx));
+                let _ = (blame_file, diff_file);
                 body = body.child(heading(format!("File history · {file} · {} revisions", data.entries.len())));
                 for (i, entry) in data.entries.iter().enumerate() {
                     let id = entry.id.clone();
