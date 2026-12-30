@@ -286,7 +286,7 @@ impl MenuModel {
     pub(super) fn pill_menu(&self, menu: PopupMenu, pill: GraphPill, commit: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         if pill.tag {
             if let Some(tag) = self.data.as_ref().and_then(|d| d.refs.tags.iter().find(|t| t.name == pill.name).cloned()) {
-                return self.tag_menu(menu, tag, repo);
+                return self.tag_menu(menu, tag, repo, w, cx);
             }
         }
         let current = self.data.as_ref().and_then(|d| d.status.branch.clone()).unwrap_or_else(|| "HEAD".into());
@@ -560,7 +560,7 @@ impl MenuModel {
         menu.item(act(repo, "Create Annotated Tag Here…", move |s, w, cx| s.new_tag_ex(&commit, true, w, cx)))
     }
 
-    pub(super) fn branch_context_menu(&self, menu: PopupMenu, b: refs::BranchInfo, repo: Entity<Repo>) -> PopupMenu {
+    pub(super) fn branch_context_menu(&self, menu: PopupMenu, b: refs::BranchInfo, repo: Entity<Repo>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let current = self.data.as_ref().and_then(|d| d.status.branch.clone());
         let mut menu = menu.min_w(px(240.));
         if let Some(path) = b.worktree_path.clone() {
@@ -576,12 +576,19 @@ impl MenuModel {
             menu = menu.item(act(repo.clone(), format!("Merge {} into {current}", b.name), move |s, w, cx| {
                 s.run("Merge", Git::Merge { target: name.clone(), mode: "default".into(), delete_orig: false }, w, cx);
             }));
-            for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
+            menu = menu.submenu("Merge Options", window, cx, {
                 let name = b.name.clone();
-                menu = menu.item(act(repo.clone(), format!("Merge: {title}"), move |s, w, cx| {
-                    s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
-                }));
-            }
+                let repo = repo.clone();
+                move |mut menu, _, _| {
+                    for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
+                        let name = name.clone();
+                        menu = menu.item(act(repo.clone(), title, move |s, w, cx| {
+                            s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                        }));
+                    }
+                    menu
+                }
+            });
             let onto = b.name.clone();
             menu = menu.item(act(repo.clone(), format!("Rebase {current} onto {}", b.name), move |s, w, cx| {
                 s.run("Rebase", Git::Rebase { onto: onto.clone() }, w, cx);
@@ -608,14 +615,29 @@ impl MenuModel {
             menu = menu.item(act(repo.clone(), "Show Reflog…", move |s, w, cx| s.reflog(full.clone(), w, cx)));
         }
         menu = menu.separator();
-        for title in ["Solo in Graph", "Hide in Graph", "Pin to Left"] {
+        {
             let name = b.full_name.clone();
-            menu = menu.item(act(repo.clone(), title, move |s, w, cx| {
-                match title {
-                    "Solo in Graph" => { s.filter.exclude.clear(); s.filter.include = vec![name.clone()]; }
-                    "Hide in Graph" => { s.filter.include.clear(); s.filter.exclude.push(name.clone()); }
-                    _ => s.filter.pin = Some(name.clone()),
-                }
+            let pinned = self.filter.pin.as_deref() == Some(name.as_str());
+            menu = menu.item(act(repo.clone(), if pinned { "Unpin from Left" } else { "Pin to Left" }, move |s, w, cx| {
+                s.toggle_pin(name.clone());
+                s.results = None;
+                s.refresh(w, cx);
+            }));
+        }
+        {
+            let name = b.full_name.clone();
+            let solo = self.filter.include.iter().any(|n| n == &name);
+            menu = menu.item(act(repo.clone(), if solo { "Unsolo in Graph" } else { "Solo in Graph" }, move |s, w, cx| {
+                s.toggle_solo(name.clone());
+                s.results = None;
+                s.refresh(w, cx);
+            }));
+        }
+        {
+            let name = b.full_name.clone();
+            let hidden = self.filter.exclude.iter().any(|n| n == &name);
+            menu = menu.item(act(repo.clone(), if hidden { "Show in Graph" } else { "Hide in Graph" }, move |s, w, cx| {
+                s.toggle_hide(name.clone());
                 s.results = None;
                 s.refresh(w, cx);
             }));
@@ -629,40 +651,73 @@ impl MenuModel {
                 s.form("Rename branch", &[("New name", &old)], &["Rename"],
                     move |v, _| Git::BranchRename { old: rename.clone(), new: v[0].clone() }, w, cx);
             }));
-            let name = b.name.clone();
-            let upstream = b.upstream.clone().unwrap_or_else(|| format!("origin/{name}"));
-            menu = menu.item(act(repo.clone(), "Set Upstream…", move |s, w, cx| {
-                let name = name.clone();
-                let upstream = upstream.clone();
-                s.form("Set upstream", &[("Remote branch", &upstream)], &["Set upstream"],
-                    move |v, _| Git::BranchUpstream { name: name.clone(), upstream: v[0].clone() }, w, cx);
-            }));
+            let suffix = format!("/{}", b.name);
+            let matching: Vec<String> = self.data.as_ref().map(|d| {
+                d.refs.remote.iter().filter(|r| r.name.ends_with(&suffix)).map(|r| r.name.clone()).collect()
+            }).unwrap_or_default();
+            if !matching.is_empty() && b.upstream.is_none() {
+                menu = menu.submenu("Set Upstream", window, cx, {
+                    let local = b.name.clone();
+                    let repo = repo.clone();
+                    move |mut menu, _, _| {
+                        for remote_branch in &matching {
+                            let local = local.clone();
+                            let upstream = remote_branch.clone();
+                            menu = menu.item(act(repo.clone(), remote_branch.clone(), move |s, w, cx| {
+                                s.run("Set upstream", Git::BranchUpstream { name: local.clone(), upstream: upstream.clone() }, w, cx);
+                            }));
+                        }
+                        menu
+                    }
+                });
+            }
+        }
+        if b.remote.is_none() && self.forge_ready() {
+            let noun = self.forge_noun();
+            if let Some(pr) = self.pr_for(&b.name) {
+                let url = pr.url.clone();
+                menu = menu.item(act(repo.clone(), format!("Open {noun} #{}", pr.number), move |_, _, cx| {
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        cx.open_url(&url);
+                    }
+                }));
+            } else if b.is_head {
+                menu = menu.item(act(repo.clone(), format!("Create {noun}…"), |s, w, cx| s.create_pr_form(w, cx)));
+            }
         }
         menu = menu.item(copy_item("Copy Branch Name", b.name.clone()));
         if !b.is_head {
-            menu = menu.separator();
-            let name = b.name.clone();
-            let remote = b.remote.clone();
-            menu = menu.item(act(repo.clone(), if b.remote.is_some() { format!("Delete {} on Remote…", b.name) } else { format!("Delete {}…", b.name) }, move |s, w, cx| {
-                s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: remote.clone(), force: false }, w, cx);
-            }));
-            if b.remote.is_none() {
-                if let Some(upstream) = &b.upstream && let Some((remote, _)) = upstream.split_once('/') {
-                    let local = b.name.clone();
-                    let remote = remote.to_string();
-                    let remote_branch = upstream.clone();
-                    menu = menu.item(act(repo.clone(), format!("Delete {} and {upstream}…", b.name), move |s, w, cx| {
-                        s.run("Delete branches", Git::BranchDeleteBoth {
-                            local: local.clone(), remote: remote.clone(), remote_branch: remote_branch.clone(), force: false,
-                        }, w, cx);
-                    }));
+            let linked = b.remote.is_none() && (b.worktree_path.is_some() || self.linked_worktree(&b.full_name).is_some());
+            if !linked && b.worktree_path.is_none() {
+                menu = menu.separator();
+                let name = b.name.clone();
+                let remote = b.remote.clone();
+                menu = menu.item(act(repo.clone(), if b.remote.is_some() { format!("Delete {} on Remote…", b.name) } else { format!("Delete {}…", b.name) }, move |s, w, cx| {
+                    s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: remote.clone(), force: false }, w, cx);
+                }));
+                if b.remote.is_none() {
+                    let suffix = format!("/{}", b.name);
+                    if let Some(rem) = self.data.as_ref().and_then(|d| {
+                        d.refs.remote.iter().find(|r| b.upstream.as_deref() == Some(r.name.as_str()) || r.name.ends_with(&suffix)).cloned()
+                    }) {
+                        if let Some((remote_name, _)) = rem.name.split_once('/') {
+                            let local = b.name.clone();
+                            let remote = remote_name.to_string();
+                            let remote_branch = rem.name.clone();
+                            menu = menu.item(act(repo.clone(), format!("Delete {} and {}…", b.name, rem.name), move |s, w, cx| {
+                                s.run("Delete branches", Git::BranchDeleteBoth {
+                                    local: local.clone(), remote: remote.clone(), remote_branch: remote_branch.clone(), force: false,
+                                }, w, cx);
+                            }));
+                        }
+                    }
                 }
             }
         }
         menu
     }
 
-    pub(super) fn tag_menu(&self, menu: PopupMenu, tag: refs::TagInfo, repo: Entity<Repo>) -> PopupMenu {
+    pub(super) fn tag_menu(&self, menu: PopupMenu, tag: refs::TagInfo, repo: Entity<Repo>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let remotes = self.data.as_ref().map(|d| d.refs.remotes.clone()).unwrap_or_default();
         let mut menu = menu.min_w(px(220.));
         {
@@ -675,20 +730,28 @@ impl MenuModel {
             let target = tag.target.clone();
             menu = menu.item(act(repo.clone(), "Create Branch Here…", move |s, w, cx| s.new_branch(&target, w, cx)));
         }
-        if remotes.len() == 1 {
+        if remotes.len() > 1 {
+            menu = menu.submenu("Push Tag to Remote", window, cx, {
+                let remotes = remotes.clone();
+                let name = tag.name.clone();
+                let repo = repo.clone();
+                move |mut menu, _, _| {
+                    for remote in &remotes {
+                        let name = name.clone();
+                        let remote_name = remote.name.clone();
+                        menu = menu.item(act(repo.clone(), format!("Push to {}", remote.name), move |s, w, cx| {
+                            s.run("Push tag", Git::TagPush { name: name.clone(), remote: remote_name.clone() }, w, cx);
+                        }));
+                    }
+                    menu
+                }
+            });
+        } else {
             let name = tag.name.clone();
-            let remote = remotes[0].name.clone();
+            let remote = remotes.first().map(|r| r.name.clone()).unwrap_or_else(|| "origin".into());
             menu = menu.item(act(repo.clone(), "Push Tag", move |s, w, cx| {
                 s.run("Push tag", Git::TagPush { name: name.clone(), remote: remote.clone() }, w, cx);
             }));
-        } else {
-            for remote in &remotes {
-                let name = tag.name.clone();
-                let remote_name = remote.name.clone();
-                menu = menu.item(act(repo.clone(), format!("Push Tag to {}", remote.name), move |s, w, cx| {
-                    s.run("Push tag", Git::TagPush { name: name.clone(), remote: remote_name.clone() }, w, cx);
-                }));
-            }
         }
         menu = menu.item(copy_item("Copy Name", tag.name.clone()));
         menu = menu.separator();
@@ -698,16 +761,36 @@ impl MenuModel {
                 s.run("Delete tag", Git::TagDelete { name: name.clone() }, w, cx);
             }));
         }
-        for remote in remotes {
+        if remotes.len() == 1 {
             let name = tag.name.clone();
-            let remote_name = remote.name.clone();
-            menu = menu.item(act(repo.clone(), format!("Delete Tag from {}…", remote.name), move |s, w, cx| {
-                s.run("Delete remote tag", Git::TagDeleteRemote { name: name.clone(), remote: remote_name.clone() }, w, cx);
+            let remote = remotes[0].name.clone();
+            menu = menu.item(act(repo.clone(), format!("Delete Tag from {}…", remotes[0].name), move |s, w, cx| {
+                s.run("Delete remote tag", Git::TagDeleteRemote { name: name.clone(), remote: remote.clone() }, w, cx);
             }));
+        } else if remotes.len() > 1 {
+            menu = menu.submenu("Delete Tag from Remote", window, cx, {
+                let remotes = remotes.clone();
+                let name = tag.name.clone();
+                let repo = repo.clone();
+                move |mut menu, _, _| {
+                    for remote in &remotes {
+                        let name = name.clone();
+                        let remote_name = remote.name.clone();
+                        menu = menu.item(act(repo.clone(), format!("Delete from {}…", remote.name), move |s, w, cx| {
+                            s.run("Delete remote tag", Git::TagDeleteRemote { name: name.clone(), remote: remote_name.clone() }, w, cx);
+                        }));
+                    }
+                    menu = menu.separator();
+                    let remotes: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
+                    let name = name.clone();
+                    menu.item(act(repo.clone(), "Delete from All Remotes…", move |s, w, cx| {
+                        s.delete_tag_from_remotes(name.clone(), remotes.clone(), w, cx);
+                    }))
+                }
+            });
         }
         menu
     }
-
 }
 
 impl Repo {

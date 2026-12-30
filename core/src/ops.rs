@@ -313,6 +313,23 @@ pub fn tag_delete_remote(wd: &Path, name: &str, remote: &str) -> Result<OpOutput
     Ok(out(git(wd, &["push", remote, "--delete", &format!("refs/tags/{name}")])?))
 }
 
+pub fn tag_delete_remotes(wd: &Path, name: &str, remotes: &[String]) -> Result<OpOutput> {
+    if remotes.is_empty() {
+        bail!("no remotes to delete tag {name} from");
+    }
+    let mut output = String::new();
+    for remote in remotes {
+        let deleted = tag_delete_remote(wd, name, remote)?;
+        if !deleted.output.is_empty() {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(&deleted.output);
+        }
+    }
+    Ok(out(output))
+}
+
 pub fn merge(wd: &Path, target: &str, mode: &str) -> Result<OpOutput> {
     let args: Vec<&str> = match mode {
         "ff-only" => vec!["merge", "--ff-only", target],

@@ -328,8 +328,9 @@ impl Repo {
                     .child(label(t.name.clone(), TEXT()).text_xs().flex_1())
                     .on_click(cx.listener(move |s, _, w, cx| s.inspect(target.clone(), false, w, cx)));
                 let entity = cx.entity();
-                scroll = scroll.child(with_menu(tag_row, move |menu, _, cx| {
-                    entity.read(cx).menu_model().tag_menu(menu, t.clone(), entity.clone())
+                scroll = scroll.child(with_menu(tag_row, move |menu, w, cx| {
+                    let model = entity.read(cx).menu_model();
+                    model.tag_menu(menu, t.clone(), entity.clone(), w, cx)
                 }));
             }
         }
@@ -395,7 +396,10 @@ impl Repo {
                 else { s.inspect(inspect.target.clone(), e.modifiers().secondary(), w, cx); }
             }));
         let entity = cx.entity();
-        with_menu(row, move |menu, _, cx| entity.read(cx).menu_model().branch_context_menu(menu, b.clone(), entity.clone()))
+        with_menu(row, move |menu, w, cx| {
+            let model = entity.read(cx).menu_model();
+            model.branch_context_menu(menu, b.clone(), entity.clone(), w, cx)
+        })
     }
 
     pub(super) fn checkout(&mut self, b: &refs::BranchInfo, w: &mut Window, cx: &mut Context<Self>) {
