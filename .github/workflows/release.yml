@@ -20,10 +20,7 @@ concurrency:
 
 jobs:
   release:
-    # Intel runner: Apple Silicon hosted jobs have been cancelled after 15 minutes
-    # when GitHub cannot acquire an ARM64 machine. Universal release builds still
-    # produce arm64 and x86_64 slices from this host.
-    runs-on: macos-26-intel
+    runs-on: macos-15
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_REPO: ${{ github.repository }}
