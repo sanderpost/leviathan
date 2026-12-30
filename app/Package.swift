@@ -7,7 +7,7 @@ let package = Package(
     name: "Leviathan",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
     ],
     targets: [
         .systemLibrary(name: "leviathan_bindingsFFI", path: "Sources/LeviathanFFI"),
