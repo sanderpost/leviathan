@@ -151,23 +151,27 @@ struct RepoView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
-            } label: {
-                Label("Toggle sidebar", systemImage: "sidebar.left")
-            }
-            .labelStyle(.iconOnly)
-            .help("Toggle sidebar")
-            Button(action: close) { Label("Repositories", systemImage: "square.grid.2x2") }
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                } label: {
+                    Label("Toggle sidebar", systemImage: "sidebar.left")
+                }
                 .labelStyle(.iconOnly)
-                .help("Back to repositories")
-            VStack(alignment: .leading, spacing: 0) {
-                Text(store.name).font(.headline).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .help("Toggle sidebar")
+                Button(action: close) { Label("Repositories", systemImage: "square.grid.2x2") }
+                    .labelStyle(.iconOnly)
+                    .help("Back to repositories")
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(store.name).font(.headline).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(minWidth: 80, maxWidth: 220, alignment: .leading)
+                Spacer(minLength: 0)
             }
-            .frame(minWidth: 80, maxWidth: 220, alignment: .leading)
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             HStack(spacing: 8) {
                 Button { store.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
                     .help(store.undoLabel.map { "Undo \($0) (⌥⌘Z)" } ?? "Nothing to undo")
@@ -238,35 +242,40 @@ struct RepoView: View {
                         .disabled(forge.authenticated != true || store.status?.branch == nil)
                 }
             }
-            Spacer(minLength: 8)
-            if store.busy {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: 8) {
-                Button { searchFocused = true } label: {
-                    Label("Search commits", systemImage: "magnifyingglass")
-                }
-                .keyboardShortcut("f")
-                .help("Search commits (⌘F)")
-                TextField("Search commits, authors, SHAs", text: $store.search)
-                    .textFieldStyle(.plain)
-                    .frame(minWidth: 140, idealWidth: 230, maxWidth: 260)
-                    .focused($searchFocused)
-                    .onSubmit { store.runSearch() }
-                    .onExitCommand { store.search = ""; searchFocused = false }
-                if !store.search.isEmpty {
-                    Button { store.search = "" } label: {
-                        Label("Clear search", systemImage: "xmark.circle.fill")
+            .fixedSize()
+
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if store.busy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+                HStack(spacing: 8) {
+                    Button { searchFocused = true } label: {
+                        Label("Search commits", systemImage: "magnifyingglass")
+                    }
+                    .keyboardShortcut("f")
+                    .help("Search commits (⌘F)")
+                    TextField("Search commits, authors, SHAs", text: $store.search)
+                        .textFieldStyle(.plain)
+                        .frame(minWidth: 140, idealWidth: 230, maxWidth: 260)
+                        .focused($searchFocused)
+                        .onSubmit { store.runSearch() }
+                        .onExitCommand { store.search = ""; searchFocused = false }
+                    if !store.search.isEmpty {
+                        Button { store.search = "" } label: {
+                            Label("Clear search", systemImage: "xmark.circle.fill")
+                        }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 6)
+                settingsButton
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .padding(.horizontal, 6)
-            settingsButton
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .labelStyle(.titleAndIcon)
         .buttonStyle(.borderless)

@@ -356,14 +356,7 @@ private struct RepoTabItem: View {
                 .foregroundStyle(active ? .primary : .secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let branch = tab.store?.status?.branch, active {
-                Text(branch)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 90, alignment: .leading)
-            }
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
@@ -376,7 +369,7 @@ private struct RepoTabItem: View {
             .help("Close Tab (⌘W)")
         }
         .padding(.horizontal, 10)
-        .frame(minWidth: 110, maxWidth: 220, maxHeight: .infinity)
+        .frame(width: 168, height: WindowChrome.tabBarHeight)
         .background(active ? colors.surface : (hovering ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03)), ignoresSafeAreaEdges: [])
         .overlay(alignment: .top) {
             if active {

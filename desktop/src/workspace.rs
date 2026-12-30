@@ -770,10 +770,9 @@ impl Render for Workspace {
             let active = self.active == Some(i);
             let repo = tab.read(cx);
             let name = repo.info.name.clone();
-            let branch = repo.data_branch();
             let worktree = repo.info.is_worktree == Some(true);
             let path = repo.info.path.clone();
-            let item = row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
+            let item = row().id(i).flex_none().h_full().px_2p5().gap_1p5().w(px(168.))
                 .cursor_pointer()
                 .when(active, |s| s.bg(rgb(SURFACE())))
                 .when(!active, |s| s.bg(rgb(PANEL())).opacity(0.82).hover(|s| s.bg(rgb(HOVER())).opacity(1.)))
@@ -782,8 +781,7 @@ impl Render for Workspace {
                 .drag_over::<DragTab>(|s, _, _, _| s.bg(rgb(ACTIVE())))
                 .on_drop(cx.listener(move |this, drag: &DragTab, w, cx| this.reorder_tab(drag.0, i, w, cx)))
                 .child(icon(if worktree { "icons/folder.svg" } else { "icons/git-branch.svg" }, 11., if active { ACCENT() } else { DIM() }))
-                .child(label(name, if active { TEXT() } else { DIM() }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
-                .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED()).text_xs().max_w(px(90.)))))
+                .child(label(name, if active { TEXT() } else { DIM() }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)).flex_1())
                 .child(icon_button_sm(cx, ("close-tab", i), "icons/x.svg", "Close tab", move |this, w, cx| this.close(i, w, cx)))
                 .on_click(cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)))
                 .when(active, |s| s.border_t_2().border_color(rgb(ACCENT())));
