@@ -14,6 +14,12 @@ Never print, export, copy into the repo, or regenerate signing keys. Never insta
 
 ## Local build
 
+Linux and Windows desktop packages are not published by this skill. Local builds, when the tools below work, land in `build/desktop/`.
+
+- Linux on Apple Silicon: install Docker, then run `scripts/build-desktop-linux.sh amd64`. The script builds inside `ubuntu:22.04` and writes the AppImage, tarball, deb, and Velopack files to `build/desktop/`. Use `arm64` only when Docker can run `linux/arm64` containers. The release packages CI publishes are amd64.
+- Windows: `scripts/build-desktop-windows.sh` needs Rust, `clang`, `lld`, `cargo-xwin`, and `vpk`. It cross-compiles `x86_64-pc-windows-msvc` and packs with `vpk [win]`. A release GPUI build compiles shaders with `fxc.exe`, and GPUI 0.2.2 runs that step only on a Windows host. Until that changes, use the Windows CI job for a release `.exe`. Inno Setup and Authenticode signing also stay on Windows.
+- `vpk [win] pack` and `vpk [linux] pack` can package an already built app from macOS. They do not replace the macOS Sparkle build.
+
 Use macOS 14+, Xcode and Rust. Choose one command:
 
 - `make app` builds `build/Leviathan.app` without launching it. Use `make run` instead if asked to open it.
@@ -135,7 +141,9 @@ Do not edit `appcast.xml` after signing.
 
 ## Publish to GitHub
 
-Only for an explicit publish request. If the tag is not on the remote yet:
+Only for an explicit publish request. Pushing the `v*` tag also starts `.github/workflows/desktop-packages.yml`. That workflow waits until this release exists, then uploads only the Linux and Windows package names. It does not create the release, change prerelease or latest, or replace `appcast.xml`, the zip, the dmg, or `SHA256SUMS.txt`. After the macOS assets are up, verify with `gh release view "$tag" -R sanderpost/leviathan --json isPrerelease,assets` that the Sparkle files are still present and that a `-beta` tag is still a prerelease. Linux and Windows files may appear after CI finishes.
+
+If the tag is not on the remote yet:
 
 ```sh
 git tag "$tag" "$sha" && git push origin "refs/tags/$tag:refs/tags/$tag"

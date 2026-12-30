@@ -36,6 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
+          prefix-key: ubuntu-22.04
       - name: Install GPUI build dependencies
         run: bash packaging/linux-deps.sh
       - uses: actions/setup-dotnet@v4
@@ -139,10 +140,46 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            # Create the release if the macOS job has not published it yet.
-            # Leave stable promotion to the macOS release workflow.
-            gh release create "$TAG" --verify-tag --prerelease --generate-notes --title "Leviathan $version"
+          # The macOS release skill creates the GitHub release. Do not create it,
+          # change prerelease/latest, or upload Sparkle assets from this job.
+          found=0
+          for attempt in $(seq 1 240); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              found=1
+              break
+            fi
+            echo "Waiting for release $TAG ($attempt/240)"
+            sleep 30
+          done
+          if [[ "$found" != 1 ]]; then
+            echo "Release $TAG was not created. Leaving prerelease and latest unchanged." >&2
+            exit 1
           fi
-          gh release upload "$TAG" packages/* --clobber
+          shopt -s nullglob
+          files=(
+            packages/leviathan-desktop-*-linux-*.tar.gz
+            packages/leviathan-desktop_*_amd64.deb
+            packages/Leviathan-*-x86_64.AppImage
+            packages/dev.leviathan.desktop.AppImage
+            packages/dev.leviathan.desktop-*.nupkg
+            packages/dev.leviathan.desktop-*-linux-*.nupkg
+            packages/dev.leviathan.desktop-win-Setup.exe
+            packages/dev.leviathan.desktop-win-Portable.zip
+            packages/leviathan-desktop-*-windows-*.zip
+            packages/leviathan-desktop-*-x64-setup.exe
+            packages/releases.linux.json
+            packages/releases.win.json
+            packages/releases.linux.json.sig
+            packages/releases.win.json.sig
+            packages/RELEASES
+            packages/RELEASES-linux
+            packages/assets.linux.json
+            packages/assets.win.json
+          )
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No Linux or Windows packages to upload." >&2
+            exit 1
+          fi
+          # Clobber only these Linux and Windows names. Never appcast.xml, the
+          # macOS zip or dmg, or SHA256SUMS.txt.
+          gh release upload "$TAG" "${files[@]}" --clobber

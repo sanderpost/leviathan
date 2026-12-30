@@ -38,6 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
+          prefix-key: ubuntu-22.04
       - name: Install GPUI build dependencies
         run: bash packaging/linux-deps.sh
       - uses: actions/setup-dotnet@v4
