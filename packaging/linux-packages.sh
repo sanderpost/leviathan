@@ -54,7 +54,7 @@ if command -v vpk >/dev/null 2>&1; then
   notes="$stage/notes.md"
   printf 'Leviathan %s\n' "$version" > "$notes"
   vpk pack -u dev.leviathan.desktop -v "$version" -p "$pack" -e leviathan-desktop \
-    --packTitle Leviathan --packAuthors "Rico and Sander" --channel linux \
+    --packTitle Leviathan --packAuthors "Rico &amp; Sander" --channel linux \
     --releaseNotes "$notes" -o "$root/build/velopack"
   cp -a "$root/build/velopack/." "$out/"
 else

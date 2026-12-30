@@ -33,7 +33,7 @@ if ($vpk) {
     Set-Content -Path $notes -Value "Leviathan $version"
     $velo = 'build/velopack'
     New-Item -ItemType Directory -Force -Path $velo | Out-Null
-    & vpk pack -u dev.leviathan.desktop -v $version -p $pack -e leviathan-desktop.exe --packTitle Leviathan --packAuthors 'Rico and Sander' --channel win --runtime win-x64 --releaseNotes $notes -o $velo
+    & vpk pack -u dev.leviathan.desktop -v $version -p $pack -e leviathan-desktop.exe --packTitle Leviathan --packAuthors 'Rico &amp; Sander' --channel win --runtime win-x64 --releaseNotes $notes -o $velo
     if ($LASTEXITCODE) { throw 'Velopack pack failed' }
     Copy-Item (Join-Path $velo '*') $out -Force
 } else {
