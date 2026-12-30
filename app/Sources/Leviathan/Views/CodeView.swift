@@ -414,8 +414,11 @@ final class CodeScrollView: NSScrollView {
         for bracket in brackets {
             guard let docLine = code[safe: bracket.line]?.offset, let start = lineStarts[docLine] else { continue }
             let text = doc.lines[docLine].text.replacingOccurrences(of: "\t", with: "    ") as NSString
-            guard bracket.col < text.length else { continue }
-            let range = NSRange(location: start + bracket.col, length: 1)
+            let chars = Array(text as String)
+            guard bracket.col < chars.count else { continue }
+            let prefix = String(chars[..<bracket.col]) as NSString
+            let glyph = String(chars[bracket.col]) as NSString
+            let range = NSRange(location: start + prefix.length, length: glyph.length)
             if NSMaxRange(range) <= out.length {
                 out.addAttribute(.foregroundColor, value: CodeDecor.color(bracket.depth), range: range)
             }
