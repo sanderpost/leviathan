@@ -71,13 +71,55 @@ final class CodeTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        let advance = ("M" as NSString).size(withAttributes: [.font: CodeMetrics.font]).width
+        let originX = textContainerOrigin.x
+        var carry = 0
+        var carries = Array(repeating: 0, count: document.lines.count)
+        for (i, line) in document.lines.enumerated() {
+            carries[i] = carry
+            if line.kind == .code {
+                carry = CodeDecor.guideColumns(line.text, carry: carry).carry
+            }
+        }
+        let codeLines = document.lines.enumerated().compactMap { i, line in
+            line.kind == .code ? (i, line.text.replacingOccurrences(of: "\t", with: "    ")) : nil
+        }
+        let brackets = CodeDecor.pairBrackets(codeLines.map(\.1))
+        let guides = CodeDecor.guides(brackets)
+        var codeIndex = Array(repeating: -1, count: document.lines.count)
+        for (n, pair) in codeLines.enumerated() { codeIndex[pair.0] = n }
         forEachLine(in: rect) { i, r in
             let line = document.lines[i]
             let full = NSRect(x: rect.minX, y: r.minY, width: rect.width, height: r.height)
-            if let bg = line.background { bg.setFill(); full.fill(using: .sourceOver) }
+            if line.kind == .filler {
+                CodeDecor.drawHatch(in: full)
+            } else if let bg = line.background {
+                bg.setFill(); full.fill(using: .sourceOver)
+            }
             if line.rule {
                 NSColor.separatorColor.setFill()
                 NSRect(x: rect.minX, y: r.minY, width: rect.width, height: 1).fill(using: .sourceOver)
+            }
+            guard line.kind == .code else { return }
+            let (cols, _) = CodeDecor.guideColumns(line.text, carry: carries[i])
+            NSColor.labelColor.withAlphaComponent(0.12).setStroke()
+            for col in cols {
+                let x = originX + CGFloat(col) * advance
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: x, y: r.minY))
+                path.line(to: NSPoint(x: x, y: r.maxY))
+                path.lineWidth = 1
+                path.stroke()
+            }
+            let n = codeIndex[i]
+            for guide in guides where n > guide.openLine && n <= guide.closeLine {
+                CodeDecor.color(guide.depth).setStroke()
+                let x = originX + (CGFloat(guide.col) + 0.5) * advance
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: x, y: r.minY))
+                path.line(to: NSPoint(x: x, y: r.maxY))
+                path.lineWidth = 1
+                path.stroke()
             }
         }
     }
@@ -119,7 +161,11 @@ final class GutterView: NSRulerView {
             let line = doc.lines[i]
             let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
             let row = NSRect(x: 0, y: y, width: bounds.width, height: r.height)
-            if let bg = line.background { bg.setFill(); row.fill(using: .sourceOver) }
+            if line.kind == .filler {
+                CodeDecor.drawHatch(in: row)
+            } else if let bg = line.background {
+                bg.setFill(); row.fill(using: .sourceOver)
+            }
             if line.rule {
                 NSColor.separatorColor.setFill()
                 NSRect(x: 0, y: y, width: bounds.width, height: 1).fill(using: .sourceOver)
@@ -354,7 +400,29 @@ final class CodeScrollView: NSScrollView {
             out.mutableString.replaceOccurrences(of: "\n", with: " ", options: [], range: added)
             if i < doc.lines.count - 1 { out.append(NSAttributedString(string: "\n", attributes: base)) }
         }
+        colorBrackets(out, doc)
         return out
+    }
+
+    private static func colorBrackets(_ out: NSMutableAttributedString, _ doc: CodeDocument) {
+        let code = doc.lines.enumerated().filter { $0.element.kind == .code }
+        let brackets = CodeDecor.pairBrackets(code.map { $0.element.text.replacingOccurrences(of: "\t", with: "    ") })
+        var lineStarts: [Int: Int] = [:]
+        out.enumerateAttribute(.codeLine, in: NSRange(location: 0, length: out.length)) { value, range, _ in
+            if let i = value as? Int, lineStarts[i] == nil { lineStarts[i] = range.location }
+        }
+        for bracket in brackets {
+            guard let docLine = code[safe: bracket.line]?.offset, let start = lineStarts[docLine] else { continue }
+            let text = doc.lines[docLine].text.replacingOccurrences(of: "\t", with: "    ") as NSString
+            let chars = Array(text as String)
+            guard bracket.col < chars.count else { continue }
+            let prefix = String(chars[..<bracket.col]) as NSString
+            let glyph = String(chars[bracket.col]) as NSString
+            let range = NSRange(location: start + prefix.length, length: glyph.length)
+            if NSMaxRange(range) <= out.length {
+                out.addAttribute(.foregroundColor, value: CodeDecor.color(bracket.depth), range: range)
+            }
+        }
     }
 }
 

@@ -327,9 +327,9 @@ struct DiffContent: View {
         for h in d.hunks {
             for (l, r) in pairs(h.lines) {
                 left.append(l.map { codeLine($0, gutter: [$0.oldNo.map(String.init) ?? ""], changedBg: Self.removedBg) }
-                            ?? CodeLine(kind: .filler, background: Self.fillerBg))
+                            ?? CodeLine(kind: .filler))
                 right.append(r.map { codeLine($0, gutter: [$0.newNo.map(String.init) ?? ""], changedBg: Self.addedBg) }
-                             ?? CodeLine(kind: .filler, background: Self.fillerBg))
+                             ?? CodeLine(kind: .filler))
             }
         }
         let all = d.hunks.flatMap(\.lines)

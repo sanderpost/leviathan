@@ -7,6 +7,7 @@ use gpui_component::{
     menu::DropdownMenu,
     IconNamed,
 };
+use crate::diff_editor::{self, paint, EditorModel, Pos, Side, TextSelection};
 use leviathan_core::highlight::SyntaxSpan;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -39,6 +40,9 @@ pub(super) struct Patch {
     show_new: bool,
     selection: BTreeSet<(usize, usize)>,
     anchor: Option<(usize, usize)>,
+    pub editor: EditorModel,
+    pub text_sel: Option<TextSelection>,
+    pub text_drag: bool,
 }
 
 // The core applies line and hunk indices to a fresh patch. Don't apply them to
@@ -59,6 +63,10 @@ pub(super) fn version(file: &diff::FileDiff) -> u64 {
 
 impl Patch {
     fn new(file: diff::FileDiff, source: Source, split: bool) -> Self {
+        Self::build(file, source, split, true)
+    }
+
+    fn build(file: diff::FileDiff, source: Source, split: bool, highlight: bool) -> Self {
         let mut rows = vec![];
         let mut left_widest = 0;
         let mut right_widest = 0;
@@ -110,8 +118,22 @@ impl Patch {
             if let Some(n) = line.old_no { show_old = true; max_old = max_old.max(n); }
             if let Some(n) = line.new_no { show_new = true; max_new = max_new.max(n); }
         }
+        let editor = EditorModel::build(&file, split, highlight);
         Self { version: version(&file), file, source, rows, content_chars: max, left_widest, right_widest,
-            max_old, max_new, show_old, show_new, selection: BTreeSet::new(), anchor: None }
+            max_old, max_new, show_old, show_new, selection: BTreeSet::new(), anchor: None,
+            editor, text_sel: None, text_drag: false }
+    }
+
+    fn display_lines(&self, side: Side) -> Vec<Option<String>> {
+        let model = self.editor.side(side);
+        (0..self.rows.len()).map(|row| {
+            model.line_index_for_row(row).and_then(|i| model.lines.get(i).cloned())
+        }).collect()
+    }
+
+    fn copy_text(&self) -> Option<String> {
+        let sel = self.text_sel.filter(|s| !s.is_empty())?;
+        Some(diff_editor::extract(&self.display_lines(sel.side), sel))
     }
 
     fn select(&mut self, h: usize, i: usize, shift: bool) {
@@ -162,12 +184,13 @@ impl Repo {
                 Source::Commit(id) => diff::commit_file_diff(repo, id, &path, hl, ignore, full),
                 Source::Compare(from, to) => diff::compare_file_diff(repo, from, to, &path, hl, ignore, full),
             }?;
-            Ok(Patch::new(file, source, split))
+            Ok(Patch::build(file, source, split, hl))
         }, move |s, mut patch, _, _| {
             if let Some(previous) = &mut s.patch
                 && previous.source == patch.source && previous.version == patch.version {
                 patch.selection = std::mem::take(&mut previous.selection);
                 patch.anchor = previous.anchor;
+                patch.text_sel = previous.text_sel;
             }
             let same_file = s.patch.as_ref().is_some_and(|p| p.file.path == patch.file.path);
             let rows = patch.rows.len();
@@ -197,7 +220,15 @@ impl Repo {
         div().flex_none().ml(px(-scroll_x))
     }
 
-    fn patch_line(&self, patch: &Patch, h: usize, i: usize, side: Option<bool>, cx: &Context<Self>) -> Stateful<Div> {
+    fn side_of(side: Option<bool>) -> Side {
+        match side { Some(true) => Side::Right, Some(false) => Side::Left, None => Side::Unified }
+    }
+
+    fn side_key(side: Side) -> u8 {
+        match side { Side::Unified => 0, Side::Left => 1, Side::Right => 2 }
+    }
+
+    fn patch_line(&self, patch: &Patch, row_ix: usize, h: usize, i: usize, side: Option<bool>, cx: &Context<Self>) -> Stateful<Div> {
         let line = &patch.file.hunks[h].lines[i];
         let (color, bg) = match line.origin.as_str() {
             "+" => (ADDED(), ADDED_BG()),
@@ -222,23 +253,99 @@ impl Repo {
                 gutter = gutter.child(Self::number_cell(if new { line.new_no } else { line.old_no }, old_w));
             }
         }
+        let editor_side = Self::side_of(side);
+        let model = patch.editor.side(editor_side);
+        let line_ix = model.line_index_for_row(row_ix);
+        let text = line_ix.and_then(|ix| model.lines.get(ix).cloned())
+            .unwrap_or_else(|| diff_editor::expand_tabs(line.content.trim_end_matches(['\n', '\r'])));
+        let highlights = if self.highlight {
+            line_ix.map(|ix| paint::highlights_for_line(model, ix, &text)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let fallback = (!self.highlight).then(|| line.spans.as_deref()).flatten();
+        let scroll_x = self.diff_scroll_x;
+        let bounds_map = self.diff_code_bounds.clone();
+        let side_key = Self::side_key(editor_side);
+        let sel_cols = patch.text_sel.filter(|s| s.side == editor_side)
+            .and_then(|s| paint::selection_on_row(s, model, row_ix));
+        let carry = line_ix.map(|ix| paint::carry_indent(model, ix)).unwrap_or(0);
+        let guides = model.guides.clone();
+        let line_for_paint = text.clone();
+        let overlay = canvas(move |bounds, _, _| {
+            bounds_map.borrow_mut().insert((row_ix, side_key), bounds);
+        }, move |bounds, _, window, _| {
+            paint::paint_guides(window, bounds, &line_for_paint, carry, line_ix.unwrap_or(0), &guides, scroll_x);
+            if let Some((from, to)) = sel_cols {
+                paint::paint_selection(window, bounds, from, to, scroll_x);
+            }
+        }).absolute().size_full();
+        let code = if highlights.is_empty() {
+            code(&text, fallback)
+        } else {
+            paint::code_text(&text, &highlights)
+        };
         let side_id = match side { Some(true) => "right", Some(false) => "left", None => "unified" };
+        let chars = text.chars().count();
         row().id(SharedString::from(format!("{side_id}:{h}:{i}")))
             .h(px(DIFF_ROW)).flex_1().min_w_0().overflow_hidden()
             .bg(rgb(if selected { mix(SURFACE(), ACCENT(), 0.22) } else { bg }))
             .child(gutter)
-            .child(row().flex_1().min_w_0().h_full().overflow_hidden().pl_1()
-                .child(Self::code_shift(self.diff_scroll_x)
-                    .child(code(&line.content, line.spans.as_deref()))))
+            .child(row().id(SharedString::from(format!("code:{side_id}:{h}:{i}")))
+                .relative().flex_1().min_w_0().h_full().overflow_hidden().pl_1().cursor_text()
+                .child(overlay)
+                .child(Self::code_shift(self.diff_scroll_x).child(code))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    s.begin_text_select(row_ix, editor_side, chars, e, cx);
+                    cx.stop_propagation();
+                }))
+                .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                    s.drag_text_select(row_ix, editor_side, chars, e, cx);
+                })))
             .when(edit, |s| s.cursor_pointer().on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                if s.patch.as_ref().is_some_and(|p| p.text_sel.is_some_and(|sel| !sel.is_empty())) { return; }
                 if let Some(p) = &mut s.patch { p.select(h, i, e.modifiers().shift); }
                 cx.notify();
             })))
     }
 
-    fn split_filler() -> Div {
-        div().flex_1().min_w_0().h(px(DIFF_ROW)).overflow_hidden()
-            .bg(rgb(mix(SURFACE(), TEXT(), 0.04)))
+    fn split_filler() -> impl IntoElement {
+        canvas(|_, _, _| (), |bounds, _, window, _| paint::paint_hatch(window, bounds))
+            .flex_1().min_w_0().h(px(DIFF_ROW)).overflow_hidden()
+    }
+
+    fn begin_text_select(&mut self, row: usize, side: Side, chars: usize, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let col = self.column_from_event(row, side, chars, e.position);
+        if let Some(p) = &mut self.patch {
+            p.text_sel = Some(TextSelection { side, anchor: Pos { row, col }, head: Pos { row, col } });
+            p.text_drag = true;
+        }
+        cx.notify();
+    }
+
+    fn drag_text_select(&mut self, row: usize, side: Side, chars: usize, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(p) = &self.patch else { return };
+        if !p.text_drag || p.text_sel.is_none_or(|s| s.side != side) { return; }
+        let col = self.column_from_event(row, side, chars, e.position);
+        if let Some(p) = &mut self.patch {
+            if let Some(sel) = &mut p.text_sel { sel.head = Pos { row, col }; }
+        }
+        cx.notify();
+    }
+
+    fn column_from_event(&self, row: usize, side: Side, chars: usize, position: Point<Pixels>) -> usize {
+        let key = (row, Self::side_key(side));
+        let local_x = self.diff_code_bounds.borrow().get(&key)
+            .map(|b| f32::from(position.x - b.origin.x) + self.diff_scroll_x)
+            .unwrap_or(0.);
+        diff_editor::column_at(local_x, paint::CHAR_W, chars)
+    }
+
+    pub(super) fn copy_diff_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.patch.as_ref().and_then(Patch::copy_text) else { return false };
+        if text.is_empty() { return false; }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
     }
 
     fn patch_row(&self, p: &Patch, i: usize, cx: &Context<Self>) -> Stateful<Div> {
@@ -275,12 +382,12 @@ impl Repo {
                 }
                 item.child(label(p.file.hunks[h].header.clone(), BLUE()).px_2())
             }
-            Line::Unified(h, j) => item.child(self.patch_line(p, h, j, None, cx)),
+            Line::Unified(h, j) => item.child(self.patch_line(p, i, h, j, None, cx)),
             Line::Pair(h, a, b) => {
-                item = item.child(if let Some(j) = a { self.patch_line(p, h, j, Some(false), cx).into_any_element() }
+                item = item.child(if let Some(j) = a { self.patch_line(p, i, h, j, Some(false), cx).into_any_element() }
                     else { Self::split_filler().into_any_element() });
-                item = item.child(div().w(px(1.)).h_full().flex_none().bg(rgb(LINE())));
-                item.child(if let Some(j) = b { self.patch_line(p, h, j, Some(true), cx).into_any_element() }
+                item = item.child(div().w(px(1.)).h(px(DIFF_ROW)).flex_none().bg(rgb(LINE())));
+                item.child(if let Some(j) = b { self.patch_line(p, i, h, j, Some(true), cx).into_any_element() }
                     else { Self::split_filler().into_any_element() })
             }
         }
@@ -426,6 +533,10 @@ impl Repo {
                         cx.notify();
                     }
                     cx.stop_propagation();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, cx| {
+                    if let Some(p) = &mut s.patch { p.text_drag = false; }
+                    cx.notify();
                 }))
                 .child(list(self.diff_scroll.clone(), cx.processor(|s, ix: usize, _, cx| {
                     let Some(p) = s.patch.as_ref() else { return div().into_any_element() };
