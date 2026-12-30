@@ -49,6 +49,7 @@ impl Repo {
                 let query = rest.to_string();
                 self.find.update(cx, |s, cx| s.set_value(query.clone(), w, cx));
                 self.find_query = query;
+                self.find_open = true;
                 cx.notify();
                 "ok find".into()
             }
@@ -57,6 +58,24 @@ impl Repo {
                 let path = rest.trim_start_matches("staged ").trim_start_matches("unstaged ").to_string();
                 self.show_patch(Source::Work(staged), path, w, cx);
                 "ok patch".into()
+            }
+            "layout" => {
+                match rest {
+                    "hunk" => { self.split = false; self.full = false; }
+                    "inline" => { self.split = false; self.full = true; }
+                    "split" => { self.split = true; self.full = true; }
+                    _ => return format!("err layout {rest}"),
+                }
+                self.diff_scroll_x = 0.;
+                if let Some(p) = &self.patch {
+                    self.show_patch(p.source.clone(), p.file.path.clone(), w, cx);
+                }
+                format!("ok layout {rest}")
+            }
+            "scroll-x" => {
+                self.diff_scroll_x = rest.parse().unwrap_or(0.);
+                cx.notify();
+                format!("ok scroll-x={}", self.diff_scroll_x)
             }
             "screen" => self.automation_screen(rest, w, cx),
             "message" => { self.set_message(rest, w, cx); "ok message".into() }

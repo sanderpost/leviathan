@@ -165,34 +165,35 @@ impl Repo {
         let undo_tip = undo_label.as_ref().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".into());
         let redo_tip = redo_label.as_ref().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".into());
         let pull_btn = if behind > 0 {
-            icon_text_button(cx, "tb-pull", "icons/arrow-down.svg", format!("Pull {behind}"), format!("Pull ({behind} behind)"), |s, w, _| s.menu(Menu::Pull, w))
+            icon_text_button(cx, "tb-pull", "icons/arrow-down.svg", format!("Pull {behind}"), format!("Pull ({behind} behind)"), |s, w, _| { if !s.file_view_open() { s.menu(Menu::Pull, w); } })
         } else {
-            icon_button(cx, "tb-pull", "icons/arrow-down.svg", "Pull", |s, w, _| s.menu(Menu::Pull, w))
+            icon_button(cx, "tb-pull", "icons/arrow-down.svg", "Pull", |s, w, _| { if !s.file_view_open() { s.menu(Menu::Pull, w); } })
         };
         let push_btn = if ahead > 0 {
-            icon_text_button(cx, "tb-push", "icons/arrow-up.svg", format!("Push {ahead}"), format!("Push ({ahead} ahead)"), |s, w, cx| s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx))
+            icon_text_button(cx, "tb-push", "icons/arrow-up.svg", format!("Push {ahead}"), format!("Push ({ahead} ahead)"), |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } })
         } else {
-            icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx))
+            icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } })
         };
         let push_btn = {
             let entity = cx.entity();
             with_menu(push_btn, move |menu, _, cx| entity.read(cx).push_menu(menu, entity.clone()))
         };
-        let actions = row().flex_none().gap_0p5()
-            .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| s.undo(false, w, cx)).when(undo_label.is_none(), |s| s.opacity(0.35)))
-            .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| s.undo(true, w, cx)).when(redo_label.is_none(), |s| s.opacity(0.35)))
+        let dim = self.file_view_open();
+        let actions = row().flex_none().gap_0p5().when(dim, |s| s.opacity(0.35))
+            .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }).when(undo_label.is_none(), |s| s.opacity(0.35)))
+            .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }).when(redo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
-            .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx)))
+            .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
             .child(pull_btn)
             .child(push_btn)
-            .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| s.jump_to_head(w, cx)))
-            .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| s.new_branch("HEAD", w, cx)))
+            .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| { if !s.file_view_open() { s.jump_to_head(w, cx); } }))
+            .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
             .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| {
-                s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx);
+                if !s.file_view_open() { s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx); }
             }))
-            .child(icon_button(cx, "tb-stash-msg", "icons/inbox.svg", "Stash with message", |s, w, cx| s.stash(w, cx)))
+            .child(icon_button(cx, "tb-stash-msg", "icons/inbox.svg", "Stash with message", |s, w, cx| { if !s.file_view_open() { s.stash(w, cx); } }))
             .child(icon_button(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", |s, w, cx| {
-                if s.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty()) {
+                if !s.file_view_open() && s.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty()) {
                     s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
                 }
             }))
@@ -209,13 +210,13 @@ impl Repo {
                 .child(button(cx, "Dismiss", |s, _, _| { s.push_rejected = None; s.push_stale_lease = false; }))
                 .child(label(reason, MODIFIED()).text_xs().max_w(px(180.)))
             })
-            .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)));
+            .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| { if !s.file_view_open() { s.compare_form(w, cx); } }));
         bar().id("toolbar")
             .child(row().flex_1().justify_start().min_w_0()
                 .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
                 .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs())))
             .child(actions)
-            .child(row().flex_1().justify_end().min_w_0()
+            .child(row().flex_1().justify_end().min_w_0().when(dim, |s| s.opacity(0.35))
                 .child(icon("icons/search.svg", 13., DIM()))
                 .child(Input::new(&self.search).w(px(230.))))
     }

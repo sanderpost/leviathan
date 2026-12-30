@@ -18,6 +18,18 @@ mod menus;
 mod tools;
 mod worktree_menus;
 pub fn menus_reveal(path: &str) { menus::reveal(path.to_string()); }
+
+/// After a reload, keep a working-tree diff on the same side when that side still
+/// has the file, otherwise follow the file if it moved between staged and unstaged.
+pub(crate) fn kept_work_side(status: &status::StatusInfo, path: &str, staged: bool) -> Option<bool> {
+    let in_staged = status.staged.iter().any(|f| f.path == path);
+    let in_unstaged = status.unstaged.iter().any(|f| f.path == path);
+    if staged && in_staged { Some(true) }
+    else if !staged && in_unstaged { Some(false) }
+    else if in_staged { Some(true) }
+    else if in_unstaged { Some(false) }
+    else { None }
+}
 use changes::{Patch, Source};
 use tools::Screen;
 
@@ -108,6 +120,7 @@ pub struct Repo {
     sections: [bool; 9],
     find: Entity<InputState>,
     find_query: String,
+    find_open: bool,
     open_worktree_after: Option<String>,
     merge_markers_confirm: bool,
     window_was_active: bool,
@@ -118,6 +131,7 @@ pub struct Repo {
     prs: Vec<leviathan_core::forge::PullRequest>,
     forge: Option<leviathan_core::forge::ForgeStatus>,
     graph_scroll: UniformListScrollHandle,
+    diff_scroll: UniformListScrollHandle,
     selected_id: Option<String>,
     selection: Selection,
     screen: Screen,
@@ -125,6 +139,7 @@ pub struct Repo {
     split: bool,
     ignore: bool,
     full: bool,
+    diff_scroll_x: f32,
     pub highlight: bool,
     wip_tree_mode: bool,
     wip_sort_desc: bool,
@@ -177,12 +192,12 @@ impl Repo {
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
             filter: Filter::default(), limit: crate::prefs::graph_limit(crate::prefs::get().initial_commits), sidebar: true, compact: false, tree: true,
             sections: [true, true, true, true, true, true, true, false, false],
-            search, sidebar_filter, find, find_query: String::new(), open_worktree_after: None,
+            search, sidebar_filter, find, find_query: String::new(), find_open: false, open_worktree_after: None,
             merge_markers_confirm: false, window_was_active: true,
             results: None, requests: Default::default(), prs: vec![], forge: None,
-            graph_scroll: UniformListScrollHandle::new(), selected_id: None,
+            graph_scroll: UniformListScrollHandle::new(), diff_scroll: UniformListScrollHandle::new(), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
-            split: false, ignore: false, full: false, highlight: true,
+            split: false, ignore: false, full: false, diff_scroll_x: 0., highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
             hovered_refs: None, refs_origins: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), history_origin: std::rc::Rc::new(std::cell::Cell::new(Point::default())), layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
@@ -321,13 +336,12 @@ impl Repo {
                         this.load_forge(w, cx);
                         if this.jump_head_pending {
                             this.jump_head_pending = false;
-                            this.jump_to_head(w, cx);
+                            if this.patch.is_none() && matches!(this.screen, Screen::Main) {
+                                this.jump_to_head(w, cx);
+                            }
                         }
                         this.apply_demo_view(w, cx);
-                        if this.reading.is_none() && matches!(this.screen, Screen::Main)
-                            && let Some(p) = &this.patch && matches!(p.source, Source::Work(_)) {
-                            this.show_patch(p.source.clone(), p.file.path.clone(), w, cx);
-                        }
+                        this.sync_open_view(w, cx);
                     }
                     Err(e) => this.notice = Some((e.0, RED())),
                 }
@@ -412,6 +426,95 @@ impl Repo {
         self.focus.focus(w);
     }
 
+    pub(super) fn file_view_open(&self) -> bool {
+        self.patch.is_some() || matches!(self.screen, Screen::Blame(..) | Screen::History(..))
+    }
+
+    fn commit_known(&self, id: &str) -> bool {
+        self.data.as_ref().is_some_and(|d| {
+            d.graph.rows.iter().any(|r| r.id == id) || d.refs.stashes.iter().any(|s| s.target == id)
+        })
+    }
+
+    fn work_file_side(status: &status::StatusInfo, path: &str, staged: bool) -> Option<bool> {
+        kept_work_side(status, path, staged)
+    }
+
+    fn file_present(&self, path: &str) -> bool {
+        self.data.as_ref().is_some_and(|d| {
+            d.status.staged.iter().chain(&d.status.unstaged).chain(&d.status.conflicted).any(|f| f.path == path)
+        }) || std::path::Path::new(&self.info.path).join(path).exists()
+    }
+
+    /// Keep the open diff, blame, history, reflog, and selection across fetch/refresh.
+    /// Fall back only when the shown file or commit is gone.
+    fn sync_open_view(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.reading.is_some() { return; }
+        match &self.screen {
+            Screen::Blame(file, _) => {
+                let file = file.clone();
+                if self.file_present(&file) { self.blame(file, w, cx); }
+                else { self.screen = Screen::Main; self.patch = None; }
+                return;
+            }
+            Screen::History(file, _) => {
+                let file = file.clone();
+                if self.file_present(&file) { self.file_history(file, w, cx); }
+                else { self.screen = Screen::Main; self.patch = None; }
+                return;
+            }
+            Screen::Reflog(name, _) => {
+                let name = name.clone();
+                self.reflog(name, w, cx);
+                return;
+            }
+            _ => {}
+        }
+        if let Some(id) = self.selected_id.clone()
+            && matches!(self.selection, Selection::Commit(_))
+            && !self.commit_known(&id)
+        {
+            if let Some(head) = self.data.as_ref().and_then(|d| d.status.head_id.clone()) {
+                self.selected_id = Some(head.clone());
+                self.read("Reading commit", w, cx, move |r| diff::commit_detail(r, &head),
+                    |s, detail, _, _| s.selection = Selection::Commit(detail));
+            } else {
+                self.selected_id = None;
+                self.selection = Selection::Worktree;
+            }
+        } else if let Selection::Commit(detail) = &self.selection {
+            let id = detail.id.clone();
+            if self.commit_known(&id) {
+                self.read("Reading commit", w, cx, move |r| diff::commit_detail(r, &id),
+                    |s, detail, _, _| s.selection = Selection::Commit(detail));
+            }
+        }
+        let Some(patch) = &self.patch else { return };
+        let source = patch.source.clone();
+        let path = patch.file.path.clone();
+        match source {
+            Source::Work(staged) => {
+                let next = self.data.as_ref().and_then(|d| Self::work_file_side(&d.status, &path, staged));
+                if let Some(staged) = next {
+                    self.reload_patch(Source::Work(staged), path, w, cx);
+                } else {
+                    self.patch = None;
+                }
+            }
+            Source::Commit(id) => {
+                if self.commit_known(&id) { self.reload_patch(Source::Commit(id), path, w, cx); }
+                else { self.patch = None; }
+            }
+            Source::Compare(from, to) => {
+                if self.commit_known(&from) && self.commit_known(&to) {
+                    self.reload_patch(Source::Compare(from, to), path, w, cx);
+                } else {
+                    self.patch = None;
+                }
+            }
+        }
+    }
+
     fn changes(&mut self, w: &mut Window) {
         self.cancel_read();
         self.screen = Screen::Main;
@@ -446,8 +549,11 @@ impl Repo {
                 self.sidebar_filter.update(cx, |s, cx| s.focus(w, cx));
             }
             (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx),
+            (true, "f") if main && self.patch.is_some() => {
+                self.find_open = true;
+                self.find.update(cx, |s, cx| s.focus(w, cx));
+            }
             (true, "f") if main => {
-                self.patch = None;
                 self.search.update(cx, |s, cx| s.focus(w, cx));
             }
             (true, "p") if main && k.modifiers.shift => self.menu(tools::Menu::Pull, w),
@@ -660,5 +766,54 @@ impl Render for Repo {
         root.child(row().flex_none().bg(rgb(PANEL())).px_3().py_1().text_xs()
             .child(label(self.info.path.clone(), DIM()).flex_1())
             .child(label(progress.map(|p| format!("{p}…")).unwrap_or_else(|| "Ready".into()), BLUE())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kept_work_side, snapshot, Filter, Git};
+    use leviathan_core::diff;
+    use std::{fs, process::Command};
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        assert!(Command::new("git").current_dir(dir).args(args).status().unwrap().success());
+    }
+
+    #[test]
+    fn fetch_reload_keeps_an_open_workdir_diff() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote = temp.path().join("remote.git");
+        let repo = temp.path().join("repo");
+        assert!(Command::new("git").args(["init", "--bare", remote.to_str().unwrap()]).status().unwrap().success());
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Tester"]);
+        git(&repo, &["config", "user.email", "test@example.org"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("note.txt"), "one\n").unwrap();
+        git(&repo, &["add", "note.txt"]);
+        git(&repo, &["commit", "-m", "seed"]);
+        git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+        fs::write(repo.join("note.txt"), "two\n").unwrap();
+
+        let path = repo.to_str().unwrap();
+        let opened = diff::workdir_diff(&git2::Repository::open(&repo).unwrap(), "note.txt", false, false, false, false).unwrap();
+        assert!(!opened.hunks.is_empty(), "diff should open for the edited file");
+        let before = snapshot(path, 50, &Filter::default()).unwrap();
+        assert_eq!(kept_work_side(&before.status, "note.txt", false), Some(false));
+
+        Git::Fetch { remote: None, prune: false }.run(path).unwrap();
+        let after = snapshot(path, 50, &Filter::default()).unwrap();
+        assert_eq!(kept_work_side(&after.status, "note.txt", false), Some(false),
+            "fetch/reload must keep the open working-tree diff");
+        let reloaded = diff::workdir_diff(&git2::Repository::open(&repo).unwrap(), "note.txt", false, false, false, false).unwrap();
+        assert_eq!(reloaded.path, "note.txt");
+        assert!(!reloaded.hunks.is_empty());
+
+        git(&repo, &["checkout", "--", "note.txt"]);
+        let clean = snapshot(path, 50, &Filter::default()).unwrap();
+        assert_eq!(kept_work_side(&clean.status, "note.txt", false), None,
+            "reload falls back only when the shown file no longer has changes");
     }
 }
