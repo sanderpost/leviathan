@@ -13,12 +13,14 @@ mod prefs;
 mod repo;
 mod theme;
 mod ui;
+mod update;
 mod wip_tree;
 mod parity;
 mod workspace;
 use workspace::Workspace;
 
 fn main() {
+    update::start();
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
         let prefs = prefs::load();

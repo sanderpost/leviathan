@@ -63,6 +63,22 @@ For a local Linux build from the repository root, run `bash packaging/linux-deps
 `cargo build --release --locked --manifest-path desktop/Cargo.toml`, then
 `bash packaging/deb.sh 0.2.0`. The unsigned local package is in `build/desktop/`.
 
+## Windows and Linux packages on the macOS release
+
+Pushing a `v*` tag, the same trigger as the macOS release, also runs
+`.github/workflows/desktop-packages.yml`. Linux and Windows jobs do not wait on
+the macOS job. They attach versioned packages and Velopack update files
+(`releases.linux.json`, `releases.win.json`, full and delta `.nupkg` files) to
+that GitHub Release, using only `GITHUB_TOKEN`.
+
+Pull requests and pushes to `main` build the same packages and upload them as
+workflow artifacts. Those builds are not published to a release.
+
+Code signing is not enabled. To sign update feeds later, add a repository secret
+named `DESKTOP_UPDATE_SIGNING_KEY` containing a minisign secret key, and put the
+matching public key in `packaging/update-signing.pub`. Until both are present,
+CI prints a warning and publishes unsigned packages. Do not commit the secret key.
+
 ## Acceptance checks for each platform
 
 1. On a clean VM, verify and install the previous version. Launch via the

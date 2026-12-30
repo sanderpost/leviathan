@@ -10,8 +10,8 @@ if [[ "$CONFIG" == "release" ]]; then
   PROFILE=(--release)
   LIBDIR="release"
 fi
-(cd "$ROOT/bindings" && cargo build --features generator --bin bindgen "${PROFILE[@]}")
-(cd "$ROOT/bindings" && cargo build --lib "${PROFILE[@]}")
+(cd "$ROOT/bindings" && cargo build --features generator --bin bindgen ${PROFILE[@]+"${PROFILE[@]}"})
+(cd "$ROOT/bindings" && cargo build --lib ${PROFILE[@]+"${PROFILE[@]}"})
 OUT="$ROOT/bindings/target/generated"
 mkdir -p "$OUT"
 (cd "$ROOT/bindings" && "target/$LIBDIR/bindgen" generate \

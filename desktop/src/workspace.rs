@@ -1,4 +1,4 @@
-use crate::{prefs, repo::{OpenSettings, OpenTab, Repo}, theme::{Accent, ThemeKind}, ui::*};
+use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo}, theme::{Accent, ThemeKind}, ui::*, update::{self, Available}};
 use gpui::{prelude::*, *};
 use gpui_component::{input::{Input, InputState}, IconNamed};
 use leviathan_core::{error::Result, ops};
@@ -16,6 +16,10 @@ pub struct Workspace {
     error: Option<String>,
     settings_open: bool,
     switcher_open: bool,
+    about_open: bool,
+    update_status: Option<String>,
+    update_offer: Option<Available>,
+    update_busy: bool,
 }
 
 struct DragTab(usize);
@@ -74,7 +78,11 @@ impl Workspace {
             remote: input(cx, w, "HTTPS, SSH or local URL", "", 1),
             branch: input(cx, w, "Initial branch", "main", 1),
             opening: false, error: None, settings_open: false, switcher_open: false,
+            about_open: false, update_status: None, update_offer: None, update_busy: false,
         };
+        if prefs::get().auto_updates && update::due_for_check(prefs::get().last_update_check) {
+            this.check_for_updates(false, w, cx);
+        }
         let mut paths = std::env::args().skip(1).filter(|p| !p.starts_with('-')).collect::<Vec<_>>();
         let default_branch = prefs::get().default_branch_name;
         if !default_branch.is_empty() {
@@ -214,6 +222,12 @@ impl Workspace {
                     })))
                 .child(plain("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
                 .child(plain("Pull requests use the GitHub CLI (gh) or GitLab CLI (glab) and their existing login. Leviathan never stores tokens.", DIM()).text_xs())
+                .child(row().gap_2().flex_wrap()
+                    .child(button(cx, if prefs.auto_updates { "Automatically check for updates: on" } else { "Automatically check for updates: off" }, |_, _, _| {
+                        prefs::update(|p| p.auto_updates = !p.auto_updates);
+                    }))
+                    .child(button(cx, "Check for Updates…", |this, w, cx| this.check_for_updates(true, w, cx)))
+                    .child(button(cx, "About Leviathan", |this, _, cx| { this.about_open = true; cx.notify(); })))
                 .child(row().child(button(cx, "Close", |this, _, _| this.settings_open = false))))
     }
 
@@ -265,6 +279,65 @@ impl Workspace {
         self.select(Some(0), w, cx);
     }
 
+    fn check_for_updates(&mut self, manual: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.update_busy { return; }
+        self.update_busy = true;
+        if manual { self.update_status = Some("Checking for updates…".into()); }
+        let task = cx.background_executor().spawn(async move { update::check() });
+        cx.spawn_in(w, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.update_busy = false;
+                prefs::update(|p| p.last_update_check = update::now_secs());
+                match result {
+                    Ok(Some(offer)) => { this.update_offer = Some(offer); this.update_status = None; }
+                    Ok(None) if manual => this.update_status = Some("Leviathan is up to date.".into()),
+                    Ok(None) => this.update_status = None,
+                    Err(err) if manual => this.update_status = Some(err),
+                    Err(_) => this.update_status = None,
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn about_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
+        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            .child(col().w(px(360.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(plain("Leviathan", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
+                .child(plain(format!("Version {}", update::current_version()), DIM()).text_sm())
+                .child(plain("Built by Rico & Sander", DIM()).text_sm())
+                .child(row().child(button(cx, "Close", |this, _, cx| { this.about_open = false; cx.notify(); }))))
+    }
+
+    fn update_sheet(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if let Some(offer) = &self.update_offer {
+            let notes = offer.notes.clone();
+            let version = offer.version.clone();
+            return Some(div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+                .child(col().w(px(460.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                    .child(plain("Update available", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
+                    .child(plain(format!("Leviathan {version} is ready to install."), DIM()).text_sm())
+                    .child(plain(notes, TEXT()).text_sm())
+                    .child(row().gap_2()
+                        .child(button(cx, "Later", |this, _, cx| { this.update_offer = None; cx.notify(); }))
+                        .child(button(cx, "Install and Restart", |this, _, cx| {
+                            let Some(offer) = this.update_offer.take() else { return };
+                            if let Err(err) = update::download_and_restart(&offer) {
+                                this.update_status = Some(err);
+                            }
+                            cx.notify();
+                        })))));
+        }
+        self.update_status.as_ref().map(|status| {
+            div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+                .child(col().w(px(420.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                    .child(plain(status.clone(), TEXT()).text_sm())
+                    .child(row().child(button(cx, "Close", |this, _, cx| { this.update_status = None; cx.notify(); }))))
+        })
+    }
+
     fn close(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[i].read(cx).busy.is_some() {
             self.error = Some("Wait for the Git operation to finish before closing this tab.".into());
@@ -307,6 +380,13 @@ impl Workspace {
                         cx.subscribe(&tab, |this, _, _: &OpenSettings, cx| {
                             this.settings_open = true;
                             cx.notify();
+                        }).detach();
+                        cx.subscribe(&tab, |this, _, _: &OpenAbout, cx| {
+                            this.about_open = true;
+                            cx.notify();
+                        }).detach();
+                        cx.subscribe_in(&tab, w, |this, _, _: &CheckForUpdates, w, cx| {
+                            this.check_for_updates(true, w, cx);
                         }).detach();
                         active = Some(this.tabs.len());
                         this.tabs.push(tab);
@@ -478,5 +558,7 @@ impl Render for Workspace {
                 None => self.welcome(cx).into_any_element(),
             })
             .when(self.settings_open, |s| s.child(self.settings_sheet(cx)))
+            .when(self.about_open, |s| s.child(self.about_sheet(cx)))
+            .when_some(self.update_sheet(cx), |s, sheet| s.child(sheet))
     }
 }

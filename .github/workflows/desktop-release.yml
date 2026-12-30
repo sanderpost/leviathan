@@ -14,7 +14,7 @@ jobs:
     environment: desktop-experimental
     strategy:
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-22.04, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Validate version
