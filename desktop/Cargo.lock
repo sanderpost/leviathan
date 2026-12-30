@@ -3286,6 +3286,7 @@ dependencies = [
  "gpui-component",
  "gpui-component-assets",
  "leviathan-core",
+ "lyon",
  "md-5",
  "notify",
  "tempfile",

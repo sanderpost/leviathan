@@ -7,6 +7,7 @@ use gpui_component::Root;
 mod avatars;
 mod branch_tree;
 mod columns;
+mod lane_elbow;
 mod merge;
 mod pills;
 mod prefs;
