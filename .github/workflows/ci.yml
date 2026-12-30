@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15
+    # macos-15 / macos-latest are Apple Silicon. GitHub has been cancelling those
+    # jobs after 15 minutes when no ARM64 runner is acquired. Intel runners are a
+    # separate pool; the Swift app already ships Intel slices.
+    runs-on: macos-26-intel
     steps:
       - name: Configure Git for fixture repositories
         run: |
@@ -25,22 +28,52 @@ jobs:
           workspaces: |
             core
             bindings
-      - run: cargo test --manifest-path core/Cargo.toml -- --test-threads=1
-      - run: cargo test --locked --manifest-path bindings/Cargo.toml -- --test-threads=1
+      - name: Test core
+        run: |
+          cargo test --manifest-path core/Cargo.toml --all-targets -- --test-threads=1
+          cargo test --manifest-path core/Cargo.toml --doc -- --test-threads=1
+      - name: Test bindings
+        run: cargo test --locked --manifest-path bindings/Cargo.toml --all-targets -- --test-threads=1
+      - name: Swift binding smoke test
+        run: ./scripts/test-bindings.sh
+      - name: Swift package tests
+        working-directory: app
+        run: swift test
       - run: ./scripts/build.sh debug
 
   linux-desktop:
     runs-on: ubuntu-22.04
     steps:
+      - name: Configure Git for fixture repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop
+          workspaces: |
+            core
+            desktop
           prefix-key: ubuntu-22.04
       - name: Install GPUI build dependencies
         run: bash packaging/linux-deps.sh
+      - name: Install Linux test runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb mesa-vulkan-drivers git-lfs
+      - name: Test core
+        run: |
+          cargo test --manifest-path core/Cargo.toml --all-targets -- --test-threads=1
+          cargo test --manifest-path core/Cargo.toml --doc -- --test-threads=1
+      - name: Test desktop
+        run: cargo test --locked --manifest-path desktop/Cargo.toml --all-targets -- --test-threads=1
+      - name: Build debug desktop client
+        run: cargo build --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - name: Linux parity harness
+        run: xvfb-run -a python3 desktop/tests/linux_parity_harness.py
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -63,12 +96,26 @@ jobs:
   windows-desktop:
     runs-on: windows-latest
     steps:
+      - name: Configure Git for fixture repositories
+        shell: bash
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop
+          workspaces: |
+            core
+            desktop
+      - name: Test core
+        run: |
+          cargo test --manifest-path core/Cargo.toml --all-targets -- --test-threads=1
+          cargo test --manifest-path core/Cargo.toml --doc -- --test-threads=1
+      - name: Test desktop
+        run: cargo test --locked --manifest-path desktop/Cargo.toml --all-targets -- --test-threads=1
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - uses: actions/setup-dotnet@v4
