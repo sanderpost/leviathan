@@ -68,6 +68,18 @@ struct LeviathanApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Leviathan") {
+                    let credits = NSAttributedString(
+                        string: "Built by Rico & Sander",
+                        attributes: [
+                            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                            .foregroundColor: NSColor.secondaryLabelColor,
+                        ]
+                    )
+                    NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+                }
+            }
             CommandGroup(after: .appInfo) {
                 if let updater {
                     Button("Check for Updates…") { updater.checkForUpdates(nil) }
