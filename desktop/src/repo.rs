@@ -21,8 +21,12 @@ use tools::Screen;
 
 pub struct OpenTab(pub String);
 pub struct OpenSettings;
+pub struct OpenAbout;
+pub struct CheckForUpdates;
 impl EventEmitter<OpenTab> for Repo {}
 impl EventEmitter<OpenSettings> for Repo {}
+impl EventEmitter<OpenAbout> for Repo {}
+impl EventEmitter<CheckForUpdates> for Repo {}
 
 #[derive(Clone)]
 struct Snapshot {

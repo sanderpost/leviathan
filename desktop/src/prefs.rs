@@ -9,16 +9,18 @@ pub struct Prefs {
     pub highlight: bool,
     pub auto_fetch_minutes: u32,
     pub compact: bool,
+    pub auto_updates: bool,
+    pub last_update_check: u64,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { theme: ThemeKind::Dark, avatars: true, highlight: true, auto_fetch_minutes: 1, compact: false }
+        Self { theme: ThemeKind::Dark, avatars: true, highlight: true, auto_fetch_minutes: 1, compact: false, auto_updates: true, last_update_check: 0 }
     }
 }
 
 static PREFS: Mutex<Prefs> = Mutex::new(Prefs {
-    theme: ThemeKind::Dark, avatars: true, highlight: true, auto_fetch_minutes: 1, compact: false,
+    theme: ThemeKind::Dark, avatars: true, highlight: true, auto_fetch_minutes: 1, compact: false, auto_updates: true, last_update_check: 0,
 });
 
 fn dir() -> Option<PathBuf> {
@@ -40,6 +42,8 @@ pub fn load() -> Prefs {
                 "highlight" => prefs.highlight = v.trim() != "0",
                 "auto_fetch" => prefs.auto_fetch_minutes = v.trim().parse().unwrap_or(1).min(60),
                 "compact" => prefs.compact = v.trim() == "1",
+                "auto_updates" => prefs.auto_updates = v.trim() != "0",
+                "last_update_check" => prefs.last_update_check = v.trim().parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -61,12 +65,14 @@ pub fn update(f: impl FnOnce(&mut Prefs)) {
     if let Some(dir) = dir() {
         let _ = fs::create_dir_all(&dir);
         let body = format!(
-            "theme={}\navatars={}\nhighlight={}\nauto_fetch={}\ncompact={}\n",
+            "theme={}\navatars={}\nhighlight={}\nauto_fetch={}\ncompact={}\nauto_updates={}\nlast_update_check={}\n",
             prefs.theme.id(),
             prefs.avatars as u8,
             prefs.highlight as u8,
             prefs.auto_fetch_minutes,
             prefs.compact as u8,
+            prefs.auto_updates as u8,
+            prefs.last_update_check,
         );
         let _ = fs::write(dir.join("prefs"), body);
     }
