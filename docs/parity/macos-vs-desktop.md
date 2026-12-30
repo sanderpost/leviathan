@@ -42,7 +42,7 @@ About and update checks are Same now that PR #7 is on `main`.
 | W01 | Main window, min 1080×660 | `app/Sources/Leviathan/LeviathanApp.swift:64-69,181` | `desktop/src/main.rs:38-52` | Same | | Pass |
 | W02 | Quit when last window closes | `LeviathanApp.swift:28` | `main.rs:33-37` | Same | | Pass (closing the last window quit the process) |
 | W03 | Settings surface | `LeviathanApp.swift:79`; `ExtrasViews.swift:321-465` | `settings.rs`; `workspace.rs` | Same | Separate **Leviathan Settings** window with the same grouped sections, opened with Ctrl+, and from Help / the toolbar. | Pass |
-| W04 | In-window repo tabs | `TabManager.swift:199-331` | `workspace.rs` | Same | Window chrome order is in-window menu bar, then the tab strip, then the per-tab action toolbar. The active tab uses the same surface as the toolbar so the two read as one connected strip. | Pass |
+| W04 | In-window repo tabs | `TabManager.swift:199-340`; `LeviathanApp.swift:173-186` | `workspace.rs` | Same | macOS puts the tab strip in the title-bar row; the action toolbar sits below it and shares the active tab’s background. Tabs show only the repo name at a fixed width. The action group stays centred in the window. GPUI chrome order is in-window menu bar, then the tab strip, then the per-tab action toolbar. The active tab uses the same surface as the toolbar so the two read as one connected strip. Inactive tabs look recessed, and GPUI tabs also show only the repo name at a fixed width. | Pass |
 | W05 | New tab | `LeviathanApp.swift:89-90`; `TabManager.swift:90-97` | `workspace.rs:315,336` | Same | | Pass (opening a second repo added a tab) |
 | W06 | Close tab | `LeviathanApp.swift:94-98`; `TabManager.swift:117-134` | `workspace.rs:151-161,316` | Same | GPUI blocks close while a Git op is busy. | Pass (close-others left one tab) |
 | W07 | Previous / next tab, tab 1–9 | `LeviathanApp.swift:100-107` | `workspace.rs:320-325` | Same | | Pass (tab-select changed the active tab) |
@@ -60,36 +60,36 @@ About and update checks are Same now that PR #7 is on `main`.
 | W19 | Recents context: open in new tab, reveal | `WelcomeView.swift:59-63` | — | Same | Closed in the GPUI parity change. | Not testable (reveal needs a desktop file manager) |
 | W20 | Open failure message | `LeviathanApp.swift:202-204` | `workspace.rs:178,339-340` | Same | | Pass (opening a missing path showed a not-found error) |
 | W21 | Launch argument / folder open | `LeviathanApp.swift:34-41,182-197` | `workspace.rs:59-63` | Same | Dock drop is macOS-only chrome. | Pass |
-| W22 | Back to repositories | `RepoView.swift:144-147` | `workspace.rs:315` | Same | New tab / welcome. | Pass (closing tabs returned toward the repository list) |
+| W22 | Back to repositories | `RepoView.swift:163-165` | `workspace.rs:315` | Same | New tab / welcome. The control now lives on the per-tab action bar under the tabs. | Pass (closing tabs returned toward the repository list) |
 
 ## 2. Menus, toolbar, shortcuts
 
-The GPUI window menu bar is File / Edit / View / Repository / Window / Help, matching the macOS Commands in `LeviathanApp.swift`. Repository holds the same items, dividers, disabled states, and dynamic Undo/Redo labels. Shortcuts are shown in the menus with ⌘→Ctrl, ⌥→Alt, and ⇧→Shift, and those shortcuts run the same actions.
+macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chrome order is in-window menu bar, then tabs, then the per-tab toolbar. The GPUI window menu bar is File / Edit / View / Repository / Window / Help, matching the macOS Commands in `LeviathanApp.swift`. Repository holds the same items, dividers, disabled states, and dynamic Undo/Redo labels. Shortcuts are shown in the menus with ⌘→Ctrl, ⌥→Alt, and ⇧→Shift, and those shortcuts run the same actions.
 
 | ID | Capability | macOS | GPUI | Status | Notes | Manual (Linux) |
 | --- | --- | --- | --- | --- | --- | --- |
-| M01 | Undo / redo Git action | `LeviathanApp.swift:110-115`; `RepoView.swift:149-154` | `menus.rs` Repository menu; `history.rs`; `repo.rs` | Same | Menu label is `Undo <last action>` or `Undo Git Action`, and Redo follows the same pattern. Disabled when there is nothing to undo or redo. | Pass |
+| M01 | Undo / redo Git action | `LeviathanApp.swift:110-115`; `RepoView.swift:176-181` | `menus.rs` Repository menu; `history.rs`; `repo.rs` | Same | Menu label is `Undo <last action>` or `Undo Git Action`, and Redo follows the same pattern. Disabled when there is nothing to undo or redo. | Pass |
 | M02 | Show reflog | `LeviathanApp.swift:116-117` | `menus.rs:940`; `history.rs:337-342` | Same |  | Pass (reflog screen opened) |
 | M03 | Refresh | `LeviathanApp.swift:119` | `repo.rs:395`; `history.rs:184` | Same |  | Pass (refresh reloaded the fixture) |
-| M04 | Fetch all | `LeviathanApp.swift:121`; `RepoView.swift:155-156` | `history.rs:185`; `repo.rs:401` | Same | Closed in the GPUI parity change. | Pass |
-| M05 | Pull with merge / ff-only / rebase | `RepoView.swift:157-164` | `history.rs`; `menus.rs` pull menu | Same | Toolbar Pull runs merge; the chevron lists merge, fast-forward only, and rebase. | Pass (pull merge completed on main) |
-| M06 | Push | `RepoView.swift:165-172` | `history.rs:172-180`; `menus.rs:961-968` | Same |  | Pass (push updated the bare remote to push me) |
-| M07 | Force push with lease | `RepoView.swift:167` | `menus.rs:966-967` | Same |  | Pass (force push with lease updated origin/main) |
-| M08 | Force push `--force` (skip lease) | `RepoView.swift:168,176-193` | — | Same | Closed in the GPUI parity change. | Pass (skip-lease force push reported the remote up to date) |
-| M09 | Push-rejected override UI | `RepoView.swift:173-197`; `RepoStore.swift:1089-1156` | — | Same | Closed in the GPUI parity change. | Not testable (needs a remote that rejects the push) |
-| M10 | New branch | `LeviathanApp.swift:125`; `RepoView.swift:199-200` | `history.rs:189`; `repo.rs:409` | Same | | Pass |
+| M04 | Fetch all | `LeviathanApp.swift:121`; `RepoView.swift:182-183` | `history.rs:185`; `repo.rs:401` | Same | Closed in the GPUI parity change. | Pass |
+| M05 | Pull with merge / ff-only / rebase | `RepoView.swift:184-191` | `history.rs`; `menus.rs` pull menu | Same | Toolbar Pull runs merge; the chevron lists merge, fast-forward only, and rebase. | Pass (pull merge completed on main) |
+| M06 | Push | `RepoView.swift:192-199` | `history.rs:172-180`; `menus.rs:961-968` | Same |  | Pass (push updated the bare remote to push me) |
+| M07 | Force push with lease | `RepoView.swift:194` | `menus.rs:966-967` | Same |  | Pass (force push with lease updated origin/main) |
+| M08 | Force push `--force` (skip lease) | `RepoView.swift:195,203-220` | — | Same | Closed in the GPUI parity change. | Pass (skip-lease force push reported the remote up to date) |
+| M09 | Push-rejected override UI | `RepoView.swift:200-224`; `RepoStore.swift:1089-1156` | — | Same | Closed in the GPUI parity change. | Not testable (needs a remote that rejects the push) |
+| M10 | New branch | `LeviathanApp.swift:125`; `RepoView.swift:226-227` | `history.rs:189`; `repo.rs:409` | Same | | Pass |
 | M11 | New worktree / prune | `LeviathanApp.swift:126-127` | `menus.rs:971-979`; `repo.rs:410` | Same |  | Pass (worktree add and remove changed the worktree list) |
-| M12 | Create pull request | `LeviathanApp.swift:128-129`; `RepoView.swift:212-216` | `tools.rs:150-157,545-550` | Same | Closed in the GPUI parity change. | Not testable (no GitHub or GitLab remote on this VM) |
+| M12 | Create pull request | `LeviathanApp.swift:128-129`; `RepoView.swift:239-243` | `tools.rs:150-157,545-550` | Same | Closed in the GPUI parity change. | Not testable (no GitHub or GitLab remote on this VM) |
 | M13 | Stash with message / include untracked | `LeviathanApp.swift:130`; `RepoStore.swift:1042-1052` | `tools.rs:160-163` | Same |  | Pass (stash save with a message appeared in git stash list) |
-| M14 | Quick stash from toolbar | `RepoView.swift:201-208` | `history.rs:190` | Same | Closed in the GPUI parity change. | Pass |
-| M15 | Pop latest stash | `LeviathanApp.swift:131`; `RepoView.swift:209-211` | — | Same | Closed in the GPUI parity change. | Pass |
+| M14 | Quick stash from toolbar | `RepoView.swift:228-235` | `history.rs:190` | Same | Closed in the GPUI parity change. | Pass |
+| M15 | Pop latest stash | `LeviathanApp.swift:131`; `RepoView.swift:236-238` | — | Same | Closed in the GPUI parity change. | Pass |
 | M16 | Stage all / unstage all | `LeviathanApp.swift:133-134` | `repo.rs:408,412` | Same | | Pass |
 | M17 | Show working changes | `LeviathanApp.swift:135` | `repo.rs:396` | Same |  | Pass (working-tree selection returned to the changes view) |
 | M18 | Focus commit message | `LeviathanApp.swift:136` | `repo.rs:413-416` | Same |  | Pass (commit used the message supplied to the composer) |
 | M19 | Filter sidebar | `LeviathanApp.swift:137` | `repo.rs:398-400` | Same |  | Pass (sidebar filter field was visible in the running app) |
 | M20 | Add submodule / track LFS from menu | `LeviathanApp.swift:139-140` | `menus.rs:945-946`; `tools.rs:518,534` | Same | Reached from Repository menu / tool screens. | Pass |
 | M21 | Commit ⌘↩ and Commit & Push ⇧⌘↩ | `InspectorView.swift:708,719` | `repo.rs:419-420` | Same | | Pass |
-| M22 | Search commits ⌘F | `RepoView.swift:226-247` | `history.rs:197-199`; `repo.rs:402-405` | Same | | Pass |
+| M22 | Search commits ⌘F | `RepoView.swift:255-275` | `history.rs:197-199`; `repo.rs:402-405` | Same | The action bar, including search, dims while a diff, blame, history, or merge view is open. | Pass |
 | M23 | Toggle sidebar | not a macOS shortcut | `repo.rs:417`; `history.rs:194` | GPUI-only |  | Pass (sidebar toggle hid and restored the sidebar) |
 | M24 | Jump to HEAD | not a macOS shortcut | `repo.rs:397`; `history.rs:188` | GPUI-only |  | Pass (inspect selected the HEAD commit) |
 | M25 | Keyboard shortcut help | — | `menus.rs:982-985`; `tools.rs:257-260` | GPUI-only |  | Pass (Help → Keyboard Shortcuts opened the sheet) |
@@ -120,7 +120,7 @@ The GPUI window menu bar is File / Edit / View / Repository / Window / Help, mat
 | S16 | Integrations note (gh/glab, no tokens) | `ExtrasViews.swift:457-460` | `settings.rs` | Same | Same Integrations section copy. | Pass (settings sheet opened) |
 | S17 | Graph columns: show/hide, reorder, resize, reset | `GraphView.swift:214-267,390-503` | `history.rs:768-883`; `menus.rs:895-927` | Same | | Not testable (column drag and resize need a pointer drag) |
 | S18 | Solo / hide / pin refs | `RepoStore.swift:403-432` | `menus.rs:56-77`; `history.rs:215-219` | Same | | Not testable (solo, hide, and pin were not clicked in the running graph) |
-| S19 | Graph filter banner / Show all | `RepoView.swift:308-330` | `history.rs:215-219` | Same | | Not testable (solo/hide banner depends on S18) |
+| S19 | Graph filter banner / Show all | `RepoView.swift:337-359` | `history.rs:215-219` | Same | | Not testable (solo/hide banner depends on S18) |
 
 ## 4. Sidebar and context menus
 
@@ -163,7 +163,7 @@ The GPUI window menu bar is File / Edit / View / Repository / Window / Help, mat
 | G10 | HEAD pill: pull modes, push, force push, set upstream | `GraphView.swift:1253-1266` | `menus.rs:289-328` | Same | Closed in the GPUI parity change. | Pass (pull and push ran from the app) |
 | G11 | Non-HEAD pill menu (checkout, merge, rebase, worktree, rewrite, PR, patch, rename, delete, pin, tags) | `GraphView.swift:1268-1363` | `menus.rs:289-558` | Same |  | Pass (checkout, merge, rename, and delete ran) |
 | G12 | Detached worktree pill: open, reveal, remove | `GraphView.swift:1025-1029` | `worktree_menus.rs` | Same |  | Not testable (no detached worktree pill in this fixture) |
-| G13 | Search results banner / clear | `RepoView.swift:291-305` | `history.rs:936-941` | Same | | Pass |
+| G13 | Search results banner / clear | `RepoView.swift:320-334` | `history.rs:936-941` | Same | | Pass |
 | G14 | Load more commits | `GraphView.swift:346-358` | `history.rs:954-955` | Same | See S07/S08 for settings. | Pass (load more raised the commit limit) |
 
 ## 6. Working tree, staging, commit, diffs
@@ -203,7 +203,7 @@ The GPUI window menu bar is File / Edit / View / Repository / Window / Help, mat
 | R03 | Interactive rebase: reorder, pick/reword/squash/fixup/drop | `RebaseSheet.swift:20-123` | `editors.rs:228-305` | Same | GPUI also offers `edit`. | Pass (interactive rebase plan screen opened) |
 | R04 | Cherry-pick and revert ± no-commit | `RepoStore.swift:969-974` | menus | Same |  | Pass (cherry-pick and revert changed history) |
 | R05 | Soft / mixed / hard reset | `RepoStore.swift:975-980` | menus | Same |  | Pass (soft, mixed, and hard reset moved HEAD) |
-| R06 | In-progress banner, abort, continue | `RepoView.swift:269-288` | `repo.rs:553-564` | Same | Closed in the GPUI parity change. | Pass (merge abort cleared the conflict) |
+| R06 | In-progress banner, abort, continue | `RepoView.swift:298-317` | `repo.rs:553-564` | Same | Closed in the GPUI parity change. | Pass (merge abort cleared the conflict) |
 | R07 | 3-way merge editor: sides, both, edit, preview, reset, navigate, save | `MergeEditorView.swift:36-225` | `editors.rs:66-225` | Same |  | Pass (merge editor opened for conflict.txt) |
 | R08 | Merge editor: open external, reload | `MergeEditorView.swift:147-159` | — | Same | Closed in the GPUI parity change. | Not testable (needs an external merge tool) |
 | R09 | Save with unresolved markers asks first | `MergeEditorView.swift:636-649` | blocks save | Same | Closed in the GPUI parity follow-up. | Not testable (unresolved-marker save confirmation was not clicked) |
@@ -224,7 +224,7 @@ The GPUI window menu bar is File / Edit / View / Repository / Window / Help, mat
 | R24 | Undo journal | `RepoStore.swift:628-650` | `actions.rs:246-253` | Same | | Pass |
 | R25 | Auto-fetch timer | `RepoStore.swift:229-242` | `repo.rs:199-211` | Same |  | Not testable (auto-fetch interval was not waited out) |
 | R26 | File watching including common git dir | `RepoStore.swift:1372-1403` | `repo.rs:214-248` | Same | | Pass |
-| R27 | Refresh when app becomes active | `RepoView.swift:106-108` | file watcher only | Same | Closed in the GPUI parity follow-up. | Pass (refresh after an external checkout was observed earlier) |
+| R27 | Refresh when app becomes active | `RepoView.swift:110-112` | file watcher only | Same | Closed in the GPUI parity follow-up. | Pass (refresh after an external checkout was observed earlier) |
 
 ## 8. Reflog
 
@@ -245,12 +245,12 @@ The GPUI window menu bar is File / Edit / View / Repository / Window / Help, mat
 
 | ID | Capability | macOS | GPUI | Status | Notes | Manual (Linux) |
 | --- | --- | --- | --- | --- | --- | --- |
-| D01 | Drag branch onto branch: merge / ff / rebase / compare | `SidebarView.swift:566-573`; `RepoView.swift:81-105` | `history.rs:380-386` | Same |  | Not testable (branch drag-and-drop cannot be synthesized reliably) |
+| D01 | Drag branch onto branch: merge / ff / rebase / compare | `SidebarView.swift:566-573`; `RepoView.swift:85-109` | `history.rs:380-386` | Same |  | Not testable (branch drag-and-drop cannot be synthesized reliably) |
 | D02 | Drag local branch onto remote: push | `SidebarView.swift:494-498` | `history.rs:242-248` | Same |  | Not testable (branch drag-and-drop cannot be synthesized reliably) |
 | D03 | Drag graph columns / rebase steps | `GraphView.swift:443-450`; `RebaseSheet.swift:69` | `history.rs:864-868`; `editors.rs:288-297` | Same |  | Not testable (column and rebase-step drag cannot be synthesized reliably) |
-| D04 | Toast / success notice | `RepoView.swift:333-350` | `repo.rs:582-590` | Same | GPUI toast also offers Copy. | Pass |
-| D05 | Git error with copy | `RepoView.swift:44-49` | toast Copy | Same |  | Pass (a failed merge reported a notice) |
-| D06 | Destructive confirmations | `RepoView.swift:50-53` | `actions.rs:138-171` | Same | | Pass |
+| D04 | Toast / success notice | `RepoView.swift:362-379` | `repo.rs:582-590` | Same | GPUI toast also offers Copy. | Pass |
+| D05 | Git error with copy | `RepoView.swift:48-53` | toast Copy | Same |  | Pass (a failed merge reported a notice) |
+| D06 | Destructive confirmations | `RepoView.swift:54-57` | `actions.rs:138-171` | Same | | Pass |
 | D07 | Reveal / open file / copy / open URL | `RepoStore.swift:1314,1363-1368` | `menus.rs:35-54` | Same |  | Not testable (reveal and open URL need a file manager or browser) |
 | A01 | About screen | system About panel | `workspace.rs` About sheet, `Built by Rico & Sander` | Same | Covered by merged PR #7. | Pass |
 | A02 | Check for updates | `LeviathanApp.swift:61-74` Sparkle | Help → Check for Updates, Velopack | Same | Covered by merged PR #7. Debug builds report that the app is not a Velopack install. | Pass |

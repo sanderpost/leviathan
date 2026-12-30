@@ -3,41 +3,45 @@ import SwiftUI
 struct RepoView: View {
     @Bindable var store: RepoStore
     @FocusState private var searchFocused: Bool
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @Environment(\.appColors) private var colors
     let isOpening: Bool
     let close: () -> Void
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(store: store)
-                .id(store.path)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
-        } detail: {
-            VStack(spacing: 0) {
-                if let st = store.status, st.state != "clean" { OperationBanner(store: store, state: st.state) }
-                if store.center != .reflog && store.hasGraphFilter {
-                    GraphFilterBanner(solo: store.soloRefs.count, hidden: store.hiddenRefs.count) { store.clearGraphFilters() }
-                }
-                if store.center != .reflog, let ids = store.searchIDs { SearchBanner(count: ids.count) { store.search = ""; store.searchIDs = nil } }
-                HSplitView {
-                    CenterView(store: store)
-                        .id(store.path)
-                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isOpening ? 0 : 1)
-                        .overlay {
-                            if isOpening {
-                                ProgressView("Opening \(store.name)…").controlSize(.small)
+        VStack(spacing: 0) {
+            actionBar
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                SidebarView(store: store)
+                    .id(store.path)
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+            } detail: {
+                VStack(spacing: 0) {
+                    if let st = store.status, st.state != "clean" { OperationBanner(store: store, state: st.state) }
+                    if store.center != .reflog && store.hasGraphFilter {
+                        GraphFilterBanner(solo: store.soloRefs.count, hidden: store.hiddenRefs.count) { store.clearGraphFilters() }
+                    }
+                    if store.center != .reflog, let ids = store.searchIDs { SearchBanner(count: ids.count) { store.search = ""; store.searchIDs = nil } }
+                    HSplitView {
+                        CenterView(store: store)
+                            .id(store.path)
+                            .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(isOpening ? 0 : 1)
+                            .overlay {
+                                if isOpening {
+                                    ProgressView("Opening \(store.name)…").controlSize(.small)
+                                }
                             }
-                        }
-                        .layoutPriority(1)
-                    InspectorView(store: store)
-                        .id(store.path)
-                        .frame(minWidth: 300, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
+                            .layoutPriority(1)
+                        InspectorView(store: store)
+                            .id(store.path)
+                            .frame(minWidth: 300, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
+                    }
                 }
             }
         }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
-        .toolbar { toolbar }
         .disabled(isOpening)
         .onChange(of: store.search) { _, new in if new.isEmpty { store.searchIDs = nil } }
         .overlay(alignment: .bottom) { ToastView(store: store) }
@@ -139,123 +143,148 @@ struct RepoView: View {
         return parts.joined(separator: "  ")
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button(action: close) { Label("Repositories", systemImage: "square.grid.2x2") }
-                .help("Back to repositories")
+    private var fileViewOpen: Bool {
+        switch store.center {
+        case .diff, .blame, .history, .merge: true
+        case .graph, .reflog: false
         }
-        ToolbarItemGroup(placement: .principal) {
-            Button { store.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                .help(store.undoLabel.map { "Undo \($0) (⌥⌘Z)" } ?? "Nothing to undo")
-                .disabled(!store.canUndo)
-            Button { store.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                .help(store.redoLabel.map { "Redo \($0) (⇧⌥⌘Z)" } ?? "Nothing to redo")
-                .disabled(!store.canRedo)
-            Button { store.fetch() } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
-                .help("Fetch all remotes")
-            Menu {
-                Button("Pull (merge if needed)") { store.pull("merge") }
-                Button("Pull (fast-forward only)") { store.pull("ff-only") }
-                Button("Pull (rebase)") { store.pull("rebase") }
-            } label: {
-                Label(store.status.map { $0.behind > 0 ? "Pull \($0.behind)" : "Pull" } ?? "Pull", systemImage: "arrow.down.circle")
-            } primaryAction: { store.pull() }
-                .help("Pull")
-            Menu {
-                Button("Push") { store.push() }
-                Button("Force Push (with lease)") { store.push(force: true) }
-                Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
-            } label: {
-                Label(store.status.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up.circle")
-            } primaryAction: { store.push() }
-                .help("Push")
-            if store.showForcePushOverride {
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
                 Button {
-                    if store.pushRejectedStaleLease {
-                        store.push(force: true, skipLease: true)
-                    } else {
-                        store.push(force: true, skipConfirm: true)
-                    }
+                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                        Text(store.pushRejectedStaleLease ? "Force Push (--force)" : "Force Push")
-                            .fontWeight(.semibold)
-                    }
+                    Label("Toggle sidebar", systemImage: "sidebar.left")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(store.pushRejectedStaleLease ? Palette.removed : Palette.modified)
-                .help(store.pushRejectedReason ?? "Push was rejected — click to force push (--force-with-lease)")
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .contextMenu {
-                    Button("Force Push (with lease)") { store.push(force: true, skipConfirm: true) }
-                    Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
-                    Divider()
-                    Button("Pull Instead") { store.pull() }
-                    Button("Dismiss") { store.clearPushRejected() }
+                .labelStyle(.iconOnly)
+                .help("Toggle sidebar")
+                Button(action: close) { Label("Repositories", systemImage: "square.grid.2x2") }
+                    .labelStyle(.iconOnly)
+                    .help("Back to repositories")
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(store.name).font(.headline).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .frame(minWidth: 80, maxWidth: 220, alignment: .leading)
+                Spacer(minLength: 0)
             }
-            Button { store.newBranch() } label: { Label("Branch", systemImage: "arrow.triangle.branch") }
-                .help("Create a branch at HEAD")
-            Menu {
-                Button("Stash with message…") { store.stash() }
-                Button("Pop latest stash") { store.popLatest() }.disabled(store.refs?.stashes.isEmpty ?? true)
-            } label: {
-                Label("Stash", systemImage: "tray.and.arrow.down")
-            } primaryAction: { store.quickStash() }
-                .help("Stash all changes")
-                .disabled(store.status?.isDirty != true && store.refs?.stashes.isEmpty != false)
-            Button { store.popLatest() } label: { Label("Pop", systemImage: "tray.and.arrow.up") }
-                .help("Pop the latest stash")
-                .disabled(store.refs?.stashes.isEmpty ?? true)
-            if let forge = store.forge, forge.provider != nil {
-                Button { store.showCreatePR = true } label: { Label(forge.noun, systemImage: "arrow.triangle.pull") }
-                    .help(forge.authenticated == true ? "Create a \(forge.noun.lowercased()) for \(store.status?.branch ?? "this branch")" : "Sign in with \(forge.cli ?? "gh") auth login to create \(forge.noun.lowercased())s")
-                    .disabled(forge.authenticated != true || store.status?.branch == nil)
-            }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            if store.busy {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-        }
-        ToolbarItem(placement: .primaryAction) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             HStack(spacing: 8) {
-                Button { searchFocused = true } label: {
-                    Label("Search commits", systemImage: "magnifyingglass")
-                }
-                .keyboardShortcut("f")
-                .help("Search commits (⌘F)")
-                TextField("Search commits, authors, SHAs", text: $store.search)
-                    .textFieldStyle(.plain)
-                    .frame(minWidth: 140, idealWidth: 230, maxWidth: 260)
-                    .focused($searchFocused)
-                    .onSubmit { store.runSearch() }
-                    .onExitCommand { store.search = ""; searchFocused = false }
-                if !store.search.isEmpty {
-                    Button { store.search = "" } label: {
-                        Label("Clear search", systemImage: "xmark.circle.fill")
+                Button { store.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                    .help(store.undoLabel.map { "Undo \($0) (⌥⌘Z)" } ?? "Nothing to undo")
+                    .disabled(!store.canUndo)
+                Button { store.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                    .help(store.redoLabel.map { "Redo \($0) (⇧⌥⌘Z)" } ?? "Nothing to redo")
+                    .disabled(!store.canRedo)
+                Button { store.fetch() } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
+                    .help("Fetch all remotes")
+                Menu {
+                    Button("Pull (merge if needed)") { store.pull("merge") }
+                    Button("Pull (fast-forward only)") { store.pull("ff-only") }
+                    Button("Pull (rebase)") { store.pull("rebase") }
+                } label: {
+                    Label(store.status.map { $0.behind > 0 ? "Pull \($0.behind)" : "Pull" } ?? "Pull", systemImage: "arrow.down.circle")
+                } primaryAction: { store.pull() }
+                    .help("Pull")
+                Menu {
+                    Button("Push") { store.push() }
+                    Button("Force Push (with lease)") { store.push(force: true) }
+                    Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
+                } label: {
+                    Label(store.status.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up.circle")
+                } primaryAction: { store.push() }
+                    .help("Push")
+                if store.showForcePushOverride {
+                    Button {
+                        if store.pushRejectedStaleLease {
+                            store.push(force: true, skipLease: true)
+                        } else {
+                            store.push(force: true, skipConfirm: true)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text(store.pushRejectedStaleLease ? "Force Push (--force)" : "Force Push")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.pushRejectedStaleLease ? Palette.removed : Palette.modified)
+                    .help(store.pushRejectedReason ?? "Push was rejected — click to force push (--force-with-lease)")
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .contextMenu {
+                        Button("Force Push (with lease)") { store.push(force: true, skipConfirm: true) }
+                        Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
+                        Divider()
+                        Button("Pull Instead") { store.pull() }
+                        Button("Dismiss") { store.clearPushRejected() }
                     }
                 }
+                Button { store.newBranch() } label: { Label("Branch", systemImage: "arrow.triangle.branch") }
+                    .help("Create a branch at HEAD")
+                Menu {
+                    Button("Stash with message…") { store.stash() }
+                    Button("Pop latest stash") { store.popLatest() }.disabled(store.refs?.stashes.isEmpty ?? true)
+                } label: {
+                    Label("Stash", systemImage: "tray.and.arrow.down")
+                } primaryAction: { store.quickStash() }
+                    .help("Stash all changes")
+                    .disabled(store.status?.isDirty != true && store.refs?.stashes.isEmpty != false)
+                Button { store.popLatest() } label: { Label("Pop", systemImage: "tray.and.arrow.up") }
+                    .help("Pop the latest stash")
+                    .disabled(store.refs?.stashes.isEmpty ?? true)
+                if let forge = store.forge, forge.provider != nil {
+                    Button { store.showCreatePR = true } label: { Label(forge.noun, systemImage: "arrow.triangle.pull") }
+                        .help(forge.authenticated == true ? "Create a \(forge.noun.lowercased()) for \(store.status?.branch ?? "this branch")" : "Sign in with \(forge.cli ?? "gh") auth login to create \(forge.noun.lowercased())s")
+                        .disabled(forge.authenticated != true || store.status?.branch == nil)
+                }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .padding(.horizontal, 6)
-        }
-        if #available(macOS 26.0, *) {
-            ToolbarItem(placement: .primaryAction) {
+            .fixedSize()
+
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if store.busy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(store.busyLabel + "…").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button { searchFocused = true } label: {
+                        Label("Search commits", systemImage: "magnifyingglass")
+                    }
+                    .keyboardShortcut("f")
+                    .help("Search commits (⌘F)")
+                    TextField("Search commits, authors, SHAs", text: $store.search)
+                        .textFieldStyle(.plain)
+                        .frame(minWidth: 140, idealWidth: 230, maxWidth: 260)
+                        .focused($searchFocused)
+                        .onSubmit { store.runSearch() }
+                        .onExitCommand { store.search = ""; searchFocused = false }
+                    if !store.search.isEmpty {
+                        Button { store.search = "" } label: {
+                            Label("Clear search", systemImage: "xmark.circle.fill")
+                        }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 6)
                 settingsButton
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
             }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .primaryAction) { settingsButton }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .labelStyle(.titleAndIcon)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(colors.surface)
+        .overlay(alignment: .bottom) { Divider() }
+        .opacity(fileViewOpen ? 0.45 : 1)
     }
 
     private var settingsButton: some View {
