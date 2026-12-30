@@ -42,7 +42,7 @@ About and update checks are Same now that PR #7 is on `main`.
 | W01 | Main window, min 1080×660 | `app/Sources/Leviathan/LeviathanApp.swift:64-69,181` | `desktop/src/main.rs:38-52` | Same | | Pass |
 | W02 | Quit when last window closes | `LeviathanApp.swift:28` | `main.rs:33-37` | Same | | Pass (closing the last window quit the process) |
 | W03 | Settings surface | `LeviathanApp.swift:79`; `ExtrasViews.swift:321-465` | `settings.rs`; `workspace.rs` | Same | Separate **Leviathan Settings** window with the same grouped sections, opened with Ctrl+, and from Help / the toolbar. | Pass |
-| W04 | In-window repo tabs | `TabManager.swift:199-331` | `workspace.rs:292-337` | Same | | Pass |
+| W04 | In-window repo tabs | `TabManager.swift:199-331` | `workspace.rs` | Same | Window chrome order is in-window menu bar, then the tab strip, then the per-tab action toolbar. The active tab uses the same surface as the toolbar so the two read as one connected strip. | Pass |
 | W05 | New tab | `LeviathanApp.swift:89-90`; `TabManager.swift:90-97` | `workspace.rs:315,336` | Same | | Pass (opening a second repo added a tab) |
 | W06 | Close tab | `LeviathanApp.swift:94-98`; `TabManager.swift:117-134` | `workspace.rs:151-161,316` | Same | GPUI blocks close while a Git op is busy. | Pass (close-others left one tab) |
 | W07 | Previous / next tab, tab 1–9 | `LeviathanApp.swift:100-107` | `workspace.rs:320-325` | Same | | Pass (tab-select changed the active tab) |
@@ -64,13 +64,15 @@ About and update checks are Same now that PR #7 is on `main`.
 
 ## 2. Menus, toolbar, shortcuts
 
+The GPUI window menu bar is File / Edit / View / Repository / Window / Help, matching the macOS Commands in `LeviathanApp.swift`. Repository holds the same items, dividers, disabled states, and dynamic Undo/Redo labels. Shortcuts are shown in the menus with ⌘→Ctrl, ⌥→Alt, and ⇧→Shift, and those shortcuts run the same actions.
+
 | ID | Capability | macOS | GPUI | Status | Notes | Manual (Linux) |
 | --- | --- | --- | --- | --- | --- | --- |
-| M01 | Undo / redo Git action | `LeviathanApp.swift:110-115`; `RepoView.swift:149-154` | `history.rs:182-183`; `repo.rs:422` | Same | | Pass |
+| M01 | Undo / redo Git action | `LeviathanApp.swift:110-115`; `RepoView.swift:149-154` | `menus.rs` Repository menu; `history.rs`; `repo.rs` | Same | Menu label is `Undo <last action>` or `Undo Git Action`, and Redo follows the same pattern. Disabled when there is nothing to undo or redo. | Pass |
 | M02 | Show reflog | `LeviathanApp.swift:116-117` | `menus.rs:940`; `history.rs:337-342` | Same |  | Pass (reflog screen opened) |
 | M03 | Refresh | `LeviathanApp.swift:119` | `repo.rs:395`; `history.rs:184` | Same |  | Pass (refresh reloaded the fixture) |
 | M04 | Fetch all | `LeviathanApp.swift:121`; `RepoView.swift:155-156` | `history.rs:185`; `repo.rs:401` | Same | Closed in the GPUI parity change. | Pass |
-| M05 | Pull with merge / ff-only / rebase | `RepoView.swift:157-164` | `history.rs:167-171`; `tools.rs:253-256` | Same |  | Pass (pull merge completed on main) |
+| M05 | Pull with merge / ff-only / rebase | `RepoView.swift:157-164` | `history.rs`; `menus.rs` pull menu | Same | Toolbar Pull runs merge; the chevron lists merge, fast-forward only, and rebase. | Pass (pull merge completed on main) |
 | M06 | Push | `RepoView.swift:165-172` | `history.rs:172-180`; `menus.rs:961-968` | Same |  | Pass (push updated the bare remote to push me) |
 | M07 | Force push with lease | `RepoView.swift:167` | `menus.rs:966-967` | Same |  | Pass (force push with lease updated origin/main) |
 | M08 | Force push `--force` (skip lease) | `RepoView.swift:168,176-193` | — | Same | Closed in the GPUI parity change. | Pass (skip-lease force push reported the remote up to date) |
@@ -169,7 +171,7 @@ About and update checks are Same now that PR #7 is on `main`.
 | ID | Capability | macOS | GPUI | Status | Notes | Manual (Linux) |
 | --- | --- | --- | --- | --- | --- | --- |
 | C01 | Discard all | `InspectorView.swift:138-150` | `changes.rs:440-441` | Same |  | Pass (discard all removed the untracked file) |
-| C02 | Path / tree + sort | `InspectorView.swift:158-181` | `changes.rs:444-447` | Same |  | Pass (changes list rendered path and tree controls) |
+| C02 | Path / tree + sort | `InspectorView.swift:158-181` | `changes.rs` | Same | Path and Tree are a segmented control with list icons. The choice is remembered. | Pass (changes list rendered path and tree controls) |
 | C03 | Conflicts: ours / theirs / resolved, merge editor | `InspectorView.swift:184-207` | `changes.rs:393-401` | Same |  | Pass (conflict take resolved conflict.txt) |
 | C04 | Stage all / unstage all in inspector | `InspectorView.swift:212-246` | `changes.rs:349-350` | Same |  | Pass (stage all and unstage all changed the index) |
 | C05 | File stage / unstage / discard, open diff | `InspectorView.swift:430-441,541-573` | `changes.rs:386-407` | Same |  | Pass (file stage, unstage, and discard changed git status) |
@@ -187,7 +189,7 @@ About and update checks are Same now that PR #7 is on `main`.
 | C17 | Blame heatmap, jump to commit | `InsightViews.swift:4-21` | `tools.rs:434-459` | Same |  | Pass (blame screen opened for README.md) |
 | C18 | File history + diff per revision | `InsightViews.swift:84-112` | `tools.rs:461-486` | Same |  | Pass (file history screen opened for README.md) |
 | C19 | History context: show in graph, copy SHA | `InsightViews.swift:102-105` | click opens revision diff | Same | Closed in the GPUI parity follow-up. | Not testable (history-row context menu was not clicked) |
-| C20 | Commit detail: parents, files, cherry-pick, revert, branch, more | `InspectorView.swift:806-993` | `changes.rs:452-493` | Same |  | Pass (commit inspect opened the commit selection) |
+| C20 | Commit detail: parents, files, cherry-pick, revert, branch, more | `InspectorView.swift:806-993` | `changes.rs`; `menus.rs` | Same | More opens a dropdown with Check Out (detached), Create Tag…, Reset Soft/Mixed/Hard…, Copy SHA, and Copy Message. Extra rewrite actions stay on the graph row menu. Commit files use the same Path/Tree control and Expand All. | Pass (commit inspect opened the commit selection) |
 | C21 | Commit file context: blame, history, open, copy | `InspectorView.swift:949-954` | `menus.rs:877-893` | Same |  | Not testable (commit-file context menu was not clicked) |
 | C22 | Compare panel, swap base/target, file diffs | `InspectorView.swift:730-801` | `changes.rs:495-501` | Same | Closed in the GPUI parity change. | Pass (compare selection opened) |
 | C23 | Compare file context | `InspectorView.swift:787-791` | `menus.rs:877-893` | Same |  | Not testable (compare-file context menu was not clicked) |
@@ -280,7 +282,7 @@ These are useful and are left in place. The macOS app is unchanged.
 
 | Feature | Where |
 | --- | --- |
-| In-window Repository / Branch / Commit / Push / Worktrees / Help menus | `history.rs:137-155` |
+| In-window File / Edit / View / Repository / Window / Help menus | `workspace.rs`; `menus.rs` |
 | Toggle sidebar (⌘/Ctrl+J) | `repo.rs:417` |
 | Jump to HEAD (⌘/Ctrl+H) | `repo.rs:397` |
 | Keyboard shortcuts sheet | `tools.rs:257-260` |
@@ -289,7 +291,7 @@ These are useful and are left in place. The macOS app is unchanged.
 | `LEVIATHAN_VIEW` demo hook | `repo.rs:447-504` |
 | Interactive rebase `edit` action | `editors.rs` |
 | Confirm before undo / redo | `actions.rs:246-253` |
-| Apply Patch on the Repository menu | `menus.rs:941` |
+| Apply Patch from commit and graph menus | `menus.rs` |
 
 ## 12. Left for PR #7
 

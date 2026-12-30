@@ -291,6 +291,7 @@ pub const COMPACT_NODE: f32 = 3.5;
 pub const SIDEBAR_WIDTH: f32 = 250.;
 pub const INSPECTOR_WIDTH: f32 = 340.;
 pub const TAB_HEIGHT: f32 = 30.;
+pub const MENU_HEIGHT: f32 = 28.;
 pub const TOOLBAR_HEIGHT: f32 = 36.;
 pub const HEADER_HEIGHT: f32 = 24.;
 pub const PILL_HEIGHT: f32 = 20.;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{branch_tree, columns::{self, GraphCol}, pills::{append_detached_worktree_pills, group_pills, row_has_pills}};
-use gpui_component::menu::PopupMenu;
+use gpui_component::menu::DropdownMenu;
 use menus::with_menu;
 use tools::Menu;
 
@@ -134,26 +134,6 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
 }
 
 impl Repo {
-    pub(super) fn menu_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        use gpui_component::button::{Button, ButtonVariants};
-        use gpui_component::menu::DropdownMenu;
-        let item = |id: &'static str, title: &'static str, build: fn(&Repo, PopupMenu, Entity<Repo>) -> PopupMenu| {
-            let entity = cx.entity();
-            Button::new(id).label(title).ghost().compact().dropdown_menu(move |menu, _, cx| {
-                let repo = entity.clone();
-                build(repo.read(cx), menu, repo)
-            })
-        };
-        row().id("menu-bar").flex_none().h(px(28.)).px_2().gap_0p5().items_center()
-            .bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
-            .child(item("menu-repository", "Repository", |s, menu, repo| s.repository_menu(menu, repo)))
-            .child(item("menu-branch", "Branch", |s, menu, repo| s.branch_bar_menu(menu, repo)))
-            .child(item("menu-commit", "Commit", |s, menu, repo| s.commit_bar_menu(menu, repo)))
-            .child(item("menu-push", "Push", |s, menu, repo| s.push_menu(menu, repo)))
-            .child(item("menu-worktrees", "Worktrees", |s, menu, repo| s.worktrees_bar_menu(menu, repo)))
-            .child(item("menu-help", "Help", |s, menu, repo| s.help_menu(menu, repo)))
-    }
-
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let status = self.data.as_ref().map(|s| &s.status);
         let branch = status.map(|s| format!("{}   ↑{}  ↓{}", s.branch.as_deref().unwrap_or(
@@ -165,37 +145,62 @@ impl Repo {
         let undo_tip = undo_label.as_ref().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".into());
         let redo_tip = redo_label.as_ref().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".into());
         let pull_btn = if behind > 0 {
-            icon_text_button(cx, "tb-pull", "icons/arrow-down.svg", format!("Pull {behind}"), format!("Pull ({behind} behind)"), |s, w, _| { if !s.file_view_open() { s.menu(Menu::Pull, w); } })
+            icon_text_button(cx, "tb-pull", "icons/arrow-down.svg", format!("Pull {behind}"), format!("Pull ({behind} behind)"), |s, w, cx| { if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); } }).into_any_element()
         } else {
-            icon_button(cx, "tb-pull", "icons/arrow-down.svg", "Pull", |s, w, _| { if !s.file_view_open() { s.menu(Menu::Pull, w); } })
+            icon_button(cx, "tb-pull", "icons/arrow-down.svg", "Pull", |s, w, cx| { if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); } }).into_any_element()
         };
         let push_btn = if ahead > 0 {
-            icon_text_button(cx, "tb-push", "icons/arrow-up.svg", format!("Push {ahead}"), format!("Push ({ahead} ahead)"), |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } })
+            icon_text_button(cx, "tb-push", "icons/arrow-up.svg", format!("Push {ahead}"), format!("Push ({ahead} ahead)"), |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } }).into_any_element()
         } else {
-            icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } })
+            icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } }).into_any_element()
+        };
+        let pull_btn = {
+            let entity = cx.entity();
+            with_menu(div().child(pull_btn), move |menu, _, cx| entity.read(cx).pull_menu(menu, entity.clone()))
         };
         let push_btn = {
             let entity = cx.entity();
-            with_menu(push_btn, move |menu, _, cx| entity.read(cx).push_menu(menu, entity.clone()))
+            with_menu(div().child(push_btn), move |menu, _, cx| entity.read(cx).push_menu(menu, entity.clone()))
+        };
+        let pull_chevron = {
+            let entity = cx.entity();
+            toolbar_chevron("tb-pull-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
+                let repo = entity.clone();
+                entity.read(cx).pull_menu(menu, repo)
+            })
+        };
+        let push_chevron = {
+            let entity = cx.entity();
+            toolbar_chevron("tb-push-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
+                let repo = entity.clone();
+                entity.read(cx).push_menu(menu, repo)
+            })
+        };
+        let stash_chevron = {
+            let entity = cx.entity();
+            toolbar_chevron("tb-stash-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
+                let repo = entity.clone();
+                entity.read(cx).stash_bar_menu(menu, repo)
+            })
         };
         let dim = self.file_view_open();
-        let actions = row().flex_none().gap_0p5().when(dim, |s| s.opacity(0.35))
-            .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }).when(undo_label.is_none(), |s| s.opacity(0.35)))
-            .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }).when(redo_label.is_none(), |s| s.opacity(0.35)))
+        let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
+        let actions = row().flex_none().gap_0p5().items_center().when(dim, |s| s.opacity(0.35))
+            .child(icon_button_enabled(cx, "tb-undo", "icons/undo.svg", undo_tip, undo_label.is_some(), |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }))
+            .child(icon_button_enabled(cx, "tb-redo", "icons/redo.svg", redo_tip, redo_label.is_some(), |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }))
             .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
             .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
-            .child(pull_btn)
-            .child(push_btn)
+            .child(row().gap_0().child(pull_btn).child(pull_chevron))
+            .child(row().gap_0().child(push_btn).child(push_chevron))
             .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| { if !s.file_view_open() { s.jump_to_head(w, cx); } }))
             .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
-            .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| {
-                if !s.file_view_open() { s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx); }
-            }))
-            .child(icon_button(cx, "tb-stash-msg", "icons/inbox.svg", "Stash with message", |s, w, cx| { if !s.file_view_open() { s.stash(w, cx); } }))
-            .child(icon_button(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", |s, w, cx| {
-                if !s.file_view_open() && s.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty()) {
-                    s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
-                }
+            .child(row().gap_0()
+                .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| {
+                    if !s.file_view_open() { s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx); }
+                }))
+                .child(stash_chevron))
+            .child(icon_button_enabled(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", can_pop, |s, w, cx| {
+                if !s.file_view_open() { s.run("Pop stash", Git::StashPop { index: 0 }, w, cx); }
             }))
             .when(self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some(), |s| {
                 s.child(icon_button(cx, "tb-pr", "icons/git-pull-request.svg", "Create pull request", |s, w, cx| s.create_pr_form(w, cx)))
@@ -211,7 +216,7 @@ impl Repo {
                 .child(label(reason, MODIFIED()).text_xs().max_w(px(180.)))
             })
             .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| { if !s.file_view_open() { s.compare_form(w, cx); } }));
-        bar().id("toolbar")
+        bar().id("toolbar").bg(rgb(SURFACE()))
             .child(row().flex_1().justify_start().min_w_0()
                 .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
                 .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs())))
@@ -572,7 +577,11 @@ impl Repo {
         self.focus.focus(w);
         if let Some(i) = self.position() { self.graph_scroll.scroll_to_item(i, ScrollStrategy::Center); }
         self.read("Reading commit", w, cx, move |r| diff::commit_detail(r, &id),
-            |s, detail, _, _| s.selection = Selection::Commit(detail));
+            |s, detail, _, _| {
+                s.commit_expanded = crate::wip_tree::default_commit_expanded(&detail.files);
+                s.commit_tree_for = detail.id.clone();
+                s.selection = Selection::Commit(detail);
+            });
     }
 
     pub(super) fn compare(&mut self, from: String, to: String, w: &mut Window, cx: &mut Context<Self>) {

@@ -7,8 +7,17 @@ use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 /// Context-menu `on_click` does not fire on Linux. See
 /// https://github.com/longbridge/gpui-kit/issues/3134
 /// Activate on mouse-down, and keep the item handler so Enter still works.
-pub(super) fn click_item(
+pub(crate) fn click_item(
     label: impl Into<SharedString>,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
+) -> PopupMenuItem {
+    menu_item(label, None, false, handler)
+}
+
+pub(crate) fn menu_item(
+    label: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+    disabled: bool,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> PopupMenuItem {
     let label = label.into();
@@ -17,25 +26,48 @@ pub(super) fn click_item(
     PopupMenuItem::element(move |_, _| {
         let mouse = mouse.clone();
         let rendered = rendered.clone();
-        div()
+        let mut item = div()
             .id(rendered.clone())
             .w_full()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .when(disabled, |s| s.opacity(0.4))
+            .when(!disabled, |s| s.cursor_pointer())
+            .child(rendered.clone());
+        if let Some(shortcut) = shortcut {
+            item = item.child(div().text_xs().text_color(rgb(DIM())).child(shortcut));
+        }
+        if !disabled {
+            item = item.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 mouse(&ClickEvent::default(), window, cx);
-            })
-            .child(rendered.clone())
+            });
+        }
+        item
     })
     .on_click(handler)
+    .disabled(disabled)
 }
 
-pub(super) fn act(
+pub(crate) fn act(
     repo: Entity<Repo>,
     label: impl Into<SharedString>,
     f: impl Fn(&mut Repo, &mut Window, &mut Context<Repo>) + Clone + 'static,
 ) -> PopupMenuItem {
-    click_item(label, move |_, w, cx| {
+    act_item(repo, label, None, false, f)
+}
+
+pub(crate) fn act_item(
+    repo: Entity<Repo>,
+    label: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+    disabled: bool,
+    f: impl Fn(&mut Repo, &mut Window, &mut Context<Repo>) + Clone + 'static,
+) -> PopupMenuItem {
+    menu_item(label, shortcut, disabled, move |_, w, cx| {
+        if disabled { return; }
         let handle = w.window_handle();
         let f = f.clone();
         let repo = repo.clone();
@@ -52,7 +84,7 @@ pub(super) fn act(
     })
 }
 
-pub(super) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
+pub(crate) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
     click_item(label, move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
@@ -488,8 +520,20 @@ impl MenuModel {
         }
         {
             let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Cherry-pick (No Commit)", move |s, w, cx| {
+                s.run("Cherry-pick", Git::CherryPick { id: commit.clone(), no_commit: true }, w, cx);
+            }));
+        }
+        {
+            let commit = commit.clone();
             menu = menu.item(act(repo.clone(), "Revert Commit", move |s, w, cx| {
                 s.run("Revert", Git::Revert { id: commit.clone(), no_commit: false }, w, cx);
+            }));
+        }
+        {
+            let commit = commit.clone();
+            menu = menu.item(act(repo.clone(), "Revert (No Commit)", move |s, w, cx| {
+                s.run("Revert", Git::Revert { id: commit.clone(), no_commit: true }, w, cx);
             }));
         }
         if parents <= 1 {
@@ -991,15 +1035,89 @@ impl Repo {
         self.selected_id.clone().unwrap_or_else(|| "HEAD".into())
     }
 
-    pub(super) fn repository_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
-        menu.min_w(px(240.))
-            .item(act(repo.clone(), "Show Reflog…", |s, w, cx| s.reflog("HEAD".into(), w, cx)))
-            .item(act(repo.clone(), "Apply Patch…", |s, w, cx| s.apply_patch(w, cx)))
-            .item(act(repo.clone(), "Discard All Changes…", |s, w, cx| s.reset_worktree(w, cx)))
+    pub(crate) fn repository_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        let undo = self.journal.as_ref().and_then(|j| j.undo_label()).map(|l| format!("Undo {l}")).unwrap_or_else(|| "Undo Git Action".into());
+        let redo = self.journal.as_ref().and_then(|j| j.redo_label()).map(|l| format!("Redo {l}")).unwrap_or_else(|| "Redo Git Action".into());
+        let can_undo = self.journal.as_ref().and_then(|j| j.undo_label()).is_some();
+        let can_redo = self.journal.as_ref().and_then(|j| j.redo_label()).is_some();
+        let can_pr = self.forge.as_ref().and_then(|f| f.authenticated) == Some(true);
+        let can_lfs = self.data.as_ref().and_then(|d| d.lfs.as_ref()).is_some_and(|l| l.installed);
+        let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
+        menu.min_w(px(280.))
+            .item(act_item(repo.clone(), undo, Some("Ctrl+Alt+Z"), !can_undo, |s, w, cx| s.undo(false, w, cx)))
+            .item(act_item(repo.clone(), redo, Some("Ctrl+Alt+Shift+Z"), !can_redo, |s, w, cx| s.undo(true, w, cx)))
+            .item(act_item(repo.clone(), "Show Reflog…", None, false, |s, w, cx| s.reflog("HEAD".into(), w, cx)))
             .separator()
-            .item(act(repo.clone(), "Pull / merge requests", |s, w, cx| s.open_requests(w, cx)))
-            .item(act(repo.clone(), "Submodules", |s, w, cx| s.open_modules(w, cx)))
-            .item(act(repo, "Git LFS", |s, w, cx| s.open_lfs(w, cx)))
+            .item(act_item(repo.clone(), "Refresh", Some("Ctrl+R"), false, |s, w, cx| s.refresh(w, cx)))
+            .separator()
+            .item(act_item(repo.clone(), "Fetch All", Some("Ctrl+Shift+F"), false, |s, w, cx| {
+                s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx);
+            }))
+            .item(act_item(repo.clone(), "Pull", Some("Ctrl+Shift+P"), false, |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx);
+            }))
+            .item(act_item(repo.clone(), "Push", Some("Ctrl+Shift+U"), false, |s, w, cx| {
+                s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx);
+            }))
+            .separator()
+            .item(act_item(repo.clone(), "New Branch…", Some("Ctrl+Shift+B"), false, |s, w, cx| s.new_branch("HEAD", w, cx)))
+            .item(act_item(repo.clone(), "New Worktree…", Some("Ctrl+Alt+W"), false, |s, w, cx| s.add_tree(w, cx)))
+            .item(act_item(repo.clone(), "Prune Stale Worktrees", None, false, |s, w, cx| {
+                s.run("Prune", Git::WorktreePrune { dry_run: false }, w, cx);
+            }))
+            .item(act_item(repo.clone(), "Create Pull Request…", None, !can_pr, |s, w, cx| s.create_pr_form(w, cx)))
+            .item(act_item(repo.clone(), "Stash…", Some("Ctrl+Shift+S"), false, |s, w, cx| s.stash(w, cx)))
+            .item(act_item(repo.clone(), "Pop Latest Stash", None, !can_pop, |s, w, cx| {
+                s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+            }))
+            .separator()
+            .item(act_item(repo.clone(), "Stage All", Some("Ctrl+Shift+A"), false, |s, w, cx| {
+                s.run("Stage all", Git::StageAll, w, cx);
+            }))
+            .item(act_item(repo.clone(), "Unstage All", Some("Ctrl+Alt+U"), false, |s, w, cx| {
+                s.run("Unstage all", Git::UnstageAll, w, cx);
+            }))
+            .item(act_item(repo.clone(), "Show Working Changes", Some("Ctrl+0"), false, |s, w, _| s.changes(w)))
+            .item(act_item(repo.clone(), "Focus Commit Message", Some("Ctrl+Shift+M"), false, |s, w, cx| {
+                s.changes(w);
+                s.summary.update(cx, |state, cx| state.focus(w, cx));
+            }))
+            .item(act_item(repo.clone(), "Filter Sidebar", Some("Ctrl+Alt+F"), false, |s, w, cx| {
+                s.sidebar = true;
+                s.sidebar_filter.update(cx, |state, cx| state.focus(w, cx));
+            }))
+            .separator()
+            .item(act_item(repo.clone(), "Add Submodule…", None, false, |s, w, cx| {
+                s.form("Add Submodule", &[("URL", ""), ("Path", "")], &["Add"],
+                    |v, _| Git::SubmoduleAdd { url: v[0].clone(), sub: v[1].clone() }, w, cx);
+            }))
+            .item(act_item(repo, "Track Files with Git LFS…", None, !can_lfs, |s, w, cx| {
+                s.form("Track Files with Git LFS", &[("Pattern", "")], &["Track"],
+                    |v, _| Git::LfsTrack { pattern: v[0].clone() }, w, cx);
+            }))
+    }
+
+    pub(crate) fn edit_menu(&self, menu: PopupMenu, _repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(menu_item("Cut", Some("Ctrl+X"), false, |_, w, cx| {
+                w.dispatch_action(Box::new(gpui_component::input::Cut), cx);
+            }))
+            .item(menu_item("Copy", Some("Ctrl+C"), false, |_, w, cx| {
+                w.dispatch_action(Box::new(gpui_component::input::Copy), cx);
+            }))
+            .item(menu_item("Paste", Some("Ctrl+V"), false, |_, w, cx| {
+                w.dispatch_action(Box::new(gpui_component::input::Paste), cx);
+            }))
+            .separator()
+            .item(menu_item("Select All", Some("Ctrl+A"), false, |_, w, cx| {
+                w.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+            }))
+    }
+
+    pub(crate) fn view_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act_item(repo.clone(), "Toggle Sidebar", Some("Ctrl+J"), false, |s, _, _| s.sidebar = !s.sidebar))
+            .item(act_item(repo, "Show Working Changes", Some("Ctrl+0"), false, |s, w, _| s.changes(w)))
     }
 
     pub(super) fn branch_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
@@ -1008,10 +1126,59 @@ impl Repo {
             .item(act(repo, "Create Tag…", |s, w, cx| s.new_tag("HEAD", w, cx)))
     }
 
+    pub(super) fn commit_more_menu(&self, menu: PopupMenu, id: String, message: String, repo: Entity<Self>) -> PopupMenu {
+        let checkout = id.clone();
+        let tag = id.clone();
+        let soft = id.clone();
+        let mixed = id.clone();
+        let hard = id.clone();
+        menu.min_w(px(200.))
+            .item(act(repo.clone(), "Check Out (detached)", move |s, w, cx| {
+                s.run("Checkout", Git::Checkout { target: checkout.clone(), remote: false, auto_stash: true }, w, cx);
+            }))
+            .item(act(repo.clone(), "Create Tag…", move |s, w, cx| s.new_tag(&tag, w, cx)))
+            .separator()
+            .item(act(repo.clone(), "Reset Soft", move |s, w, cx| {
+                s.run("Reset", Git::Reset { target: soft.clone(), mode: "soft".into() }, w, cx);
+            }))
+            .item(act(repo.clone(), "Reset Mixed", move |s, w, cx| {
+                s.run("Reset", Git::Reset { target: mixed.clone(), mode: "mixed".into() }, w, cx);
+            }))
+            .item(act(repo.clone(), "Reset Hard…", move |s, w, cx| {
+                s.run("Reset", Git::Reset { target: hard.clone(), mode: "hard".into() }, w, cx);
+            }))
+            .separator()
+            .item(copy_item("Copy SHA", id))
+            .item(copy_item("Copy Message", message))
+    }
+
+    pub(super) fn commit_options_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        let gpg = self.data.as_ref().and_then(|d| d.status.gpg_sign).unwrap_or(false);
+        menu.min_w(px(260.))
+            .item(act(repo.clone(), "Skip Git Hooks (--no-verify)", |s, _, _| s.no_verify = !s.no_verify).checked(self.no_verify))
+            .separator()
+            .item(act(repo.clone(), format!("Signing: Git Config Default ({})", if gpg { "On" } else { "Off" }), |s, _, _| s.sign = None).checked(self.sign.is_none()))
+            .item(act(repo.clone(), "Sign Commit (-S)", |s, _, _| s.sign = Some(true)).checked(self.sign == Some(true)))
+            .item(act(repo, "Do Not Sign (--no-gpg-sign)", |s, _, _| s.sign = Some(false)).checked(self.sign == Some(false)))
+    }
+
     pub(super) fn commit_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         let target = self.tag_target();
         menu.min_w(px(220.))
             .item(act(repo, "Create Tag…", move |s, w, cx| s.new_tag(&target, w, cx)))
+    }
+
+    pub(super) fn pull_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(240.))
+            .item(act(repo.clone(), "Pull (merge if needed)", |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx);
+            }))
+            .item(act(repo.clone(), "Pull (fast-forward only)", |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "ff-only".into() }, w, cx);
+            }))
+            .item(act(repo, "Pull (rebase)", |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "rebase".into() }, w, cx);
+            }))
     }
 
     pub(super) fn push_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
@@ -1027,6 +1194,16 @@ impl Repo {
             }))
     }
 
+    pub(super) fn stash_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo.clone(), "Stash with message…", |s, w, cx| s.stash(w, cx)))
+            .item(act(repo, "Pop latest stash", |s, w, cx| {
+                if s.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty()) {
+                    s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+                }
+            }))
+    }
+
     pub(super) fn worktrees_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         menu.min_w(px(220.))
             .item(act(repo.clone(), "Add Worktree…", |s, w, cx| s.add_tree(w, cx)))
@@ -1038,13 +1215,12 @@ impl Repo {
             }))
     }
 
-    pub(super) fn help_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+    pub(crate) fn help_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         menu.min_w(px(220.))
-            .item(act(repo.clone(), "Settings", |_, _, cx| cx.emit(crate::repo::OpenSettings)))
-            .item(act(repo.clone(), "Check for Updates…", |_, _, cx| cx.emit(crate::repo::CheckForUpdates)))
-            .item(act(repo.clone(), "About Leviathan", |_, _, cx| cx.emit(crate::repo::OpenAbout)))
+            .item(act(repo.clone(), "Keyboard Shortcuts", |s, w, _| s.menu(Menu::Help, w)))
             .separator()
-            .item(act(repo, "Keyboard Shortcuts", |s, w, _| s.menu(Menu::Help, w)))
+            .item(act(repo.clone(), "Check for Updates…", |_, _, cx| cx.emit(crate::repo::CheckForUpdates)))
+            .item(act(repo, "About Leviathan", |_, _, cx| cx.emit(crate::repo::OpenAbout)))
     }
 }
 

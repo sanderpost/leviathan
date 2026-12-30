@@ -82,6 +82,21 @@ impl Repo {
             "commit" => { self.set_message(rest, w, cx); self.commit(false, w, cx); "ok commit".into() }
             "run" => self.automation_run(rest, w, cx),
             "pref" => self.automation_pref(rest),
+            "view" => format!("ok wip_tree={} wip_sort_desc={} commit_tree={} amend={} no_verify={} sign={:?}",
+                self.wip_tree_mode as u8, self.wip_sort_desc as u8, self.commit_tree as u8,
+                self.amend as u8, self.no_verify as u8, self.sign),
+            "wip-view" => {
+                self.wip_tree_mode = rest != "path";
+                crate::prefs::update(|p| p.wip_tree_mode = self.wip_tree_mode);
+                cx.notify();
+                format!("ok wip_tree={}", self.wip_tree_mode as u8)
+            }
+            "commit-view" => {
+                self.commit_tree = rest == "tree";
+                crate::prefs::update(|p| p.commit_tree = self.commit_tree);
+                cx.notify();
+                format!("ok commit_tree={}", self.commit_tree as u8)
+            }
             _ => format!("err unknown {verb}"),
         }
     }

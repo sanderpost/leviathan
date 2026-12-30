@@ -20,6 +20,9 @@ pub struct Prefs {
     pub remember_tabs: bool,
     pub auto_updates: bool,
     pub last_update_check: u64,
+    pub wip_tree_mode: bool,
+    pub wip_sort_desc: bool,
+    pub commit_tree: bool,
 }
 
 impl Default for Prefs {
@@ -30,6 +33,7 @@ impl Default for Prefs {
             default_branch_name: String::new(), delete_orig: false, show_all_commits: false,
             initial_commits: 2000, lazy_load: true, remember_tabs: true,
             auto_updates: true, last_update_check: 0,
+            wip_tree_mode: true, wip_sort_desc: false, commit_tree: false,
         }
     }
 }
@@ -40,6 +44,7 @@ static PREFS: Mutex<Prefs> = Mutex::new(Prefs {
     default_branch_name: String::new(), delete_orig: false, show_all_commits: false,
     initial_commits: 2000, lazy_load: true, remember_tabs: true,
     auto_updates: true, last_update_check: 0,
+    wip_tree_mode: true, wip_sort_desc: false, commit_tree: false,
 });
 
 fn dir() -> Option<PathBuf> {
@@ -80,6 +85,9 @@ pub fn load() -> Prefs {
                 "remember_tabs" => prefs.remember_tabs = flag(v, true),
                 "auto_updates" => prefs.auto_updates = v.trim() != "0",
                 "last_update_check" => prefs.last_update_check = v.trim().parse().unwrap_or(0),
+                "wip_view_mode" => prefs.wip_tree_mode = v.trim() != "path",
+                "wip_sort_desc" => prefs.wip_sort_desc = flag(v, false),
+                "commit_file_layout" => prefs.commit_tree = v.trim() == "tree",
                 _ => {}
             }
         }
@@ -115,7 +123,7 @@ pub fn update(f: impl FnOnce(&mut Prefs)) {
     if let Some(dir) = dir() {
         let _ = fs::create_dir_all(&dir);
         let body = format!(
-            "theme={}\naccent={}\navatars={}\nhighlight={}\nauto_fetch={}\ncompact={}\nauto_prune={}\nauto_update_submodules={}\ndefault_branch={}\ndelete_orig={}\nshow_all_commits={}\ninitial_commits={}\nlazy_load={}\nremember_tabs={}\nauto_updates={}\nlast_update_check={}\n",
+            "theme={}\naccent={}\navatars={}\nhighlight={}\nauto_fetch={}\ncompact={}\nauto_prune={}\nauto_update_submodules={}\ndefault_branch={}\ndelete_orig={}\nshow_all_commits={}\ninitial_commits={}\nlazy_load={}\nremember_tabs={}\nauto_updates={}\nlast_update_check={}\nwip_view_mode={}\nwip_sort_desc={}\ncommit_file_layout={}\n",
             prefs.theme.id(),
             prefs.accent.id(),
             prefs.avatars as u8,
@@ -132,6 +140,9 @@ pub fn update(f: impl FnOnce(&mut Prefs)) {
             prefs.remember_tabs as u8,
             prefs.auto_updates as u8,
             prefs.last_update_check,
+            if prefs.wip_tree_mode { "tree" } else { "path" },
+            prefs.wip_sort_desc as u8,
+            if prefs.commit_tree { "tree" } else { "path" },
         );
         let _ = fs::write(dir.join("prefs"), body);
     }
