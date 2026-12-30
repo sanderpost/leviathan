@@ -416,7 +416,8 @@ impl Repo {
             }
             _ => {}
         }
-        div().absolute().inset_0().flex().items_center().justify_center()
+        div().id("sheet-overlay").absolute().inset_0().flex().items_center().justify_center()
+            .occlude()
             .bg(gpui::rgba(0x00000088))
             .child(card)
     }

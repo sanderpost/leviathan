@@ -169,7 +169,7 @@ impl Workspace {
             button(cx, if on { label_on } else { label_off }, move |_, _, _| prefs::update(f))
                 .when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
         };
-        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+        div().id("settings-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
             .child(col().id("settings-sheet").w(px(560.)).max_h(px(640.)).overflow_y_scroll().p_5().gap_3().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                 .child(plain("Settings", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                 .child(heading("GENERAL"))
@@ -303,7 +303,7 @@ impl Workspace {
     }
 
     fn about_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
-        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+        div().id("about-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
             .child(col().w(px(360.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                 .child(plain("Leviathan", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                 .child(plain(format!("Version {}", update::current_version()), DIM()).text_sm())
@@ -315,7 +315,7 @@ impl Workspace {
         if let Some(offer) = &self.update_offer {
             let notes = offer.notes.clone();
             let version = offer.version.clone();
-            return Some(div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            return Some(div().id("update-offer-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
                 .child(col().w(px(460.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                     .child(plain("Update available", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                     .child(plain(format!("Leviathan {version} is ready to install."), DIM()).text_sm())
@@ -331,7 +331,7 @@ impl Workspace {
                         })))));
         }
         self.update_status.as_ref().map(|status| {
-            div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
+            div().id("update-status-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
                 .child(col().w(px(420.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
                     .child(plain(status.clone(), TEXT()).text_sm())
                     .child(row().child(button(cx, "Close", |this, _, cx| { this.update_status = None; cx.notify(); }))))
