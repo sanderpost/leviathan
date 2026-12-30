@@ -1,5 +1,5 @@
 use super::*;
-use crate::{branch_tree, columns::{self, GraphCol}, pills::group_pills};
+use crate::{branch_tree, columns::{self, GraphCol}, pills::{append_detached_worktree_pills, group_pills, row_has_pills}};
 use gpui_component::menu::PopupMenu;
 use menus::with_menu;
 use tools::Menu;
@@ -580,7 +580,10 @@ impl Repo {
     }
 
     fn ref_pills(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Stateful<Div> {
-        let pills = group_pills(&r.refs);
+        let mut pills = group_pills(&r.refs);
+        if let Some(d) = &self.data {
+            append_detached_worktree_pills(&mut pills, &r.id, &d.trees);
+        }
         let color = lane(r.color);
         let expanded = self.hovered_refs.as_deref() == Some(r.id.as_str()) && pills.len() > 1;
         let row_id = r.id.clone();
@@ -610,7 +613,13 @@ impl Repo {
                 if i > 0 { stack = stack.child(div().h(px(1.)).w_full().bg(rgb(mix(PANEL(), color, 0.32)))); }
                 stack = stack.child(self.pill_view(pill, color, r.id.clone(), true, cx));
             }
-            wrap = wrap.child(deferred(anchored().anchor(Corner::TopLeft).child(stack)).with_priority(2));
+            let row_id = r.id.clone();
+            wrap = wrap.child(div().id(SharedString::from(format!("refs-stack:{}", r.id))).absolute().top_0().left_0().occlude()
+                .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                    if *hovered { s.hovered_refs = Some(row_id.clone()); }
+                    cx.notify();
+                }))
+                .child(stack));
         }
         wrap
     }
@@ -628,11 +637,17 @@ impl Repo {
         chip = chip.child(label(pill.display.clone(), TEXT()).text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
         if pill.local { chip = chip.child(icon("icons/laptop.svg", 9.5, TEXT())); }
         if pill.remote { chip = chip.child(icon("icons/cloud.svg", 9.5, RENAMED())); }
+        if pill.detached_worktree || pill.worktree_path.is_some() {
+            chip = chip.child(label("WT", RENAMED()).text_size(px(8.)).font_weight(FontWeight::BOLD));
+        }
+        let detached_path = pill.detached_worktree.then(|| pill.worktree_path.clone()).flatten();
         let chip = chip.on_click(cx.listener({
             let commit = commit.clone();
             move |s, e: &ClickEvent, w, cx| {
                 if e.click_count() > 1 {
-                    if let Some(b) = s.data.as_ref().and_then(|d| {
+                    if let Some(path) = detached_path.clone() {
+                        cx.emit(OpenTab(path));
+                    } else if let Some(b) = s.data.as_ref().and_then(|d| {
                         d.refs.local.iter().chain(d.refs.remote.iter()).find(|b| b.name == checkout_name || b.name.ends_with(&format!("/{checkout_name}"))).cloned()
                     }) {
                         s.checkout(&b, w, cx);
@@ -656,7 +671,7 @@ impl Repo {
             GraphCol::Graph => {
                 let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
                 let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
-                let connector = self.layout.show_refs && (!r.refs.is_empty());
+                let connector = self.layout.show_refs && self.data.as_ref().is_some_and(|d| row_has_pills(&r.refs, &r.id, &d.trees));
                 div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email, connector)).into_any_element()
             }
             GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().px_2().into_any_element(),
@@ -697,6 +712,7 @@ impl Repo {
                     linear_color_stop(lane_alpha(color, 0.08), 0.),
                     linear_color_stop(lane_alpha(color, 0.02), 1.),
                 )));
+            let entity = cx.entity();
             for col in self.layout.visible() {
                 let cell = self.column_cell(col, r, head, wip_into, cx);
                 if col == GraphCol::Refs {

@@ -1,5 +1,5 @@
 //! Graph ref-pill grouping: a local branch and its remote counterpart share one pill.
-use leviathan_core::graph::RefLabel;
+use leviathan_core::{graph::RefLabel, worktree::WorktreeInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphPill {
@@ -12,6 +12,8 @@ pub struct GraphPill {
     pub head: bool,
     pub current: bool,
     pub worktree_path: Option<String>,
+    pub detached_worktree: bool,
+    pub worktree_name: Option<String>,
 }
 
 impl GraphPill {
@@ -59,6 +61,8 @@ pub fn group_pills(refs: &[RefLabel]) -> Vec<GraphPill> {
             head: r.kind == "head",
             current: r.is_current,
             worktree_path: r.worktree_path.clone(),
+            detached_worktree: false,
+            worktree_name: None,
         };
         if r.kind == "remote" {
             pill.display = display;
@@ -66,6 +70,32 @@ pub fn group_pills(refs: &[RefLabel]) -> Vec<GraphPill> {
         out.push(pill);
     }
     out
+}
+
+/// Append a pill for each detached linked worktree whose HEAD is this commit.
+/// Matches macOS `RefPills`: skip the current worktree.
+pub fn append_detached_worktree_pills(pills: &mut Vec<GraphPill>, commit: &str, trees: &[WorktreeInfo]) {
+    for wt in trees {
+        if wt.detached && !wt.is_current && wt.head.as_deref() == Some(commit) {
+            pills.push(GraphPill {
+                name: wt.name.clone(),
+                display: wt.name.clone(),
+                local: false,
+                remote: false,
+                remote_name: None,
+                tag: false,
+                head: false,
+                current: false,
+                worktree_path: Some(wt.path.clone()),
+                detached_worktree: true,
+                worktree_name: Some(wt.name.clone()),
+            });
+        }
+    }
+}
+
+pub fn row_has_pills(refs: &[RefLabel], commit: &str, trees: &[WorktreeInfo]) -> bool {
+    !refs.is_empty() || trees.iter().any(|wt| wt.detached && !wt.is_current && wt.head.as_deref() == Some(commit))
 }
 
 #[cfg(test)]
@@ -96,5 +126,40 @@ mod tests {
         let pills = group_pills(&[label("origin/feature", "remote", false)]);
         assert_eq!(pills[0].display, "feature");
         assert!(pills[0].remote_only());
+    }
+
+    fn tree(name: &str, head: &str, detached: bool, current: bool) -> leviathan_core::worktree::WorktreeInfo {
+        leviathan_core::worktree::WorktreeInfo {
+            path: format!("/tmp/{name}"),
+            name: name.into(),
+            head: Some(head.into()),
+            branch: None,
+            branch_short: None,
+            detached,
+            bare: false,
+            is_main: false,
+            is_current: current,
+            locked: false,
+            lock_reason: None,
+            prunable: false,
+            prunable_reason: None,
+            main_path: "/tmp/repo".into(),
+        }
+    }
+
+    #[test]
+    fn detached_worktrees_append_pills_except_current() {
+        let mut pills = group_pills(&[label("main", "local", true)]);
+        append_detached_worktree_pills(&mut pills, "abc", &[
+            tree("det-wt", "abc", true, false),
+            tree("here", "abc", true, true),
+            tree("other", "def", true, false),
+        ]);
+        assert_eq!(pills.len(), 2);
+        assert!(pills[1].detached_worktree);
+        assert_eq!(pills[1].display, "det-wt");
+        assert_eq!(pills[1].worktree_path.as_deref(), Some("/tmp/det-wt"));
+        assert!(row_has_pills(&[], "abc", &[tree("det-wt", "abc", true, false)]));
+        assert!(!row_has_pills(&[], "abc", &[tree("here", "abc", true, true)]));
     }
 }

@@ -15,6 +15,7 @@ mod changes;
 mod history;
 mod menus;
 mod tools;
+mod worktree_menus;
 use changes::{Patch, Source};
 use tools::Screen;
 
