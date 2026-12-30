@@ -15,9 +15,13 @@ mod automation;
 mod changes;
 mod history;
 pub(crate) mod menus;
+mod notice;
 mod reflog;
 mod tools;
 mod worktree_menus;
+use notice::{
+    checkout_stash_toast, copy_toast, is_fetch_label, push_toast, success_toast_text, undo_toast, Feedback,
+};
 pub fn menus_reveal(path: &str) { menus::reveal(path.to_string()); }
 
 /// After a reload, keep a working-tree diff on the same side when that side still
@@ -113,7 +117,12 @@ pub struct Repo {
     refresh_pending: bool,
     request_id: u64,
     reading: Option<&'static str>,
-    notice: Option<(String, u32)>,
+    toast: Option<String>,
+    toast_id: u64,
+    error_alert: Option<String>,
+    error_focus: FocusHandle,
+    form_warning: Option<String>,
+    feedback: Feedback,
     _watcher: Option<notify::RecommendedWatcher>,
     filter: Filter,
     limit: usize,
@@ -196,7 +205,8 @@ impl Repo {
         let find = input(cx, w, "Find in diff", "", 1);
         let mut this = Self {
             journal: Some(Journal::new(info.path.clone())), journal_head: None,
-            info, focus: cx.focus_handle(), busy: None, notice: None, data: None,
+            info, focus: cx.focus_handle(), busy: None, toast: None, toast_id: 0, error_alert: None,
+            error_focus: cx.focus_handle(), form_warning: None, feedback: Feedback::User, data: None,
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
             filter: Filter::default(), limit: crate::prefs::graph_limit(crate::prefs::get().initial_commits), sidebar: true, compact: false, tree: true,
             sections: [true, true, true, true, true, true, true, false, false],
@@ -240,16 +250,22 @@ impl Repo {
             if window.window_handle() != handle { return; }
             let Some(repo) = repo.upgrade() else { return };
             repo.update(cx, |this, cx| {
-                if this.reset_confirm.is_none() && this.action_confirm.is_none() { return; }
+                if this.reset_confirm.is_none() && this.action_confirm.is_none() && this.error_alert.is_none() { return; }
                 if !matches!(event.keystroke.key.as_str(), "enter" | "escape") { return; }
                 this.reset_confirm = None;
                 this.action_confirm = None;
+                this.error_alert = None;
                 this.focus.focus(window);
                 cx.notify();
                 cx.stop_propagation();
             });
         }).detach();
         this
+    }
+
+    pub(super) fn fetch_background(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.feedback = Feedback::Background;
+        self.perform("Fetch".into(), actions::Operation::Run(Git::Fetch { remote: None, prune: crate::prefs::prune() }, false), None, w, cx);
     }
 
     fn auto_fetch(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -260,7 +276,7 @@ impl Repo {
                 if minutes == 0 { continue; }
                 if view.update_in(cx, |this, w, cx| {
                     if this.busy.is_none() {
-                        this.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx);
+                        this.fetch_background(w, cx);
                     }
                 }).is_err() { break; }
             }
@@ -289,7 +305,7 @@ impl Repo {
             let _ = view.update_in(cx, |this, _, cx| {
                 match watcher {
                     Ok(watcher) => this._watcher = Some(watcher),
-                    Err(e) => this.notice = Some((format!("Auto-refresh unavailable: {e}"), AMBER())),
+                    Err(e) => eprintln!("Auto-refresh unavailable: {e}"),
                 }
                 cx.notify();
             });
@@ -355,7 +371,7 @@ impl Repo {
                         this.apply_demo_view(w, cx);
                         this.sync_open_view(w, cx);
                     }
-                    Err(e) => this.notice = Some((e.0, RED())),
+                    Err(e) => this.show_error(e.0, w, cx),
                 }
                 if this.refresh_pending { this.refresh(w, cx); }
                 cx.notify();
@@ -419,7 +435,7 @@ impl Repo {
                 this.reading = None;
                 match result {
                     Ok(value) => apply(this, value, w, cx),
-                    Err(e) => this.notice = Some((e.0, RED())),
+                    Err(e) => this.show_error(e.0, w, cx),
                 }
                 cx.notify();
             });
@@ -427,8 +443,88 @@ impl Repo {
         cx.notify();
     }
 
+    pub(super) fn show_toast(&mut self, text: impl Into<String>, w: &Window, cx: &mut Context<Self>) {
+        let text = text.into();
+        if text.trim().is_empty() { return; }
+        self.toast = Some(text);
+        self.toast_id = self.toast_id.wrapping_add(1);
+        let id = self.toast_id;
+        cx.spawn_in(w, async move |view, cx| {
+            Timer::after(Duration::from_secs(4)).await;
+            let _ = view.update(cx, |this, cx| {
+                if this.toast_id == id {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn show_error(&mut self, text: impl Into<String>, _w: &Window, cx: &mut Context<Self>) {
+        let text = text.into();
+        if text.trim().is_empty() { return; }
+        self.toast = None;
+        self.error_alert = Some(text);
+        cx.notify();
+    }
+
+    pub(super) fn copy_text(&mut self, text: String, w: &Window, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.show_toast(copy_toast(&text), w, cx);
+    }
+
+    fn toast_overlay(&self, message: String, cx: &Context<Self>) -> impl IntoElement {
+        let id = self.toast_id;
+        div().id("toast-layer").absolute().bottom(px(18.)).left_0().right_0().flex().justify_center()
+            .child(row().id(("toast", id)).px(px(14.)).py(px(9.)).gap_2().rounded_full().shadow_lg()
+                .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).cursor_pointer()
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.toast = None;
+                    s.toast_id = s.toast_id.wrapping_add(1);
+                    cx.notify();
+                }))
+                .child(icon("icons/check.svg", 14., ADDED()))
+                .child(plain(message, TEXT()).text_sm().line_clamp(3).max_w(px(420.)))
+                .with_animation(("toast-in", id), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |el, delta| {
+                    el.opacity(delta).mb(px((1.0 - delta) * 10.))
+                }))
+    }
+
+    fn error_alert_overlay(&self, cx: &Context<Self>) -> impl IntoElement {
+        let message = self.error_alert.clone().unwrap_or_default();
+        let copy = message.clone();
+        div().id("git-error").absolute().inset_0().flex().items_center().justify_center()
+            .occlude()
+            .track_focus(&self.error_focus)
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.error_alert.is_some() && matches!(e.keystroke.key.as_str(), "escape" | "enter") {
+                    s.error_alert = None;
+                    s.focus.focus(w);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .bg(gpui::rgba(0x00000088))
+            .child(col().w(px(460.)).p_5().gap_3().rounded_lg()
+                .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(plain("Git reported a problem", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
+                .child(div().id("git-error-message").overflow_y_scroll().max_h(px(240.))
+                    .child(plain(message, DIM()).text_sm()))
+                .child(row().mt_2().gap_2().justify_end()
+                    .child(button(cx, "Copy Message", move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    }))
+                    .child(button(cx, "OK", |s, w, cx| {
+                        s.error_alert = None;
+                        s.focus.focus(w);
+                        cx.notify();
+                    }).bg(rgb(ACTIVE())).border_1().border_color(rgb(ACCENT())))))
+    }
+
     fn back(&mut self, w: &mut Window) {
         self.cancel_read();
+        self.form_warning = None;
         if !matches!(self.screen, Screen::Main) {
             self.screen = Screen::Main;
         } else if self.patch.take().is_none() {
@@ -539,11 +635,12 @@ impl Repo {
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let main = matches!(self.screen, Screen::Main);
-        if self.reset_confirm.is_some() || self.action_confirm.is_some() {
+        if self.reset_confirm.is_some() || self.action_confirm.is_some() || self.error_alert.is_some() {
             match k.key.as_str() {
                 "escape" | "enter" => {
                     self.reset_confirm = None;
                     self.action_confirm = None;
+                    self.error_alert = None;
                     self.focus.focus(w);
                 }
                 _ => return,
@@ -764,15 +861,11 @@ impl Render for Repo {
         if self.action_confirm.is_some() {
             root = root.child(self.action_confirm_overlay(cx));
         }
-        if let Some((message, color)) = &self.notice {
-            let full = message.clone();
-            root = root.child(div().absolute().bottom(px(36.)).right(px(16.)).max_w(px(420.))
-                .child(row().id("toast").px_3().py_2().gap_2().rounded_md().shadow_lg()
-                    .bg(rgb(PANEL())).border_1().border_color(rgb(LINE()))
-                    .child(div().id("message").overflow_y_scroll().max_h(px(88.))
-                        .flex_1().text_color(rgb(*color)).text_sm().child(full.clone()))
-                    .child(button(cx, "Copy", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))))
-                    .child(button(cx, "Dismiss", |s, _, _| s.notice = None))));
+        if let Some(toast) = self.toast.clone() {
+            root = root.child(self.toast_overlay(toast, cx));
+        }
+        if self.error_alert.is_some() {
+            root = root.child(self.error_alert_overlay(cx));
         }
         root.child(row().flex_none().bg(rgb(PANEL())).px_3().py_1().text_xs()
             .child(label(self.info.path.clone(), DIM()).flex_1())
@@ -782,12 +875,19 @@ impl Render for Repo {
 
 #[cfg(test)]
 mod tests {
-    use super::{kept_work_side, snapshot, Filter, Git};
+    use super::{kept_work_side, notice::success_toast_text, snapshot, Filter, Git};
     use leviathan_core::diff;
     use std::{fs, process::Command};
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         assert!(Command::new("git").current_dir(dir).args(args).status().unwrap().success());
+    }
+
+    #[test]
+    fn fetch_manual_or_auto_sets_no_toast() {
+        assert_eq!(success_toast_text("Fetch", "fetch complete"), None);
+        assert_eq!(success_toast_text("Fetch", ""), None);
+        assert_eq!(success_toast_text("fetch", "Already up to date."), None);
     }
 
     #[test]

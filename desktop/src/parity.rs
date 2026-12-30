@@ -63,6 +63,8 @@ mod tests {
         "Unreachable",
         "Add and open",
         "Save again to mark the file resolved anyway",
+        "Git reported a problem",
+        "Copy Message",
     ];
 
     #[test]

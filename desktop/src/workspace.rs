@@ -19,6 +19,7 @@ pub struct Workspace {
     focus: FocusHandle,
     opening: bool,
     error: Option<String>,
+    open_error: Option<String>,
     settings_window: Option<AnyWindowHandle>,
     switcher_open: bool,
     about_open: bool,
@@ -106,7 +107,7 @@ impl Workspace {
             path: input(cx, w, "Local repository or destination folder", "", 1),
             remote: input(cx, w, "HTTPS, SSH or local URL", "", 1),
             branch: input(cx, w, "Initial branch", "main", 1),
-            opening: false, error: None, settings_window: None, switcher_open: false,
+            opening: false, error: None, open_error: None, settings_window: None, switcher_open: false,
             about_open: false, update_status: None, update_offer: None, update_busy: false,
         };
         if prefs::get().auto_updates && update::due_for_check(prefs::get().last_update_check) {
@@ -347,6 +348,15 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_error_alert(&self, message: String, cx: &Context<Self>) -> impl IntoElement {
+        div().id("open-error").absolute().inset_0().flex().items_center().justify_center().occlude()
+            .bg(gpui::rgba(0x00000088))
+            .child(col().w(px(420.)).p_5().gap_3().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(plain("Could not open repository", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
+                .child(plain(message, DIM()).text_sm())
+                .child(row().justify_end().child(button(cx, "OK", |this, _, cx| { this.open_error = None; cx.notify(); }))))
+    }
+
     fn about_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
         div().id("about-overlay").absolute().inset_0().flex().items_center().justify_center().occlude().bg(gpui::rgba(0x00000088))
             .child(col().w(px(360.)).p_5().gap_2().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
@@ -399,6 +409,7 @@ impl Workspace {
         if self.opening { return; }
         self.opening = true;
         self.error = None;
+        self.open_error = None;
         let task = cx.background_executor().spawn(async move {
             paths.into_iter().map(Open::run).collect::<Vec<_>>()
         });
@@ -410,7 +421,7 @@ impl Workspace {
                 for result in results {
                     let info = match result {
                         Ok(info) => info,
-                        Err(err) => { this.error = Some(err.0); continue; }
+                        Err(err) => { this.open_error = Some(err.0); continue; }
                     };
                     this.recent.retain(|p| p != &info.path);
                     this.recent.insert(0, info.path.clone());
@@ -828,5 +839,6 @@ impl Render for Workspace {
             })
             .when(self.about_open, |s| s.child(self.about_sheet(cx)))
             .when_some(self.update_sheet(cx), |s, sheet| s.child(sheet))
+            .when_some(self.open_error.clone(), |s, message| s.child(self.open_error_alert(message, cx)))
     }
 }

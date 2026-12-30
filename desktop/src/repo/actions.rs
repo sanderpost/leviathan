@@ -133,11 +133,13 @@ pub(super) struct ActionConfirm {
     label: String,
     op: Operation,
     guard: Option<Guard>,
+    feedback: Feedback,
 }
 
 impl Repo {
     pub(super) fn confirm_pending(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pending) = self.action_confirm.take() else { return false };
+        self.feedback = pending.feedback;
         self.perform(pending.label, pending.op, pending.guard, w, cx);
         true
     }
@@ -193,6 +195,7 @@ fn confirmation(action: &Git) -> Option<String> {
 impl Repo {
     pub(super) fn push_branch(&mut self, branch: String, remote: String, w: &mut Window, cx: &mut Context<Self>) {
         let question = format!("Push {branch} to {remote} and set its upstream?");
+        self.feedback = Feedback::User;
         self.start("Push branch".into(), Operation::PushBranch(branch, remote), Some(question), w, cx);
     }
 
@@ -245,13 +248,20 @@ impl Repo {
                     }).bg(rgb(ACTIVE())).border_1().border_color(rgb(ACCENT())))
                     .child(button(cx, "Reset", |s, w, cx| {
                         s.reset_confirm = None;
+                        s.feedback = Feedback::User;
                         s.start("Discard all".into(), Operation::Run(Git::DiscardAll, false), None, w, cx);
                     }).text_color(rgb(REMOVED())))))
     }
 
     pub(super) fn run(&mut self, title: &str, action: Git, w: &mut Window, cx: &mut Context<Self>) {
         let question = confirmation(&action);
+        self.feedback = Feedback::User;
         self.start(title.into(), Operation::Run(action, false), question, w, cx);
+    }
+
+    pub(super) fn run_silent(&mut self, title: &str, action: Git, w: &mut Window, cx: &mut Context<Self>) {
+        self.feedback = Feedback::Silent;
+        self.start(title.into(), Operation::Run(action, false), None, w, cx);
     }
 
     pub(super) fn delete_tag_from_remotes(&mut self, name: String, remotes: Vec<String>, w: &mut Window, cx: &mut Context<Self>) {
@@ -269,14 +279,15 @@ impl Repo {
         let Some(name) = name else { return };
         let title = format!("{} {name}", if redo { "Redo" } else { "Undo" });
         let question = format!("{title}? This will change the current repository state.");
+        self.feedback = Feedback::User;
         self.start(title, if redo { Operation::Redo } else { Operation::Undo }, Some(question), w, cx);
     }
 
-    fn start(&mut self, label: String, op: Operation, question: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start(&mut self, label: String, op: Operation, question: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.action_confirm.is_some() { return; }
         let guard = Guard::capture(self, &op);
         if let Some(text) = question {
-            self.action_confirm = Some(ActionConfirm { message: text, label, op, guard });
+            self.action_confirm = Some(ActionConfirm { message: text, label, op, guard, feedback: self.feedback });
             self.confirm_focus.focus(w);
             cx.notify();
             return;
@@ -319,9 +330,23 @@ impl Repo {
         self.refresh_id += 1;
         self.loading = false;
         self.busy = Some(label.clone());
-        self.notice = None;
+        self.toast = None;
         let path = self.info.path.clone();
         let committed = matches!(op, Operation::Run(Git::Commit { .. }, _));
+        let undo = matches!(op, Operation::Undo);
+        let redo = matches!(op, Operation::Redo);
+        let fetching = matches!(&op, Operation::Run(Git::Fetch { .. }, _)) || is_fetch_label(&label);
+        let push_force = match &op {
+            Operation::Run(Git::Push { force, .. }, _) => Some(*force),
+            Operation::PushBranch(_, _) => Some(false),
+            _ => None,
+        };
+        let checkout_target = match &op {
+            Operation::Run(Git::Checkout { target, .. }, _) => Some(target.clone()),
+            _ => None,
+        };
+        let branch = self.data.as_ref().and_then(|d| d.status.branch.clone()).unwrap_or_default();
+        let feedback = self.feedback;
         let pushing = match &op {
             Operation::Run(Git::Push { force, skip_lease }, _) => Some((*force, *skip_lease)),
             _ => None,
@@ -364,28 +389,59 @@ impl Repo {
                             this.no_verify = false;
                             this.sign = None;
                         }
-                        this.notice = if let Some(error) = warning.or(out.stash_error) { Some((error, AMBER())) }
-                            else if !out.output.is_empty() { Some((out.output, GREEN())) }
-                            else { Some((format!("{label} complete"), GREEN())) };
+                        let had_warning = warning.is_some();
+                        if let Some(error) = warning {
+                            if is_push_rejected(&error) {
+                                this.push_stale_lease = error.to_lowercase().contains("stale info");
+                                this.push_rejected = Some(error);
+                                this.show_toast(if this.push_stale_lease {
+                                    "Force push lease stale — fetch or click Force Push (--force)"
+                                } else {
+                                    "Push rejected — click Force Push in the toolbar to override"
+                                }, w, cx);
+                            } else if matches!(feedback, Feedback::User) {
+                                this.show_error(error, w, cx);
+                            } else {
+                                eprintln!("{error}");
+                            }
+                        } else if matches!(feedback, Feedback::User) {
+                            if let Some(target) = checkout_target.as_deref() && out.stashed == Some(true) {
+                                this.show_toast(checkout_stash_toast(target, out.reapplied == Some(true)), w, cx);
+                            } else if let Some(error) = out.stash_error {
+                                this.show_toast(error, w, cx);
+                            } else if undo || redo {
+                                this.show_toast(undo_toast(redo, &label), w, cx);
+                            } else if let Some(force) = push_force {
+                                this.show_toast(push_toast(force, &branch), w, cx);
+                            } else if !fetching {
+                                if let Some(text) = success_toast_text(&label, &out.output) {
+                                    this.show_toast(text, w, cx);
+                                }
+                            }
+                        }
                         if let Some(url) = out.url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
                             cx.open_url(&url);
                         }
                         if this.focus.contains_focused(w, cx) { this.focus.focus(w); }
                         this.jump_head_pending = committed;
-                        this.push_rejected = None;
-                        this.push_stale_lease = false;
+                        if !had_warning {
+                            this.push_rejected = None;
+                            this.push_stale_lease = false;
+                        }
                     }
                     Err(e) => {
                         if let Some((force, skip_lease)) = pushing && is_push_rejected(&e.0) {
                             this.push_stale_lease = force && !skip_lease && e.0.to_lowercase().contains("stale info");
                             this.push_rejected = Some(e.0.clone());
-                            this.notice = Some((if this.push_stale_lease {
-                                "Force push lease stale — fetch or click Force Push (--force)".into()
+                            this.show_toast(if this.push_stale_lease {
+                                "Force push lease stale — fetch or click Force Push (--force)"
                             } else {
-                                "Push rejected — click Force Push in the toolbar to override".into()
-                            }, AMBER()));
+                                "Push rejected — click Force Push in the toolbar to override"
+                            }, w, cx);
+                        } else if matches!(feedback, Feedback::User) {
+                            this.show_error(e.0, w, cx);
                         } else {
-                            this.notice = Some((e.0, RED()));
+                            eprintln!("{e}", e = e.0);
                         }
                     }
                 }
@@ -410,7 +466,7 @@ impl Repo {
             if !has { return; }
             let _ = view.update_in(cx, |this, w, cx| {
                 if this.busy.is_none() {
-                    this.run("Update submodules", Git::SubmoduleUpdate { sub: None }, w, cx);
+                    this.run_silent("Update submodules", Git::SubmoduleUpdate { sub: None }, w, cx);
                 }
             });
         }).detach();
@@ -431,6 +487,7 @@ impl Repo {
             message: self.message(cx), amend: self.amend, no_verify: self.no_verify, sign: self.sign,
         };
         let question = confirmation(&action);
+        self.feedback = Feedback::User;
         self.start(if push { "Commit & push" } else { "Commit" }.into(), Operation::Run(action, push), question, w, cx);
     }
 }

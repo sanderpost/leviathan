@@ -222,7 +222,7 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | R22 | LFS track / untrack / pull / fetch / prune / install | `RepoStore.swift:1331-1337` | `tools.rs:527-543` | Same | | Pass |
 | R23 | Conflict take / mark resolved / save | `RepoStore.swift:1348-1358` | changes / editors | Same |  | Pass (taking ours resolved the conflict) |
 | R24 | Undo journal | `RepoStore.swift:628-650` | `actions.rs:246-253` | Same | | Pass |
-| R25 | Auto-fetch timer | `RepoStore.swift:229-242` | `repo.rs:199-211` | Same |  | Not testable (auto-fetch interval was not waited out) |
+| R25 | Auto-fetch timer | `RepoStore.swift:229-242` | `repo.rs` `fetch_background` | Same | Auto-fetch and its failures stay silent, matching macOS `try?`. | Not testable (auto-fetch interval was not waited out) |
 | R26 | File watching including common git dir | `RepoStore.swift:1372-1403` | `repo.rs:214-248` | Same | | Pass |
 | R27 | Refresh when app becomes active | `RepoView.swift:110-112` | file watcher only | Same | Closed in the GPUI parity follow-up. | Pass (refresh after an external checkout was observed earlier) |
 
@@ -248,8 +248,8 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | D01 | Drag branch onto branch: merge / ff / rebase / compare | `SidebarView.swift:566-573`; `RepoView.swift:85-109` | `history.rs:380-386` | Same |  | Not testable (branch drag-and-drop cannot be synthesized reliably) |
 | D02 | Drag local branch onto remote: push | `SidebarView.swift:494-498` | `history.rs:242-248` | Same |  | Not testable (branch drag-and-drop cannot be synthesized reliably) |
 | D03 | Drag graph columns / rebase steps | `GraphView.swift:443-450`; `RebaseSheet.swift:69` | `history.rs:864-868`; `editors.rs:288-297` | Same |  | Not testable (column and rebase-step drag cannot be synthesized reliably) |
-| D04 | Toast / success notice | `RepoView.swift:362-379` | `repo.rs:582-590` | Same | GPUI toast also offers Copy. | Pass |
-| D05 | Git error with copy | `RepoView.swift:48-53` | toast Copy | Same |  | Pass (a failed merge reported a notice) |
+| D04 | Toast / success notice | `RepoView.swift:362-379` | `repo.rs` toast overlay | Same | Bottom-centred capsule with a check icon, auto-hides after 4s, click to dismiss. Fetch (manual or auto) stays silent. | Pass |
+| D05 | Git error with copy | `RepoView.swift:48-53` | `repo.rs` error alert | Same | Modal **Git reported a problem** with Copy Message and OK. Auto-fetch errors are logged, matching macOS `try?`. | Pass |
 | D06 | Destructive confirmations | `RepoView.swift:54-57` | `actions.rs:138-171` | Same | | Pass |
 | D07 | Reveal / open file / copy / open URL | `RepoStore.swift:1314,1363-1368` | `menus.rs:35-54` | Same |  | Not testable (reveal and open URL need a file manager or browser) |
 | A01 | About screen | system About panel | `workspace.rs` About sheet, `Built by Rico & Sander` | Same | Covered by merged PR #7. | Pass |
@@ -287,7 +287,7 @@ These are useful and are left in place. The macOS app is unchanged.
 | Jump to HEAD (⌘/Ctrl+H) | `repo.rs:397` |
 | Keyboard shortcuts sheet | `tools.rs:257-260` |
 | Worktree prune preview (`dry_run`) | `menus.rs:974-976` |
-| Toast Copy button | `repo.rs:589` |
+| Fetch success toast | Fetch is silent on GPUI, including auto-fetch |
 | `LEVIATHAN_VIEW` demo hook | `repo.rs:447-504` |
 | Interactive rebase `edit` action | `editors.rs` |
 | Confirm before undo / redo | `actions.rs:246-253` |

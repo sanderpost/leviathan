@@ -84,10 +84,8 @@ pub(crate) fn act_item(
     })
 }
 
-pub(crate) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
-    click_item(label, move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
+pub(crate) fn copy_item(repo: Entity<Repo>, label: &'static str, text: String) -> PopupMenuItem {
+    act_item(repo, label, None, false, move |s, w, cx| s.copy_text(text.clone(), w, cx))
 }
 
 pub fn reveal(path: String) {
@@ -169,7 +167,7 @@ impl MenuModel {
 
     pub(super) fn commit_menu(&self, menu: PopupMenu, id: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let Some(row) = self.graph_row(&id) else {
-            return menu.item(copy_item("Copy SHA", id));
+            return menu.item(copy_item(repo.clone(), "Copy SHA", id));
         };
         if let Some(idx) = row.stash_index {
             if let Some(stash) = self.data.as_ref().and_then(|d| {
@@ -342,8 +340,8 @@ impl MenuModel {
         }
         menu = menu.item(act(repo.clone(), "Apply Patch…", |s, w, cx| s.apply_patch(w, cx)));
         menu = menu.separator();
-        menu = menu.item(copy_item("Copy SHA", id.clone()));
-        menu = menu.item(copy_item("Copy Message", summary));
+        menu = menu.item(copy_item(repo.clone(), "Copy SHA", id.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Message", summary));
         menu = menu.separator();
         {
             let id = id.clone();
@@ -366,7 +364,7 @@ impl MenuModel {
                 move |v, _| Git::StashBranch { name: v[0].clone(), index }, w, cx);
         }));
         menu = menu.separator();
-        menu = menu.item(copy_item("Copy Stash SHA", commit));
+        menu = menu.item(copy_item(repo.clone(), "Copy Stash SHA", commit));
         menu = menu.separator();
         menu.item(act(repo, "Drop Stash…", move |s, w, cx| s.run("Drop stash", Git::StashDrop { index }, w, cx)))
     }
@@ -611,9 +609,9 @@ impl MenuModel {
         }
 
         menu = menu.separator();
-        menu = menu.item(copy_item("Copy Branch Name", target.clone()));
-        menu = menu.item(copy_item("Copy Commit SHA", commit.clone()));
-        menu = menu.item(copy_item("Copy Commit Message", summary));
+        menu = menu.item(copy_item(repo.clone(), "Copy Branch Name", target.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Commit SHA", commit.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Commit Message", summary));
 
         if let Some(full_name) = local.as_ref().map(|b| b.full_name.clone()).or_else(|| remote.as_ref().map(|b| b.full_name.clone())) {
             menu = menu.separator();
@@ -782,7 +780,7 @@ impl MenuModel {
                 menu = menu.item(act(repo.clone(), format!("Create {noun}…"), |s, w, cx| s.create_pr_form(w, cx)));
             }
         }
-        menu = menu.item(copy_item("Copy Branch Name", b.name.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Branch Name", b.name.clone()));
         if !b.is_head {
             menu = menu.separator();
             let (next, removed) = if b.remote.is_none() {
@@ -855,7 +853,7 @@ impl MenuModel {
                 s.run("Push tag", Git::TagPush { name: name.clone(), remote: remote.clone() }, w, cx);
             }));
         }
-        menu = menu.item(copy_item("Copy Name", tag.name.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Name", tag.name.clone()));
         menu = menu.separator();
         {
             let name = tag.name.clone();
@@ -915,7 +913,7 @@ impl Repo {
             }));
         }
         if let Some(url) = remote.url.clone() {
-            menu = menu.item(copy_item("Copy URL", url));
+            menu = menu.item(copy_item(repo.clone(), "Copy URL", url));
         }
         menu = menu.separator();
         let name = remote.name.clone();
@@ -971,7 +969,7 @@ impl Repo {
             let abs = abs.clone();
             menu = menu.item(click_item("Reveal", move |_, _, _| reveal(abs.clone())));
         }
-        menu.item(copy_item("Copy Path", file.path))
+        menu.item(copy_item(repo.clone(), "Copy Path", file.path))
     }
 
     pub(super) fn commit_file_menu(&self, menu: PopupMenu, path: String, workdir: String, repo: Entity<Self>) -> PopupMenu {
@@ -989,7 +987,7 @@ impl Repo {
             let abs = abs.clone();
             menu = menu.item(click_item("Open File", move |_, _, _| open_path(abs.clone())));
         }
-        menu.item(copy_item("Copy Path", path))
+        menu.item(copy_item(repo.clone(), "Copy Path", path))
     }
 
     pub(super) fn column_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
@@ -1042,7 +1040,6 @@ impl Repo {
         let can_redo = self.journal.as_ref().and_then(|j| j.redo_label()).is_some();
         let can_pr = self.forge.as_ref().and_then(|f| f.authenticated) == Some(true);
         let can_lfs = self.data.as_ref().and_then(|d| d.lfs.as_ref()).is_some_and(|l| l.installed);
-        let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
         menu.min_w(px(280.))
             .item(act_item(repo.clone(), undo, Some("Ctrl+Alt+Z"), !can_undo, |s, w, cx| s.undo(false, w, cx)))
             .item(act_item(repo.clone(), redo, Some("Ctrl+Alt+Shift+Z"), !can_redo, |s, w, cx| s.undo(true, w, cx)))
@@ -1067,8 +1064,12 @@ impl Repo {
             }))
             .item(act_item(repo.clone(), "Create Pull Request…", None, !can_pr, |s, w, cx| s.create_pr_form(w, cx)))
             .item(act_item(repo.clone(), "Stash…", Some("Ctrl+Shift+S"), false, |s, w, cx| s.stash(w, cx)))
-            .item(act_item(repo.clone(), "Pop Latest Stash", None, !can_pop, |s, w, cx| {
-                s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+            .item(act_item(repo.clone(), "Pop Latest Stash", None, false, |s, w, cx| {
+                if s.data.as_ref().is_some_and(|d| d.refs.stashes.is_empty()) {
+                    s.show_toast("No stashes", w, cx);
+                } else {
+                    s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+                }
             }))
             .separator()
             .item(act_item(repo.clone(), "Stage All", Some("Ctrl+Shift+A"), false, |s, w, cx| {
@@ -1148,8 +1149,8 @@ impl Repo {
                 s.run("Reset", Git::Reset { target: hard.clone(), mode: "hard".into() }, w, cx);
             }))
             .separator()
-            .item(copy_item("Copy SHA", id))
-            .item(copy_item("Copy Message", message))
+            .item(copy_item(repo.clone(), "Copy SHA", id))
+            .item(copy_item(repo.clone(), "Copy Message", message))
     }
 
     pub(super) fn commit_options_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {

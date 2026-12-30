@@ -725,7 +725,7 @@ impl Repo {
                 let body = d.message.split_once('\n').map(|(_, b)| b.trim().to_string()).unwrap_or_default();
                 panel = panel.child(col().flex_none().p_3().gap_2()
                     .child(row().child(label("commit", DIM()).text_xs()).child(label(d.short_id.clone(), TEXT()).font_family(mono_font()).text_xs())
-                        .child(icon_button_sm(cx, "copy-sha", gpui_component::IconName::Copy.path(), "Copy full SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
+                        .child(icon_button_sm(cx, "copy-sha", gpui_component::IconName::Copy.path(), "Copy full SHA", move |s, w, cx| s.copy_text(copy.clone(), w, cx))))
                     .when(!d.parents.is_empty(), |s| {
                         let mut parents = row().child(label(if d.parents.len() > 1 { "parents" } else { "parent" }, DIM()).text_xs());
                         for p in &d.parents {
