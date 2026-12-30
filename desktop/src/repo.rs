@@ -16,6 +16,7 @@ mod history;
 mod menus;
 mod tools;
 mod worktree_menus;
+pub fn menus_reveal(path: &str) { menus::reveal(path.to_string()); }
 use changes::{Patch, Source};
 use tools::Screen;
 
@@ -136,6 +137,9 @@ pub struct Repo {
     amend: bool,
     no_verify: bool,
     sign: Option<bool>,
+    push_rejected: Option<String>,
+    push_stale_lease: bool,
+    reflog_limit: usize,
 }
 
 impl Repo {
@@ -156,7 +160,7 @@ impl Repo {
             journal: Some(Journal::new(info.path.clone())), journal_head: None,
             info, focus: cx.focus_handle(), busy: None, notice: None, data: None,
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
-            filter: Filter::default(), limit: 2000, sidebar: true, compact: false, tree: true,
+            filter: Filter::default(), limit: crate::prefs::graph_limit(crate::prefs::get().initial_commits), sidebar: true, compact: false, tree: true,
             sections: [true, true, true, true, true, true, true],
             search, sidebar_filter, results: None, requests: Default::default(), prs: vec![], forge: None,
             graph_scroll: UniformListScrollHandle::new(), selected_id: None,
@@ -170,6 +174,7 @@ impl Repo {
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
+            push_rejected: None, push_stale_lease: false, reflog_limit: 500,
         };
         let prefs = crate::prefs::get();
         this.highlight = prefs.highlight;
@@ -204,7 +209,7 @@ impl Repo {
                 if minutes == 0 { continue; }
                 if view.update_in(cx, |this, w, cx| {
                     if this.busy.is_none() {
-                        this.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx);
+                        this.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx);
                     }
                 }).is_err() { break; }
             }
@@ -255,7 +260,9 @@ impl Repo {
         let id = self.refresh_id;
         self.loading = true;
         self.refresh_pending = false;
-        let (path, limit, filter) = (self.info.path.clone(), self.limit, self.filter.clone());
+        let limit = crate::prefs::graph_limit(self.limit);
+        self.limit = if limit == 0 { self.limit } else { limit };
+        let (path, limit, filter) = (self.info.path.clone(), limit, self.filter.clone());
         let job = cx.background_executor().spawn(async move { snapshot(&path, limit, &filter) });
         cx.spawn_in(w, async move |view, cx| {
             let result = job.await;
@@ -398,7 +405,7 @@ impl Repo {
             (true, "f") if main && k.modifiers.alt => {
                 self.sidebar_filter.update(cx, |s, cx| s.focus(w, cx));
             }
-            (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx),
+            (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx),
             (true, "f") if main => {
                 self.patch = None;
                 self.search.update(cx, |s, cx| s.focus(w, cx));
@@ -560,8 +567,10 @@ impl Render for Repo {
                         format!("{} in progress: ready to continue", data.status.state)
                     }, TEXT()).flex_1().font_weight(FontWeight::SEMIBOLD))
                     .child(button(cx, "Abort", |s, w, cx| s.run("Abort", Git::OpAbort, w, cx)))
-                    .child(button(cx, "Continue", |s, w, cx| s.run("Continue", Git::OpContinue { delete_orig: false }, w, cx))
-                        .when(conflicts > 0, |s| s.opacity(0.45))));
+                    .child(button(cx, "Continue", |s, w, cx| {
+                        if s.data.as_ref().is_some_and(|d| !d.status.conflicted.is_empty()) { return; }
+                        s.run("Continue", Git::OpContinue { delete_orig: crate::prefs::delete_orig() }, w, cx);
+                    }).when(conflicts > 0, |s| s.opacity(0.45))));
             }
             let mut body = div().flex().flex_1().min_h_0();
             if self.sidebar { body = body.child(self.sidebar(cx)); }

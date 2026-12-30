@@ -16,6 +16,61 @@ pub enum ThemeKind {
     DarkHighContrast,
     Light,
     LightHighContrast,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    Lavender,
+    Emerald,
+    Amber,
+    Blue,
+    Monochrome,
+}
+
+impl Accent {
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "emerald" => Self::Emerald,
+            "amber" => Self::Amber,
+            "blue" => Self::Blue,
+            "monochrome" => Self::Monochrome,
+            _ => Self::Lavender,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Lavender => "lavender",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Blue => "blue",
+            Self::Monochrome => "monochrome",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Lavender => "Lavender",
+            Self::Emerald => "Emerald",
+            Self::Amber => "Amber",
+            Self::Blue => "Blue",
+            Self::Monochrome => "Monochrome",
+        }
+    }
+
+    pub const ALL: [Self; 5] = [Self::Lavender, Self::Emerald, Self::Amber, Self::Blue, Self::Monochrome];
+
+    fn colors(self, dark: bool) -> (u32, u32) {
+        let pair = match self {
+            Self::Lavender => (0x6d28d9, 0xc4b5fd),
+            Self::Emerald => (0x047052, 0x34d399),
+            Self::Amber => (0x92400e, 0xfbbf24),
+            Self::Blue => (0x1d4ed8, 0x60a5fa),
+            Self::Monochrome => (0x18181b, 0xf4f4f5),
+        };
+        if dark { (pair.1, pair.0) } else { (pair.0, pair.1) }
+    }
 }
 
 impl ThemeKind {
@@ -24,6 +79,7 @@ impl ThemeKind {
             "dark_hc" => Self::DarkHighContrast,
             "light" => Self::Light,
             "light_hc" => Self::LightHighContrast,
+            "system" => Self::System,
             _ => Self::Dark,
         }
     }
@@ -34,6 +90,7 @@ impl ThemeKind {
             Self::DarkHighContrast => "dark_hc",
             Self::Light => "light",
             Self::LightHighContrast => "light_hc",
+            Self::System => "system",
         }
     }
 
@@ -43,18 +100,49 @@ impl ThemeKind {
             Self::DarkHighContrast => "Dark - High Contrast",
             Self::Light => "Light",
             Self::LightHighContrast => "Light - High Contrast",
+            Self::System => "Sync with system",
         }
     }
 
+    pub fn resolved(self) -> Self {
+        if self != Self::System { return self; }
+        if system_prefers_dark() { Self::Dark } else { Self::Light }
+    }
+
     pub fn is_dark(self) -> bool {
-        matches!(self, Self::Dark | Self::DarkHighContrast)
+        matches!(self.resolved(), Self::Dark | Self::DarkHighContrast)
     }
 
     pub fn is_high_contrast(self) -> bool {
         matches!(self, Self::DarkHighContrast | Self::LightHighContrast)
     }
 
-    pub const ALL: [Self; 4] = [Self::Dark, Self::DarkHighContrast, Self::Light, Self::LightHighContrast];
+    pub const ALL: [Self; 5] = [Self::Dark, Self::DarkHighContrast, Self::Light, Self::LightHighContrast, Self::System];
+}
+
+fn system_prefers_dark() -> bool {
+    if let Ok(value) = std::env::var("LEVIATHAN_SYSTEM_THEME") {
+        return !value.eq_ignore_ascii_case("light");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = std::process::Command::new("reg").args([
+            "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme",
+        ]).output() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.contains("0x0") { return true; }
+            if text.contains("0x1") { return false; }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(output) = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).output() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.contains("prefer-light") { return false; }
+            if text.contains("prefer-dark") { return true; }
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -113,22 +201,45 @@ const LIGHT_HC: Tokens = Tokens {
 };
 
 static KIND: AtomicU8 = AtomicU8::new(0);
+static ACCENT_KIND: AtomicU8 = AtomicU8::new(0);
 
 fn tokens() -> Tokens {
-    match KIND.load(Ordering::Relaxed) {
+    let mut tokens = match KIND.load(Ordering::Relaxed) {
         1 => DARK_HC,
         2 => LIGHT,
         3 => LIGHT_HC,
         _ => DARK,
-    }
+    };
+    let accent = match ACCENT_KIND.load(Ordering::Relaxed) {
+        1 => Accent::Emerald,
+        2 => Accent::Amber,
+        3 => Accent::Blue,
+        4 => Accent::Monochrome,
+        _ => Accent::Lavender,
+    };
+    let (main, dim) = accent.colors(tokens.surface < 0x808080);
+    tokens.accent = main;
+    tokens.accent_dim = dim;
+    tokens
 }
 
 pub fn set_theme(kind: ThemeKind) {
-    KIND.store(match kind {
+    KIND.store(match kind.resolved() {
         ThemeKind::Dark => 0,
         ThemeKind::DarkHighContrast => 1,
         ThemeKind::Light => 2,
         ThemeKind::LightHighContrast => 3,
+        ThemeKind::System => 0,
+    }, Ordering::Relaxed);
+}
+
+pub fn set_accent(accent: Accent) {
+    ACCENT_KIND.store(match accent {
+        Accent::Lavender => 0,
+        Accent::Emerald => 1,
+        Accent::Amber => 2,
+        Accent::Blue => 3,
+        Accent::Monochrome => 4,
     }, Ordering::Relaxed);
 }
 

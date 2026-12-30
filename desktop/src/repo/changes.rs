@@ -231,7 +231,15 @@ impl Repo {
                 .child(label(format!("+{}", file.additions), ADDED()))
                 .child(label(format!("−{}", file.deletions), REMOVED())))
             .child(controls.child(button(cx, "Blame", move |s, w, cx| s.blame(path.clone(), w, cx)))
-                .child(button(cx, "History", move |s, w, cx| s.file_history(history.clone(), w, cx))))
+                .child(button(cx, "History", move |s, w, cx| s.file_history(history.clone(), w, cx)))
+                .when(matches!(patch.source, Source::Work(false)), |s| {
+                    let file = file.path.clone();
+                    s.child(button(cx, "Stage File", move |s, w, cx| s.run("Stage", Git::Stage { files: vec![file.clone()] }, w, cx)))
+                })
+                .when(matches!(patch.source, Source::Work(true)), |s| {
+                    let file = file.path.clone();
+                    s.child(button(cx, "Unstage File", move |s, w, cx| s.run("Unstage", Git::Unstage { files: vec![file.clone()] }, w, cx)))
+                }))
             .when(lfs, |s| s.child(label("Git LFS pointer", AMBER()).p_2()))
             .when(file.truncated, |s| s.child(label("Large diff truncated", AMBER()).p_2()))
             .when(patch.rows.is_empty(), |s| s.child(label(if file.binary { "Binary file" } else { "No text changes" }, DIM()).p_3()))
@@ -331,6 +339,15 @@ impl Repo {
         rows
     }
 
+    fn folder_paths(&self, prefix: &str, staged: bool) -> Vec<String> {
+        let Some(data) = &self.data else { return vec![] };
+        let files = if staged { &data.status.staged } else { &data.status.unstaged };
+        let prefix = format!("{prefix}/");
+        files.iter().filter(|f| f.path.starts_with(&prefix) || f.path == prefix.trim_end_matches('/'))
+            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
+            .collect()
+    }
+
     fn work_row(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let rows = self.wip_rows();
         let Some(row_data) = rows.get(i).cloned() else { return row().id(i).h(px(22.)).into_any_element(); };
@@ -353,13 +370,27 @@ impl Repo {
                 item.into_any_element()
             }
             WipRow::Folder { path, name, depth, expanded, file_count, staged } => {
-                row().id(SharedString::from(format!("dir:{staged}:{path}"))).h(px(22.)).w_full()
+                let files = self.folder_paths(&path, staged);
+                let stage_files = files.clone();
+                let discard_files = files.clone();
+                let mut folder = row().id(SharedString::from(format!("dir:{staged}:{path}"))).h(px(22.)).w_full()
                     .pl(px(12. + depth as f32 * 14.)).pr_2().gap_1().cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER())))
                     .child(label(if expanded { "▾" } else { "▸" }, DIM()).w(px(12.)))
                     .child(label(name, DIM()).text_xs().flex_1())
-                    .child(label(file_count.to_string(), MUTED()).text_xs())
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .child(label(file_count.to_string(), MUTED()).text_xs());
+                if staged {
+                    folder = folder.child(icon_button_sm(cx, SharedString::from(format!("unstage-dir:{path}")), gpui_component::IconName::Minus.path(), "Unstage folder", move |s, w, cx| {
+                        s.run("Unstage folder", Git::Unstage { files: stage_files.clone() }, w, cx);
+                    }));
+                } else {
+                    folder = folder.child(icon_button_sm(cx, SharedString::from(format!("stage-dir:{path}")), gpui_component::IconName::Plus.path(), "Stage folder", move |s, w, cx| {
+                        s.run("Stage folder", Git::Stage { files: stage_files.clone() }, w, cx);
+                    })).child(icon_button_sm(cx, SharedString::from(format!("discard-dir:{path}")), "icons/trash-2.svg", "Discard folder", move |s, w, cx| {
+                        s.run("Discard folder", Git::Discard { files: discard_files.clone() }, w, cx);
+                    }));
+                }
+                folder.on_click(cx.listener(move |s, _, _, cx| {
                         let slot = if staged { &mut s.collapsed_staged } else { &mut s.collapsed_unstaged };
                         let files = if staged { s.data.as_ref().map(|d| d.status.staged.as_slice()).unwrap_or(&[]) }
                             else { s.data.as_ref().map(|d| d.status.unstaged.as_slice()).unwrap_or(&[]) };
@@ -394,10 +425,10 @@ impl Repo {
                     let file = file.path.clone();
                     item = item.child(ghost_button(cx, "Ours", {
                         let file = file.clone();
-                        move |s, w, cx| s.run("Ours", Git::ConflictTake { file: file.clone(), side: "ours".into(), delete_orig: false }, w, cx)
+                        move |s, w, cx| s.run("Ours", Git::ConflictTake { file: file.clone(), side: "ours".into(), delete_orig: crate::prefs::delete_orig() }, w, cx)
                     })).child(ghost_button(cx, "Theirs", {
                         let file = file.clone();
-                        move |s, w, cx| s.run("Theirs", Git::ConflictTake { file: file.clone(), side: "theirs".into(), delete_orig: false }, w, cx)
+                        move |s, w, cx| s.run("Theirs", Git::ConflictTake { file: file.clone(), side: "theirs".into(), delete_orig: crate::prefs::delete_orig() }, w, cx)
                     })).child(ghost_button(cx, "Resolved", move |s, w, cx| s.run("Resolved", Git::Stage { files: vec![file.clone()] }, w, cx)));
                 } else if staged {
                     item = item.child(icon_button_sm(cx, ("unstage", i), gpui_component::IconName::Minus.path(), "Unstage file", move |s, w, cx| s.run("Unstage", Git::Unstage { files: files.clone() }, w, cx)));
@@ -495,7 +526,13 @@ impl Repo {
             Selection::Compare(d) => {
                 panel = panel.child(col().p_3().gap_1()
                     .child(label("Compare Revisions", TEXT()).font_weight(FontWeight::SEMIBOLD))
-                    .child(label(format!("{} → {}", d.from_short_id, d.to_short_id), ACCENT()).font_family(mono_font()))
+                    .child(row().gap_2()
+                        .child(label(format!("{} → {}", d.from_short_id, d.to_short_id), ACCENT()).font_family(mono_font()).flex_1())
+                        .child(button(cx, "Swap", {
+                            let from = d.to_id.clone();
+                            let to = d.from_id.clone();
+                            move |s, w, cx| s.compare(from.clone(), to.clone(), w, cx)
+                        })))
                     .child(label(d.from_summary.clone(), DIM()).text_xs())
                     .child(label(d.to_summary.clone(), TEXT()).text_xs()));
             }

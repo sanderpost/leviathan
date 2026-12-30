@@ -32,7 +32,7 @@ pub(super) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
     })
 }
 
-pub(super) fn reveal(path: String) {
+pub fn reveal(path: String) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").args(["-R", &path]).spawn();
     #[cfg(target_os = "windows")]
@@ -161,7 +161,7 @@ impl MenuModel {
             let name = r.name.clone();
             let merge = name.clone();
             menu = menu.item(act(repo.clone(), format!("Merge {name} into {current}"), move |s, w, cx| {
-                s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: false }, w, cx);
+                s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
             }));
             let merge_name = name.clone();
             let merge_repo = repo.clone();
@@ -170,7 +170,7 @@ impl MenuModel {
                 for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
                     let name = merge_name.clone();
                     menu = menu.item(act(merge_repo.clone(), title, move |s, w, cx| {
-                        s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                        s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
                     }));
                 }
                 menu
@@ -327,6 +327,9 @@ impl MenuModel {
             menu = menu.item(act(repo.clone(), format!("Force Push {target} (with lease)"), |s, w, cx| {
                 s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
             }));
+            menu = menu.item(act(repo.clone(), format!("Force Push {target} (--force)"), |s, w, cx| {
+                s.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx);
+            }));
             if let Some(local) = local.clone() {
                 let candidates = self.data.as_ref().map(|d| d.refs.remote.clone()).unwrap_or_default();
                 if !candidates.is_empty() {
@@ -368,7 +371,7 @@ impl MenuModel {
             menu = menu.separator();
             let merge = target.clone();
             menu = menu.item(act(repo.clone(), format!("Merge {target} into {current}"), move |s, w, cx| {
-                s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: false }, w, cx);
+                s.run("Merge", Git::Merge { target: merge.clone(), mode: "default".into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
             }));
             let merge_target = target.clone();
             let merge_repo = repo.clone();
@@ -377,7 +380,7 @@ impl MenuModel {
                 for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
                     let target = merge_target.clone();
                     menu = menu.item(act(merge_repo.clone(), title, move |s, w, cx| {
-                        s.run("Merge", Git::Merge { target: target.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                        s.run("Merge", Git::Merge { target: target.clone(), mode: mode.into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
                     }));
                 }
                 menu
@@ -571,7 +574,7 @@ impl MenuModel {
             menu = menu.separator();
             let name = b.name.clone();
             menu = menu.item(act(repo.clone(), format!("Merge {} into {current}", b.name), move |s, w, cx| {
-                s.run("Merge", Git::Merge { target: name.clone(), mode: "default".into(), delete_orig: false }, w, cx);
+                s.run("Merge", Git::Merge { target: name.clone(), mode: "default".into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
             }));
             menu = menu.submenu("Merge Options", window, cx, {
                 let name = b.name.clone();
@@ -580,7 +583,7 @@ impl MenuModel {
                     for (title, mode) in [("Fast-Forward Only (--ff-only)", "ff-only"), ("Create Merge Commit (--no-ff)", "no-ff"), ("Squash Merge (--squash)", "squash")] {
                         let name = name.clone();
                         menu = menu.item(act(repo.clone(), title, move |s, w, cx| {
-                            s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: false }, w, cx);
+                            s.run("Merge", Git::Merge { target: name.clone(), mode: mode.into(), delete_orig: crate::prefs::delete_orig() }, w, cx);
                         }));
                     }
                     menu
@@ -801,7 +804,7 @@ impl Repo {
         {
             let name = remote.name.clone();
             menu = menu.item(act(repo.clone(), format!("Fetch {}", remote.name), move |s, w, cx| {
-                s.run("Fetch", Git::Fetch { remote: Some(name.clone()), prune: true }, w, cx);
+                s.run("Fetch", Git::Fetch { remote: Some(name.clone()), prune: crate::prefs::prune() }, w, cx);
             }));
         }
         {
@@ -963,8 +966,11 @@ impl Repo {
             .item(act(repo.clone(), "Push", |s, w, cx| {
                 s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx);
             }))
-            .item(act(repo, "Force Push (with lease)", |s, w, cx| {
+            .item(act(repo.clone(), "Force Push (with lease)", |s, w, cx| {
                 s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
+            }))
+            .item(act(repo, "Force Push (--force)", |s, w, cx| {
+                s.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx);
             }))
     }
 
