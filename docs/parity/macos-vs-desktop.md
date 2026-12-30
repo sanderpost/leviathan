@@ -70,8 +70,8 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | --- | --- | --- | --- | --- | --- | --- |
 | M01 | Undo / redo Git action | `LeviathanApp.swift:110-115`; `RepoView.swift:176-181` | `menus.rs` Repository menu; `history.rs`; `repo.rs` | Same | Menu label is `Undo <last action>` or `Undo Git Action`, and Redo follows the same pattern. Disabled when there is nothing to undo or redo. | Pass |
 | M02 | Show reflog | `LeviathanApp.swift:116-117` | `menus.rs:940`; `history.rs:337-342` | Same |  | Pass (reflog screen opened) |
-| M03 | Refresh | `LeviathanApp.swift:119` | `repo.rs:395`; `history.rs:184` | Same |  | Pass (refresh reloaded the fixture) |
-| M04 | Fetch all | `LeviathanApp.swift:121`; `RepoView.swift:182-183` | `history.rs:185`; `repo.rs:401` | Same | Closed in the GPUI parity change. | Pass |
+| M03 | Refresh | `LeviathanApp.swift:119` | `repo.rs`; `menus.rs` Repository menu | Same | Refresh stays on the Repository menu and Ctrl+R. The action bar matches Swift and does not include a Refresh button. | Pass (refresh reloaded the fixture) |
+| M04 | Fetch all | `LeviathanApp.swift:121`; `RepoView.swift:182-183` | `history.rs`; `repo.rs` | Same | Action bar shows Fetch with its text label, matching Swift. | Pass |
 | M05 | Pull with merge / ff-only / rebase | `RepoView.swift:184-191` | `history.rs`; `menus.rs` pull menu | Same | Toolbar Pull runs merge; the chevron lists merge, fast-forward only, and rebase. | Pass (pull merge completed on main) |
 | M06 | Push | `RepoView.swift:192-199` | `history.rs:172-180`; `menus.rs:961-968` | Same |  | Pass (push updated the bare remote to push me) |
 | M07 | Force push with lease | `RepoView.swift:194` | `menus.rs:966-967` | Same |  | Pass (force push with lease updated origin/main) |
@@ -89,9 +89,9 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | M19 | Filter sidebar | `LeviathanApp.swift:137` | `repo.rs:398-400` | Same |  | Pass (sidebar filter field was visible in the running app) |
 | M20 | Add submodule / track LFS from menu | `LeviathanApp.swift:139-140` | `menus.rs:945-946`; `tools.rs:518,534` | Same | Reached from Repository menu / tool screens. | Pass |
 | M21 | Commit ⌘↩ and Commit & Push ⇧⌘↩ | `InspectorView.swift:708,719` | `repo.rs:419-420` | Same | | Pass |
-| M22 | Search commits ⌘F | `RepoView.swift:255-275` | `history.rs:197-199`; `repo.rs:402-405` | Same | The action bar, including search, dims while a diff, blame, history, or merge view is open. | Pass |
-| M23 | Toggle sidebar | not a macOS shortcut | `repo.rs:417`; `history.rs:194` | GPUI-only |  | Pass (sidebar toggle hid and restored the sidebar) |
-| M24 | Jump to HEAD | not a macOS shortcut | `repo.rs:397`; `history.rs:188` | GPUI-only |  | Pass (inspect selected the HEAD commit) |
+| M22 | Search commits ⌘F | `RepoView.swift:255-275` | `history.rs`; `repo.rs` | Same | The action bar, including search, dims while a diff, blame, history, or merge view is open. Buttons show the same icon-and-label pairs as Swift: Undo, Redo, Fetch, Pull, Push, Branch, Stash, Pop, and Pull Request. | Pass |
+| M23 | Toggle sidebar | `RepoView.swift:156-162` | `repo.rs`; `history.rs`; View menu | Same | Action bar toggle matches the Mac sidebar button. Ctrl+J still works. | Pass (sidebar toggle hid and restored the sidebar) |
+| M24 | Jump to HEAD | not a macOS shortcut | `repo.rs`; View menu | GPUI-only | Removed from the action bar. Still available from View → Jump to HEAD and Ctrl+H. | Pass (inspect selected the HEAD commit) |
 | M25 | Keyboard shortcut help | — | `menus.rs:982-985`; `tools.rs:257-260` | GPUI-only |  | Pass (Help → Keyboard Shortcuts opened the sheet) |
 | M26 | Apply patch from Repository menu | via commit menu | `menus.rs:941` | GPUI-only | macOS exposes apply from commit/pill menus. | Pass (patch create wrote the patch file) |
 | M27 | Esc closes center view | `DiffView.swift:61`; `ReflogView.swift:32` | `repo.rs:394` | Same |  | Pass (Escape closed the open menu) |
@@ -141,8 +141,8 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | B13 | Stashes: apply, pop, branch, drop | `SidebarView.swift:437-445` | `menus.rs:827-838` | Same |  | Pass (stash apply, pop, and drop changed the stash list) |
 | B14 | Worktrees section and row menu | `WorktreeViews.swift:4-132` | `history.rs:257-285`; `worktree_menus.rs:114-160` | Same |  | Pass (worktree context menu opened the linked worktree) |
 | B15 | Create worktree sheet: new/existing/detached, dest, open after | `WorktreeViews.swift:152-368` | `tools.rs:170-183` | Same | Closed in the GPUI parity follow-up. | Pass (worktree add created the destination) |
-| B16 | PR sidebar: list, draft, review, checkout, browser, copy URL | `ExtrasViews.swift:5-113` | `history.rs:305-318` | Same | Closed in the GPUI parity change. | Not testable (no GitHub or GitLab remote, so the PR list cannot load) |
-| B17 | PR sidebar refresh / create / install & auth hints | `ExtrasViews.swift:17-44` | requests screen only | Same | Closed in the GPUI parity change. | Pass (requests screen reported that no GitHub or GitLab remote was found) |
+| B16 | PR sidebar: list, draft, review, checkout, browser, copy URL | `ExtrasViews.swift:5-113` | `history.rs`; `menus.rs` | Same | Section title is PULL REQUESTS or MERGE REQUESTS. Each row is two lines (`#n title`, then `head → base · author`). Single click jumps to the branch commit, double-click checks out, and the context menu has Check Out, Open in Browser, and Copy URL. | Not testable (no GitHub or GitLab remote, so the PR list cannot load) |
+| B17 | PR sidebar refresh / create / install & auth hints | `ExtrasViews.swift:17-44` | `history.rs` | Same | Refresh and Create are icon-only header buttons, hidden until the PULL REQUESTS header is hovered, matching Swift. | Pass (requests screen reported that no GitHub or GitLab remote was found) |
 | B18 | Submodules in sidebar with state, update, sync, add, open, copy URL, reveal | `ExtrasViews.swift:188-258`; `SidebarView.swift:204-206` | `tools.rs:514-525` | Same | Closed in the GPUI parity follow-up. | Pass |
 | B19 | Git LFS in sidebar: patterns, pull/fetch/prune/install, untrack, missing-object pull | `ExtrasViews.swift:262-316`; `SidebarView.swift:207-209` | `tools.rs:527-543` | Same | Closed in the GPUI parity follow-up. | Pass |
 | B20 | Reflog footer | `SidebarView.swift:213-220` | `history.rs:337-342` | Same |  | Pass (reflog screen opened) |
@@ -171,7 +171,7 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | ID | Capability | macOS | GPUI | Status | Notes | Manual (Linux) |
 | --- | --- | --- | --- | --- | --- | --- |
 | C01 | Discard all | `InspectorView.swift:138-150` | `changes.rs:440-441` | Same |  | Pass (discard all removed the untracked file) |
-| C02 | Path / tree + sort | `InspectorView.swift:158-181` | `changes.rs` | Same | Path and Tree are a segmented control with list icons. The choice is remembered. | Pass (changes list rendered path and tree controls) |
+| C02 | Path / tree + sort | `InspectorView.swift:158-181` | `changes.rs`; `wip_tree.rs` | Same | Path and Tree are a segmented control with list icons. The active segment uses a slightly stronger background, not the accent colour. Tree folders use disclosure chevrons, and every row is indented by depth × 14. The choice is remembered. | Pass (changes list rendered path and tree controls) |
 | C03 | Conflicts: ours / theirs / resolved, merge editor | `InspectorView.swift:184-207` | `changes.rs:393-401` | Same |  | Pass (conflict take resolved conflict.txt) |
 | C04 | Stage all / unstage all in inspector | `InspectorView.swift:212-246` | `changes.rs:349-350` | Same |  | Pass (stage all and unstage all changed the index) |
 | C05 | File stage / unstage / discard, open diff | `InspectorView.swift:430-441,541-573` | `changes.rs:386-407` | Same |  | Pass (file stage, unstage, and discard changed git status) |
@@ -189,7 +189,7 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | C17 | Blame heatmap, jump to commit | `InsightViews.swift:4-21` | `tools.rs:434-459` | Same |  | Pass (blame screen opened for README.md) |
 | C18 | File history + diff per revision | `InsightViews.swift:84-112` | `tools.rs:461-486` | Same |  | Pass (file history screen opened for README.md) |
 | C19 | History context: show in graph, copy SHA | `InsightViews.swift:102-105` | click opens revision diff | Same | Closed in the GPUI parity follow-up. | Not testable (history-row context menu was not clicked) |
-| C20 | Commit detail: parents, files, cherry-pick, revert, branch, more | `InspectorView.swift:806-993` | `changes.rs`; `menus.rs` | Same | More opens a dropdown with Check Out (detached), Create Tag…, Reset Soft/Mixed/Hard…, Copy SHA, and Copy Message. Extra rewrite actions stay on the graph row menu. Commit files use the same Path/Tree control and Expand All. | Pass (commit inspect opened the commit selection) |
+| C20 | Commit detail: parents, files, cherry-pick, revert, branch, more | `InspectorView.swift:806-993` | `changes.rs`; `menus.rs` | Same | Cherry-pick, Revert, Branch…, and More are small bordered buttons. More is a bordered pull-down with a caret and the same menu items as Swift. Commit files use the same Path/Tree control, Expand All, disclosure chevrons, and depth indent. | Pass (commit inspect opened the commit selection) |
 | C21 | Commit file context: blame, history, open, copy | `InspectorView.swift:949-954` | `menus.rs:877-893` | Same |  | Not testable (commit-file context menu was not clicked) |
 | C22 | Compare panel, swap base/target, file diffs | `InspectorView.swift:730-801` | `changes.rs:495-501` | Same | Closed in the GPUI parity change. | Pass (compare selection opened) |
 | C23 | Compare file context | `InspectorView.swift:787-791` | `menus.rs:877-893` | Same |  | Not testable (compare-file context menu was not clicked) |
@@ -284,7 +284,7 @@ These are useful and are left in place. The macOS app is unchanged.
 | --- | --- |
 | In-window File / Edit / View / Repository / Window / Help menus | `workspace.rs`; `menus.rs` |
 | Toggle sidebar (⌘/Ctrl+J) | `repo.rs:417` |
-| Jump to HEAD (⌘/Ctrl+H) | `repo.rs:397` |
+| Jump to HEAD (⌘/Ctrl+H) | `repo.rs`; View menu |
 | Keyboard shortcuts sheet | `tools.rs:257-260` |
 | Worktree prune preview (`dry_run`) | `menus.rs:974-976` |
 | Fetch success toast | Fetch is silent on GPUI, including auto-fetch |
@@ -311,7 +311,7 @@ Before tagging a release:
 4. Confirm this file’s after-fix counts: Missing is 0 except A01/A02 until PR #7 lands, and Partial is 0 except platform-only rows called out in the PR.
 5. The pull request template asks for the same checklist.
 
-The test `parity_menu_labels_cover_macos_actions` fails if a required macOS action label disappears from the GPUI sources.
+The test `parity_menu_labels_cover_macos_actions` fails if a required macOS action label disappears from the GPUI sources. The test `parity_toolbar_actions_match_swift` fails if the GPUI action bar labels diverge from the Swift action group.
 
 ## 14. Manual Linux pass
 

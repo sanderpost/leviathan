@@ -42,10 +42,12 @@ pub struct OpenTab(pub String);
 pub struct OpenSettings;
 pub struct OpenAbout;
 pub struct CheckForUpdates;
+pub struct ShowRepositories;
 impl EventEmitter<OpenTab> for Repo {}
 impl EventEmitter<OpenSettings> for Repo {}
 impl EventEmitter<OpenAbout> for Repo {}
 impl EventEmitter<CheckForUpdates> for Repo {}
+impl EventEmitter<ShowRepositories> for Repo {}
 
 #[derive(Clone)]
 struct Snapshot {
@@ -142,6 +144,9 @@ pub struct Repo {
     requests: std::collections::HashMap<String, usize>,
     prs: Vec<leviathan_core::forge::PullRequest>,
     forge: Option<leviathan_core::forge::ForgeStatus>,
+    pr_loading: bool,
+    pr_error: Option<String>,
+    pr_header_hover: bool,
     graph_scroll: UniformListScrollHandle,
     diff_scroll: ListState,
     diff_code_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, u8), Bounds<Pixels>>>>,
@@ -214,6 +219,7 @@ impl Repo {
             search, sidebar_filter, find, find_query: String::new(), find_open: false, open_worktree_after: None,
             merge_markers_confirm: false, window_was_active: true,
             results: None, requests: Default::default(), prs: vec![], forge: None,
+            pr_loading: false, pr_error: None, pr_header_hover: false,
             graph_scroll: UniformListScrollHandle::new(), diff_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             diff_code_bounds: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
@@ -389,8 +395,9 @@ impl Repo {
         });
         cx.spawn_in(w, async move |view, cx| {
             if let Ok(status) = job.await {
-                let _ = view.update_in(cx, |this, _, cx| {
+                let _ = view.update_in(cx, |this, w, cx| {
                     this.forge = Some(status);
+                    this.load_prs(w, cx);
                     cx.notify();
                 });
             }
@@ -398,20 +405,37 @@ impl Repo {
     }
 
     fn load_prs(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.forge
+            && (f.provider.is_none() || f.installed != Some(true) || f.authenticated != Some(true))
+        {
+            self.prs.clear();
+            self.requests.clear();
+            self.pr_loading = false;
+            self.pr_error = None;
+            return;
+        }
+        self.pr_loading = true;
         let path = self.info.path.clone();
         let job = cx.background_executor().spawn(async move {
             leviathan_core::forge::list(&Repository::open(path)?).map(|list| list.prs)
         });
         cx.spawn_in(w, async move |view, cx| {
-            if let Ok(prs) = job.await {
-                let _ = view.update_in(cx, |this, _, cx| {
-                    this.requests = prs.iter().filter(|p| p.cross != Some(true))
-                        .map(|p| (p.head.clone(), p.number)).collect();
-                    this.prs = prs;
-                    cx.notify();
-                });
-            }
+            let result = job.await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.pr_loading = false;
+                match result {
+                    Ok(prs) => {
+                        this.requests = prs.iter().filter(|p| p.cross != Some(true))
+                            .map(|p| (p.head.clone(), p.number)).collect();
+                        this.prs = prs;
+                        this.pr_error = None;
+                    }
+                    Err(e) => this.pr_error = Some(e.0),
+                }
+                cx.notify();
+            });
         }).detach();
+        cx.notify();
     }
 
     fn cancel_read(&mut self) {
@@ -537,7 +561,7 @@ impl Repo {
     }
 
     pub(super) fn file_view_open(&self) -> bool {
-        self.patch.is_some() || matches!(self.screen, Screen::Blame(..) | Screen::History(..))
+        self.patch.is_some() || matches!(self.screen, Screen::Blame(..) | Screen::History(..) | Screen::Merge(..))
     }
 
     fn commit_known(&self, id: &str) -> bool {

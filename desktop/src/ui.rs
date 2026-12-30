@@ -16,6 +16,12 @@ pub fn AMBER() -> u32 { MODIFIED() }
 
 const EXTRA_ICONS: &[(&str, &str)] = &[
     ("icons/refresh-cw.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>"#),
+    ("icons/arrow-clockwise.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>"#),
+    ("icons/grid.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>"#),
+    ("icons/arrow-down-circle.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v8"/><path d="m8 12 4 4 4-4"/></svg>"#),
+    ("icons/arrow-up-circle.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16V8"/><path d="m8 12 4-4 4 4"/></svg>"#),
+    ("icons/tray-down.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>"#),
+    ("icons/tray-up.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13V3"/><path d="m8 7 4-4 4 4"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>"#),
     ("icons/cloud-download.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8l-4-4"/><path d="m12 21 4-4"/><path d="M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284"/></svg>"#),
     ("icons/git-branch.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"#),
     ("icons/git-pull-request.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></svg>"#),
@@ -51,6 +57,7 @@ const EXTRA_ICONS: &[(&str, &str)] = &[
     ("icons/split.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>"#),
     ("icons/pilcrow.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/></svg>"#),
     ("icons/chevron-left.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#),
+    ("icons/chevron-right.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#),
 ];
 
 pub struct Assets;
@@ -164,18 +171,31 @@ pub fn icon_text_button<T: 'static>(
     title: impl Into<SharedString>, tip: impl Into<SharedString>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
+    icon_text_button_enabled(cx, id, path, title, tip, true, click)
+}
+
+pub fn icon_text_button_enabled<T: 'static>(
+    cx: &Context<T>, id: impl Into<ElementId>, path: impl Into<SharedString>,
+    title: impl Into<SharedString>, tip: impl Into<SharedString>, enabled: bool,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
     let tip = tip.into();
-    row().id(id).flex_none().h(px(26.)).px_2().gap_1p5().rounded_md()
-        .text_sm().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT()))
-        .hover(|s| s.bg(rgb(HOVER())))
-        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(DIM())).flex_none())
+    let btn = row().id(id).flex_none().h(px(26.)).px_2().gap_1p5().rounded_md()
+        .text_sm().whitespace_nowrap().text_color(rgb(if enabled { TEXT() } else { MUTED() }))
+        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { MUTED() })).flex_none())
         .child(title.into())
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-        .on_click(cx.listener(move |this, _, w, cx| {
-            cx.stop_propagation();
-            click(this, w, cx);
-            cx.notify();
-        }))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
+    if enabled {
+        btn.cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER())))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                click(this, w, cx);
+                cx.notify();
+            }))
+    } else {
+        btn.opacity(0.38).cursor_default()
+    }
 }
 
 pub fn button<T: 'static>(
@@ -193,6 +213,14 @@ pub fn button<T: 'static>(
         }))
 }
 
+pub fn tree_indent(depth: usize, extra: f32) -> Div {
+    div().flex_none().w(px(depth as f32 * 14. + extra)).h_full()
+}
+
+pub fn disclosure(expanded: bool) -> Svg {
+    icon(if expanded { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 10., DIM())
+}
+
 pub fn mode_button<T: 'static>(
     cx: &Context<T>, id: impl Into<ElementId>, icon_path: impl Into<SharedString>, title: impl Into<SharedString>, active: bool,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
@@ -203,7 +231,7 @@ pub fn mode_button<T: 'static>(
         .when(active, |s| s.bg(rgb(ACTIVE())).text_color(rgb(TEXT())).font_weight(FontWeight::SEMIBOLD))
         .when(!active, |s| s.text_color(rgb(DIM())))
         .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
-        .child(icon(icon_path, 11., color))
+        .child(icon(icon_path, 10., color))
         .child(title)
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
@@ -222,15 +250,22 @@ pub fn ghost_button<T: 'static>(
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
     let title = title.into();
-    div().id(title.clone()).flex_none().px_2().py_0p5().rounded_md()
-        .text_xs().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT()))
-        .border_1().border_color(rgb(LINE()))
-        .hover(|s| s.bg(rgb(HOVER())))
-        .child(title).on_click(cx.listener(move |this, _, w, cx| {
+    mac_button_chrome()
+        .id(title.clone())
+        .cursor_pointer()
+        .child(title)
+        .on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
             click(this, w, cx);
             cx.notify();
         }))
+}
+
+fn mac_button_chrome() -> Div {
+    div().flex().items_center().gap_1().flex_none().h(px(22.)).px_2()
+        .rounded_md().text_xs().whitespace_nowrap().text_color(rgb(TEXT()))
+        .border_1().border_color(rgb(LINE())).bg(rgb(PANEL()))
+        .hover(|s| s.bg(rgb(HOVER())))
 }
 
 pub fn input(cx: &mut App, w: &mut Window, hint: &str, value: &str, lines: usize) -> Entity<InputState> {
