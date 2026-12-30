@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#![recursion_limit = "512"]
 
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};

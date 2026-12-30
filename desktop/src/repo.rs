@@ -23,11 +23,33 @@ pub struct OpenSettings;
 impl EventEmitter<OpenTab> for Repo {}
 impl EventEmitter<OpenSettings> for Repo {}
 
+#[derive(Clone)]
 struct Snapshot {
     status: status::StatusInfo,
     refs: refs::RefsInfo,
     graph: graph::GraphResult,
     trees: Vec<worktree::WorktreeInfo>,
+}
+
+#[derive(Clone)]
+pub(super) struct MenuModel {
+    data: Option<Snapshot>,
+    filter: Filter,
+    forge: Option<leviathan_core::forge::ForgeStatus>,
+    prs: Vec<leviathan_core::forge::PullRequest>,
+    selected_id: Option<String>,
+}
+
+impl Repo {
+    pub(super) fn menu_model(&self) -> MenuModel {
+        MenuModel {
+            data: self.data.clone(),
+            filter: self.filter.clone(),
+            forge: self.forge.clone(),
+            prs: self.prs.clone(),
+            selected_id: self.selected_id.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +100,7 @@ pub struct Repo {
     results: Option<Vec<(String, String)>>,
     requests: std::collections::HashMap<String, usize>,
     prs: Vec<leviathan_core::forge::PullRequest>,
+    forge: Option<leviathan_core::forge::ForgeStatus>,
     graph_scroll: UniformListScrollHandle,
     selected_id: Option<String>,
     selection: Selection,
@@ -97,9 +120,12 @@ pub struct Repo {
     hovered_refs: Option<String>,
     layout: crate::columns::GraphLayout,
     resize: Option<(crate::columns::GraphCol, f32, f32)>,
+    message_width: std::rc::Rc<std::cell::Cell<f32>>,
     column_settings_open: bool,
     reset_confirm: Option<usize>,
     reset_focus: FocusHandle,
+    action_confirm: Option<actions::ActionConfirm>,
+    confirm_focus: FocusHandle,
     demo_applied: bool,
     jump_head_pending: bool,
     summary: Entity<InputState>,
@@ -129,14 +155,15 @@ impl Repo {
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
             filter: Filter::default(), limit: 2000, sidebar: true, compact: false, tree: true,
             sections: [true, true, true, true, true, true, true],
-            search, sidebar_filter, results: None, requests: Default::default(), prs: vec![],
+            search, sidebar_filter, results: None, requests: Default::default(), prs: vec![], forge: None,
             graph_scroll: UniformListScrollHandle::new(), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
             split: false, ignore: false, full: false, highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
-            hovered_refs: None, layout: crate::columns::load(), resize: None, column_settings_open: false,
+            hovered_refs: None, layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
             reset_confirm: None, reset_focus: cx.focus_handle(),
+            action_confirm: None, confirm_focus: cx.focus_handle(),
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
@@ -154,9 +181,10 @@ impl Repo {
             if window.window_handle() != handle { return; }
             let Some(repo) = repo.upgrade() else { return };
             repo.update(cx, |this, cx| {
-                if this.reset_confirm.is_none() { return; }
+                if this.reset_confirm.is_none() && this.action_confirm.is_none() { return; }
                 if !matches!(event.keystroke.key.as_str(), "enter" | "escape") { return; }
                 this.reset_confirm = None;
+                this.action_confirm = None;
                 this.focus.focus(window);
                 cx.notify();
                 cx.stop_propagation();
@@ -240,6 +268,7 @@ impl Repo {
                         }
                         this.data = Some(data);
                         this.load_prs(w, cx);
+                        this.load_forge(w, cx);
                         if this.jump_head_pending {
                             this.jump_head_pending = false;
                             this.jump_to_head(w, cx);
@@ -257,6 +286,21 @@ impl Repo {
             });
         }).detach();
         cx.notify();
+    }
+
+    fn load_forge(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let path = self.info.path.clone();
+        let job = cx.background_executor().spawn(async move {
+            leviathan_core::forge::status(&Repository::open(path)?)
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            if let Ok(status) = job.await {
+                let _ = view.update_in(cx, |this, _, cx| {
+                    this.forge = Some(status);
+                    cx.notify();
+                });
+            }
+        }).detach();
     }
 
     fn load_prs(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -330,10 +374,11 @@ impl Repo {
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let main = matches!(self.screen, Screen::Main);
-        if self.reset_confirm.is_some() {
+        if self.reset_confirm.is_some() || self.action_confirm.is_some() {
             match k.key.as_str() {
                 "escape" | "enter" => {
                     self.reset_confirm = None;
+                    self.action_confirm = None;
                     self.focus.focus(w);
                 }
                 _ => return,
@@ -499,6 +544,7 @@ impl Render for Repo {
         let mut root = col().relative().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys)).bg(rgb(SURFACE()));
         if self.chrome_screen() {
             if !matches!(self.screen, Screen::Merge(..)) {
+                root = root.child(self.menu_bar(cx));
                 root = root.child(self.toolbar(cx));
             }
             if let Some(data) = &self.data && data.status.state != "clean" {
@@ -526,6 +572,9 @@ impl Render for Repo {
         }
         if let Some(count) = self.reset_confirm {
             root = root.child(self.reset_confirm_overlay(count, cx));
+        }
+        if self.action_confirm.is_some() {
+            root = root.child(self.action_confirm_overlay(cx));
         }
         if let Some((message, color)) = &self.notice {
             let full = message.clone();

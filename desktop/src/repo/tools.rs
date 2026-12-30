@@ -6,7 +6,7 @@ use editors::{Merge, Plan};
 
 pub(super) enum Menu {
     Pull,
-    Tools,
+    Help,
     Branch(refs::BranchInfo),
     Remote(refs::RemoteInfo),
     Tag(refs::TagInfo),
@@ -92,14 +92,69 @@ impl Repo {
         });
     }
 
+    pub(super) fn edit_commit_message(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Reading commit", w, cx, move |r| diff::commit_detail(r, &id), |s, detail, w, cx| {
+            let body = detail.message.strip_prefix(&detail.summary).unwrap_or("").trim().to_string();
+            s.form("Edit Commit Message", &[("Summary", &detail.summary), ("Description (optional)", &body)], &["Save Message"],
+                |v, _| {
+                    let message = if v[1].is_empty() { v[0].clone() } else { format!("{}\n\n{}", v[0], v[1]) };
+                    Git::Commit { message, amend: true, no_verify: false, sign: None }
+                }, w, cx);
+        });
+    }
+
     pub(super) fn new_branch(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.form("Create branch", &[("Name", ""), ("Start revision", start)], &["Create & checkout", "Create"],
             |v, i| Git::BranchCreate { name: v[0].clone(), start: Some(v[1].clone()), checkout: i == 0 }, w, cx);
     }
 
     pub(super) fn new_tag(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.form("Create tag", &[("Name", ""), ("Target", target), ("Message (optional, creates annotated tag)", "")], &["Create tag"],
-            |v, _| Git::TagCreate { name: v[0].clone(), target: v[1].clone(), message: optional(&v[2]) }, w, cx);
+        self.new_tag_ex(target, false, w, cx);
+    }
+
+    pub(super) fn new_tag_ex(&mut self, target: &str, annotated: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if annotated {
+            self.form("Create annotated tag", &[("Name", ""), ("Target", target), ("Message", "")], &["Create tag"],
+                |v, _| Git::TagCreate { name: v[0].clone(), target: v[1].clone(), message: Some(v[2].clone()) }, w, cx);
+        } else {
+            self.form("Create tag", &[("Name", ""), ("Target", target), ("Message (optional, creates annotated tag)", "")], &["Create tag"],
+                |v, _| Git::TagCreate { name: v[0].clone(), target: v[1].clone(), message: optional(&v[2]) }, w, cx);
+        }
+    }
+
+    pub(super) fn apply_patch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.form("Apply patch", &[("Patch path", "")], &["Apply patch"],
+            |v, _| Git::PatchApply { file: v[0].clone() }, w, cx);
+    }
+
+    pub(super) fn open_requests(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Loading requests", w, cx,
+            |r| Ok((forge::list(r)?, forge::default_base(r)?.base)),
+            |s, (requests, base), _, _| {
+                s.requests = requests.prs.iter().filter(|p| p.cross != Some(true))
+                    .map(|p| (p.head.clone(), p.number)).collect();
+                s.screen = Screen::Requests(requests, base);
+            });
+    }
+
+    pub(super) fn open_modules(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Loading submodules", w, cx, extras::submodules,
+            |s, modules, _, _| s.screen = Screen::Modules(modules));
+    }
+
+    pub(super) fn open_lfs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Loading LFS", w, cx, |r| extras::lfs_info(&ops::workdir(r)?),
+            |s, info, _, _| s.screen = Screen::Lfs(info));
+    }
+
+    pub(super) fn create_pr_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Loading request form", w, cx, |r| Ok(forge::default_base(r)?.base),
+            |s, base, w, cx| {
+                s.form("Push and open request",
+                    &[("Title", ""), ("Target branch", &base), ("Description (optional)", "")],
+                    &["Push & create", "Push & create draft"],
+                    |v, i| Git::PrCreate { title: v[0].clone(), body: v[2].clone(), base: v[1].clone(), draft: i == 1 }, w, cx);
+            });
     }
 
     pub(super) fn stash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -131,7 +186,7 @@ impl Repo {
     fn branch_menu(&self, b: &refs::BranchInfo, cx: &Context<Self>) -> Div {
         let branch = b.clone();
         let id = b.target.clone();
-        let mut panel = col().gap_2().child(label(b.full_name.clone(), GREEN()).text_xl())
+        let mut panel = col().gap_2().child(plain(b.full_name.clone(), GREEN()).text_xl())
             .child(row().child(button(cx, if b.worktree_path.is_some() { "Open worktree" } else { "Checkout" },
                 move |s, w, cx| s.checkout(&branch, w, cx)))
                 .child(button(cx, "Create branch here", move |s, w, cx| s.new_branch(&id, w, cx))));
@@ -199,38 +254,14 @@ impl Repo {
                 .child(self.action(cx, "Merge", Git::Pull { mode: "merge".into() }))
                 .child(self.action(cx, "Fast-forward only", Git::Pull { mode: "ff-only".into() }))
                 .child(self.action(cx, "Rebase", Git::Pull { mode: "rebase".into() }))),
-            Menu::Tools => panel.child(heading("REPOSITORY"))
-                .child(row().flex_wrap()
-                    .child(button(cx, "Reflog", |s, w, cx| s.reflog("HEAD".into(), w, cx)))
-                    .child(button(cx, "Create tag", |s, w, cx| s.new_tag("HEAD", w, cx)))
-                    .child(button(cx, "Apply patch", |s, w, cx| s.form("Apply patch", &[("Patch path", "")], &["Apply patch"],
-                        |v, _| Git::PatchApply { file: v[0].clone() }, w, cx)))
-                    .child(self.action(cx, "Force push with lease", Git::Push { force: true, skip_lease: false }))
-                    .child(self.action(cx, "Discard all changes", Git::DiscardAll).text_color(rgb(RED()))))
-                .child(heading("WORKTREES"))
-                .child(row().child(button(cx, "Add worktree", |s, w, cx| s.add_tree(w, cx)))
-                    .child(self.action(cx, "Preview prune", Git::WorktreePrune { dry_run: true }))
-                    .child(self.action(cx, "Prune", Git::WorktreePrune { dry_run: false })))
-                .child(heading("INTEGRATIONS"))
-                .child(row().child(button(cx, "Pull / merge requests", |s, w, cx| s.read("Loading requests", w, cx,
-                    |r| Ok((forge::list(r)?, forge::default_base(r)?.base)),
-                    |s, (requests, base), _, _| {
-                        s.requests = requests.prs.iter().filter(|p| p.cross != Some(true))
-                            .map(|p| (p.head.clone(), p.number)).collect();
-                        s.screen = Screen::Requests(requests, base);
-                    })))
-                    .child(button(cx, "Submodules", |s, w, cx| s.read("Loading submodules", w, cx, extras::submodules,
-                        |s, modules, _, _| s.screen = Screen::Modules(modules))))
-                    .child(button(cx, "Git LFS", |s, w, cx| s.read("Loading LFS", w, cx, |r| extras::lfs_info(&ops::workdir(r)?),
-                        |s, info, _, _| s.screen = Screen::Lfs(info)))))
-                .child(heading("KEYBOARD"))
-                .child(label("Ctrl / ⌘  +  O  open    T  new tab    W  close tab    R  refresh    F  search", DIM()))
-                .child(label("Ctrl / ⌘  +  Enter  commit    Shift + Enter  commit & push    S  save & resolve", DIM()))
-                .child(label("Ctrl / ⌘  +  click to compare commits    ↑ ↓ navigate    Esc  back", DIM())),
+            Menu::Help => panel.child(heading("KEYBOARD"))
+                .child(plain("Ctrl / ⌘  +  O  open    T  new tab    W  close tab    R  refresh    F  search", DIM()))
+                .child(plain("Ctrl / ⌘  +  Enter  commit    Shift + Enter  commit & push    S  save & resolve", DIM()))
+                .child(plain("Ctrl / ⌘  +  click to compare commits    ↑ ↓ navigate    Esc  back", DIM())),
             Menu::Branch(b) => self.branch_menu(b, cx),
             Menu::Remote(r) => {
                 let remote = r.clone();
-                panel.child(label(r.name.clone(), BLUE())).child(label(r.url.clone().unwrap_or_default(), TEXT()))
+                panel.child(plain(r.name.clone(), BLUE())).child(plain(r.url.clone().unwrap_or_default(), TEXT()))
                     .child(row().child(self.action(cx, "Fetch & prune", Git::Fetch { remote: Some(r.name.clone()), prune: true }))
                         .child(button(cx, "Edit URL", move |s, w, cx| {
                             let name = remote.name.clone();
@@ -241,11 +272,11 @@ impl Repo {
             }
             Menu::Tag(tag) => {
                 let id = tag.target.clone();
-                let mut panel = panel.child(label(tag.name.clone(), AMBER())).child(row()
+                let mut panel = panel.child(plain(tag.name.clone(), AMBER())).child(row()
                     .child(button(cx, "View commit", move |s, w, cx| s.inspect(id.clone(), false, w, cx)))
                     .child(self.action(cx, "Delete local tag", Git::TagDelete { name: tag.name.clone() })));
                 for remote in self.data.iter().flat_map(|d| &d.refs.remotes) {
-                    panel = panel.child(row().id(SharedString::from(remote.name.clone())).child(label(remote.name.clone(), TEXT()))
+                    panel = panel.child(row().id(SharedString::from(remote.name.clone())).child(plain(remote.name.clone(), TEXT()))
                         .child(self.action(cx, "Push tag", Git::TagPush { name: tag.name.clone(), remote: remote.name.clone() }))
                         .child(self.action(cx, "Delete remote tag", Git::TagDeleteRemote { name: tag.name.clone(), remote: remote.name.clone() })));
                 }
@@ -254,7 +285,7 @@ impl Repo {
             Menu::Stash(st) => {
                 let index = st.index as u64;
                 let id = st.target.clone();
-                panel.child(label(st.message.clone(), TEXT())).child(row()
+                panel.child(plain(st.message.clone(), TEXT())).child(row()
                     .child(button(cx, "Inspect", move |s, w, cx| s.inspect(id.clone(), false, w, cx)))
                     .child(self.action(cx, "Apply", Git::StashApply { index }))
                     .child(self.action(cx, "Pop", Git::StashPop { index }))
@@ -265,8 +296,8 @@ impl Repo {
             Menu::Tree(t) => {
                 let path = t.path.clone();
                 let target = path.clone();
-                let mut panel = panel.child(label(path.clone(), BLUE()))
-                    .child(label(t.lock_reason.clone().or(t.prunable_reason.clone()).unwrap_or_default(), AMBER()))
+                let mut panel = panel.child(plain(path.clone(), BLUE()))
+                    .child(plain(t.lock_reason.clone().or(t.prunable_reason.clone()).unwrap_or_default(), AMBER()))
                     .child(button(cx, "Open in tab", move |s, w, cx| { s.back(w); cx.emit(OpenTab(path.clone())); }));
                 if !t.is_main {
                     panel = panel.child(if t.locked { self.action(cx, "Unlock", Git::WorktreeUnlock { target }) }
@@ -295,7 +326,7 @@ impl Repo {
                 for mode in ["soft", "mixed", "hard"] {
                     reset = reset.child(self.action(cx, mode, Git::Reset { target: id.clone(), mode: mode.into() }));
                 }
-                panel.child(label(id.clone(), BLUE()))
+                panel.child(plain(id.clone(), BLUE()))
                     .child(row().child(self.action(cx, "Checkout detached", Git::Checkout { target: id.clone(), remote: false, auto_stash: true }))
                         .child(button(cx, "Branch", move |s, w, cx| s.new_branch(&branch, w, cx)))
                         .child(button(cx, "Tag", move |s, w, cx| s.new_tag(&tag, w, cx)))
@@ -322,10 +353,10 @@ impl Repo {
                         |s, _, _| s.highlight = !s.highlight))
                     .child(button(cx, if self.tree { "File view: tree" } else { "File view: path" },
                         |s, _, _| s.tree = !s.tree)))
-                .child(label("These options apply to this window only.", DIM())),
+                .child(plain("These options apply to this window only.", DIM())),
             Menu::Conflict(file) => {
                 let edit = file.clone();
-                panel.child(label(file.clone(), TEXT())).child(row()
+                panel.child(plain(file.clone(), TEXT())).child(row()
                     .child(button(cx, "Merge editor", move |s, w, cx| s.merge_editor(edit.clone(), w, cx)))
                     .child(self.action(cx, "Ours", Git::ConflictTake { file: file.clone(), side: "ours".into(), delete_orig: false }))
                     .child(self.action(cx, "Theirs", Git::ConflictTake { file: file.clone(), side: "theirs".into(), delete_orig: false }))
@@ -358,7 +389,7 @@ impl Repo {
             .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg();
         match &self.screen {
             Screen::Form(form) => {
-                card = card.child(label(form.title.clone(), TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD));
+                card = card.child(plain(form.title.clone(), TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD));
                 for (hint, field) in &form.fields {
                     card = card.child(heading(*hint)).child(Input::new(field));
                 }
@@ -388,7 +419,7 @@ impl Repo {
             Screen::Main => unreachable!(),
             Screen::Menu(menu) => body = body.child(self.menu_view(menu, cx)),
             Screen::Form(form) => {
-                body = body.child(label(form.title.clone(), TEXT()).text_xl());
+                body = body.child(plain(form.title.clone(), TEXT()).text_xl());
                 for (hint, field) in &form.fields {
                     body = body.child(heading(*hint)).child(Input::new(field));
                 }
@@ -495,7 +526,7 @@ impl Repo {
             }
             Screen::Lfs(data) => {
                 body = body.child(heading("GIT LFS"));
-                if !data.installed { body = body.child(label("Install git-lfs and ensure it is available on PATH.", AMBER())); }
+                if !data.installed { body = body.child(plain("Install git-lfs and ensure it is available on PATH.", AMBER())); }
                 else {
                     body = body.child(row().child(self.action(cx, "Install locally", Git::LfsInstall))
                         .child(self.action(cx, "Pull", Git::LfsPull)).child(self.action(cx, "Fetch", Git::LfsFetch))
@@ -503,11 +534,11 @@ impl Repo {
                         .child(button(cx, "Track", |s, w, cx| s.form("Track pattern", &[("Pattern", "")], &["Track"],
                             |v, _| Git::LfsTrack { pattern: v[0].clone() }, w, cx))));
                     for (i, pattern) in data.patterns.iter().enumerate() {
-                        body = body.child(row().id(i).child(label(pattern.clone(), BLUE()))
+                        body = body.child(row().id(i).child(plain(pattern.clone(), BLUE()))
                             .child(self.action(cx, "Untrack", Git::LfsUntrack { pattern: pattern.clone() })));
                     }
                     for file in &data.files {
-                        body = body.child(label(file.path.clone(), if file.downloaded { GREEN() } else { DIM() }).flex_none());
+                        body = body.child(plain(file.path.clone(), if file.downloaded { GREEN() } else { DIM() }).flex_none());
                     }
                 }
             }
