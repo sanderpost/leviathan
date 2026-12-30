@@ -639,6 +639,11 @@ impl Repo {
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                 s.set_refs_hover(row_id.clone(), *hovered, cx);
             }))
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                // The stack covers pills on the rows below. Stop this click from
+                // also opening the covered pill's menu.
+                cx.stop_propagation();
+            })
             .child(stack)))
     }
 
