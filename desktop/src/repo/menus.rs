@@ -1013,6 +1013,7 @@ impl Repo {
 
     pub(super) fn help_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         menu.min_w(px(220.))
+            .item(act(repo.clone(), "Settings", |_, _, cx| cx.emit(crate::repo::OpenSettings)))
             .item(act(repo.clone(), "Check for Updates…", |_, _, cx| cx.emit(crate::repo::CheckForUpdates)))
             .item(act(repo.clone(), "About Leviathan", |_, _, cx| cx.emit(crate::repo::OpenAbout)))
             .separator()

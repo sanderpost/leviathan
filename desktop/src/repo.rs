@@ -491,6 +491,14 @@ impl Repo {
         }
     }
 
+    pub(crate) fn apply_appearance_prefs(&mut self, cx: &mut Context<Self>) {
+        let prefs = crate::prefs::get();
+        self.highlight = prefs.highlight;
+        self.compact = prefs.compact;
+        self.layout.compact = self.compact;
+        cx.notify();
+    }
+
     fn apply_demo_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.demo_applied { return; }
         let Ok(view) = std::env::var("LEVIATHAN_VIEW") else { return };
