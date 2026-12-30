@@ -71,6 +71,11 @@ impl Accent {
         };
         if dark { (pair.1, pair.0) } else { (pair.0, pair.1) }
     }
+
+    /// Swatch colour matching the macOS accent picker for the current appearance.
+    pub fn swatch(self, dark: bool) -> u32 {
+        self.colors(dark).0
+    }
 }
 
 impl ThemeKind {

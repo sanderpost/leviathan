@@ -2,7 +2,7 @@
 #![recursion_limit = "512"]
 
 use gpui::{prelude::*, *};
-use gpui_component::{Root, Theme, ThemeMode};
+use gpui_component::Root;
 
 mod avatars;
 mod branch_tree;
@@ -16,6 +16,7 @@ mod ui;
 mod update;
 mod wip_tree;
 mod parity;
+mod settings;
 mod workspace;
 use workspace::Workspace;
 
@@ -23,16 +24,8 @@ fn main() {
     update::start();
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
-        let prefs = prefs::load();
-        Theme::change(if prefs.theme.resolved().is_dark() { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-        {
-            let theme = Theme::global_mut(cx);
-            theme.font_family = ui::ui_font().into();
-            theme.mono_font_family = ui::mono_font().into();
-            theme.font_size = px(13.);
-            theme.mono_font_size = px(12.);
-            theme.radius = px(4.);
-        }
+        prefs::load();
+        workspace::apply_component_theme(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

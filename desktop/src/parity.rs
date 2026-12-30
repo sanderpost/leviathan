@@ -5,6 +5,7 @@
 mod tests {
     const DESKTOP: &str = concat!(
         include_str!("workspace.rs"),
+        include_str!("settings.rs"),
         include_str!("prefs.rs"),
         include_str!("theme.rs"),
         include_str!("repo.rs"),
@@ -20,12 +21,16 @@ mod tests {
     const REQUIRED: &[&str] = &[
         "Force Push (--force)",
         "Pop latest stash",
-        "Auto-prune",
+        "Auto-Fetch Interval",
+        "Auto-Prune",
         "Keep submodules up to date",
-        "Delete .orig after merge",
-        "Show all commits",
-        "Lazy load commits",
+        "Delete \".orig\" files after merging",
+        "Show All Commits in Graph",
+        "Lazy Load Commits in Graph",
+        "Initial Commits in Graph",
+        "Default Branch Name",
         "Remember tabs",
+        "Leviathan Settings",
         "Sync with system",
         "Lavender",
         "Stage folder",
