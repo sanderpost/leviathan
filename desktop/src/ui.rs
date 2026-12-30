@@ -88,8 +88,14 @@ pub fn label(text: impl Into<SharedString>, color: u32) -> Div {
     div().text_color(rgb(color)).truncate().child(text.into())
 }
 
+/// Untruncated text for sheets and menus. `label` uses `truncate()`, which sets
+/// overflow hidden; in a column with no definite width that collapses the run to `…`.
+pub fn plain(text: impl Into<SharedString>, color: u32) -> Div {
+    div().text_color(rgb(color)).child(text.into())
+}
+
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    label(text, DIM()).font_weight(FontWeight::SEMIBOLD).text_xs().mt_3().mb_1().px_2().flex_none()
+    plain(text, DIM()).font_weight(FontWeight::SEMIBOLD).text_xs().mt_3().mb_1().px_2().flex_none().whitespace_nowrap()
 }
 
 pub fn icon(path: impl Into<SharedString>, size_px: f32, color: u32) -> Svg {

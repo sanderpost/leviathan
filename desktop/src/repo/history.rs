@@ -1,5 +1,6 @@
 use super::*;
 use crate::{branch_tree, columns::{self, GraphCol}, pills::group_pills};
+use gpui_component::menu::PopupMenu;
 use menus::with_menu;
 use tools::Menu;
 
@@ -133,6 +134,26 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
 }
 
 impl Repo {
+    pub(super) fn menu_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        use gpui_component::button::{Button, ButtonVariants};
+        use gpui_component::menu::DropdownMenu;
+        let item = |id: &'static str, title: &'static str, build: fn(&Repo, PopupMenu, Entity<Repo>) -> PopupMenu| {
+            let entity = cx.entity();
+            Button::new(id).label(title).ghost().compact().dropdown_menu(move |menu, _, cx| {
+                let repo = entity.clone();
+                build(repo.read(cx), menu, repo)
+            })
+        };
+        row().id("menu-bar").flex_none().h(px(28.)).px_2().gap_0p5().items_center()
+            .bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
+            .child(item("menu-repository", "Repository", |s, menu, repo| s.repository_menu(menu, repo)))
+            .child(item("menu-branch", "Branch", |s, menu, repo| s.branch_bar_menu(menu, repo)))
+            .child(item("menu-commit", "Commit", |s, menu, repo| s.commit_bar_menu(menu, repo)))
+            .child(item("menu-push", "Push", |s, menu, repo| s.push_menu(menu, repo)))
+            .child(item("menu-worktrees", "Worktrees", |s, menu, repo| s.worktrees_bar_menu(menu, repo)))
+            .child(item("menu-help", "Help", |s, menu, repo| s.help_menu(menu, repo)))
+    }
+
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let status = self.data.as_ref().map(|s| &s.status);
         let branch = status.map(|s| format!("{}   ↑{}  ↓{}", s.branch.as_deref().unwrap_or(
@@ -153,6 +174,10 @@ impl Repo {
         } else {
             icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx))
         };
+        let push_btn = {
+            let entity = cx.entity();
+            with_menu(push_btn, move |menu, _, cx| entity.read(cx).push_menu(menu, entity.clone()))
+        };
         let actions = row().flex_none().gap_0p5()
             .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| s.undo(false, w, cx)).when(undo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| s.undo(true, w, cx)).when(redo_label.is_none(), |s| s.opacity(0.35)))
@@ -163,8 +188,7 @@ impl Repo {
             .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| s.jump_to_head(w, cx)))
             .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| s.new_branch("HEAD", w, cx)))
             .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| s.stash(w, cx)))
-            .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)))
-            .child(icon_button(cx, "tb-tools", "icons/wrench.svg", "Repository tools", |s, w, _| s.menu(Menu::Tools, w)));
+            .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)));
         bar().id("toolbar")
             .child(row().flex_1().justify_start().min_w_0()
                 .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
@@ -230,8 +254,19 @@ impl Repo {
             }
             scroll = scroll.child(icon_text_button(cx, "add-remote", IconName::Plus.path(), "Add remote", "Add remote", |s, w, cx| s.add_remote(w, cx)).text_color(rgb(ACCENT())).mx_2());
         }
-        scroll = scroll.child(section(cx, 3, "WORKTREES", "icons/folder.svg", d.trees.len(), self.sections[3]));
+        let worktrees = section(cx, 3, "WORKTREES", "icons/folder.svg", d.trees.len(), self.sections[3]);
+        let entity = cx.entity();
+        scroll = scroll.child(with_menu(worktrees, move |menu, _, cx| {
+            entity.read(cx).worktrees_bar_menu(menu, entity.clone())
+        }));
         if self.sections[3] {
+            scroll = scroll.child(icon_text_button(cx, "add-worktree", "icons/plus.svg", "Add worktree", "Add worktree", |s, w, cx| s.add_tree(w, cx)).text_color(rgb(ACCENT())).mx_2());
+            scroll = scroll.child(icon_text_button(cx, "preview-prune-worktrees", "icons/folder.svg", "Preview prune", "Preview prune stale worktrees", |s, w, cx| {
+                s.run("Preview prune", Git::WorktreePrune { dry_run: true }, w, cx);
+            }).mx_2());
+            scroll = scroll.child(icon_text_button(cx, "prune-worktrees", "icons/folder.svg", "Prune", "Prune stale worktrees", |s, w, cx| {
+                s.run("Prune", Git::WorktreePrune { dry_run: false }, w, cx);
+            }).mx_2());
             for (i, t) in d.trees.iter().enumerate() {
                 let t = t.clone();
                 let title = t.branch_short.clone().unwrap_or_else(|| t.name.clone());
@@ -294,7 +329,7 @@ impl Repo {
                     .on_click(cx.listener(move |s, _, w, cx| s.inspect(target.clone(), false, w, cx)));
                 let entity = cx.entity();
                 scroll = scroll.child(with_menu(tag_row, move |menu, _, cx| {
-                    entity.read(cx).tag_menu(menu, t.clone(), entity.clone())
+                    entity.read(cx).menu_model().tag_menu(menu, t.clone(), entity.clone())
                 }));
             }
         }
@@ -360,7 +395,7 @@ impl Repo {
                 else { s.inspect(inspect.target.clone(), e.modifiers().secondary(), w, cx); }
             }));
         let entity = cx.entity();
-        with_menu(row, move |menu, _, cx| entity.read(cx).branch_context_menu(menu, b.clone(), entity.clone()))
+        with_menu(row, move |menu, _, cx| entity.read(cx).menu_model().branch_context_menu(menu, b.clone(), entity.clone()))
     }
 
     pub(super) fn checkout(&mut self, b: &refs::BranchInfo, w: &mut Window, cx: &mut Context<Self>) {
@@ -521,14 +556,21 @@ impl Repo {
         if !st.unstaged.is_empty() { counts = counts.child(label(format!("{}", st.unstaged.len()), MODIFIED()).text_xs()); }
         if !st.staged.is_empty() { counts = counts.child(label(format!("{}", st.staged.len()), ADDED()).text_xs()); }
         if !st.conflicted.is_empty() { counts = counts.child(label(format!("{}", st.conflicted.len()), REMOVED()).text_xs()); }
-        row().id("wip-row").h(px(height)).w_full().cursor_pointer()
+        row().id("wip-row").relative().h(px(height)).w_full().cursor_pointer()
             .when(self.layout.show_refs, |s| s.child(div().w(px(self.layout.refs)).flex_none()))
             .when(self.layout.show_graph, |s| s.child(div().relative().w(graph_w).h(px(height)).flex_none().overflow_hidden()
                 .child(tracks.size_full())
                 .child(div().absolute().left(lane_x(column, self.compact) - px(7.)).top(px(height / 2. - 7.))
                     .size(px(14.)).rounded_full().border_2().border_color(rgb(color)).bg(rgb(SURFACE())))))
             .child(counts.flex_1())
-            .when(selected, |s| s.bg(rgb(wip_selection_fill())).border_1().border_color(rgb(ACCENT())))
+            .when(selected, |s| {
+                let start = self.selection_highlight_start(column);
+                let (_, _, node_r, _) = metrics(self.compact);
+                s.child(div().absolute().left(px(start)).right_0().top_0().bottom_0()
+                    .rounded_l(px(if start > 0. { node_r } else { 0. }))
+                    .bg(rgb(wip_selection_fill()))
+                    .border_1().border_color(rgb(ACCENT())))
+            })
             .when(!selected, |s| s.hover(|s| s.bg(rgb(HOVER()))))
             .on_click(cx.listener(|s, _, w, _| s.changes(w)))
     }
@@ -598,7 +640,10 @@ impl Repo {
         })).when(remote && !stacked, |s| s.border_color(rgb(DIM())));
         let entity = cx.entity();
         let pill = pill.clone();
-        with_menu(chip, move |menu, _, cx| entity.read(cx).pill_menu(menu, pill.clone(), commit.clone(), entity.clone()))
+        with_menu(chip, move |menu, w, cx| {
+            let model = entity.read(cx).menu_model();
+            model.pill_menu(menu, pill.clone(), commit.clone(), entity.clone(), w, cx)
+        })
     }
 
     fn column_cell(&self, col: GraphCol, r: &graph::GraphRow, head: bool, wip_into: bool, cx: &Context<Self>) -> AnyElement {
@@ -639,16 +684,23 @@ impl Repo {
             let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
             let wip_into = self.dirty() && head_id.as_deref() == Some(r.id.as_str());
             let color = lane(r.color);
-            line = line.child(div().absolute().inset_0().bg(linear_gradient(
-                90.,
-                linear_color_stop(lane_alpha(color, 0.08), 0.),
-                linear_color_stop(lane_alpha(color, 0.02), 1.),
-            )));
+            let tint_start = self.lane_tint_start(r.column);
+            let tint_radius = if tint_start > 0. { (height - 4.) / 2. } else { 0. };
+            line = line.child(div().absolute().left(px(tint_start)).right_0().top(px(2.)).bottom(px(2.))
+                .rounded_l(px(tint_radius))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(lane_alpha(color, 0.08), 0.),
+                    linear_color_stop(lane_alpha(color, 0.02), 1.),
+                )));
             for col in self.layout.visible() {
                 line = line.child(self.column_cell(col, r, head, wip_into, cx));
             }
             if selected {
-                line = line.child(div().absolute().inset_0()
+                let start = self.selection_highlight_start(r.column);
+                let (_, _, node_r, _) = metrics(self.compact);
+                line = line.child(div().absolute().left(px(start)).right_0().top_0().bottom_0()
+                    .rounded_l(px(if start > 0. { node_r } else { 0. }))
                     .bg(lane_alpha(ACCENT(), 0.16))
                     .border_1().border_color(rgb(ACCENT())));
             }
@@ -663,7 +715,10 @@ impl Repo {
             return line.into_any_element();
         }
         let entity = cx.entity();
-        with_menu(line, move |menu, _, cx| entity.read(cx).commit_menu(menu, id.clone(), entity.clone())).into_any_element()
+        with_menu(line, move |menu, w, cx| {
+            let model = entity.read(cx).menu_model();
+            model.commit_menu(menu, id.clone(), entity.clone(), w, cx)
+        }).into_any_element()
     }
 
     fn column_settings_menu(&self, _auto_graph: f32, cx: &Context<Self>) -> impl IntoElement {
@@ -710,6 +765,23 @@ impl Repo {
 
     fn column_width(&self, col: GraphCol, auto_graph: f32) -> f32 {
         self.layout.width(col, auto_graph).unwrap_or_else(|| self.message_width.get().max(80.))
+    }
+
+    fn graph_auto_width(&self) -> f32 {
+        let lanes = self.data.as_ref().map(|d| d.graph.max_width.min(16).max(1)).unwrap_or(1);
+        f32::from(graph_width(lanes, self.compact))
+    }
+
+    /// Mac `bandStartX`: tint starts at the commit-node center. A flexible column
+    /// before the graph makes the Mac band start at the row's left edge.
+    fn lane_tint_start(&self, column: usize) -> f32 {
+        columns::tint_start_x(&self.layout, column, self.compact, self.graph_auto_width())
+    }
+
+    /// Mac `selectionHighlightStartX`: the highlight skips Branch/Tag and begins
+    /// at the commit-node center when the graph column is visible.
+    fn selection_highlight_start(&self, column: usize) -> f32 {
+        columns::selection_start_x(&self.layout, column, self.compact, self.graph_auto_width(), self.message_width.get())
     }
 
     fn resize_handle(&self, col: GraphCol, auto_graph: f32, _left: f32, cx: &Context<Self>) -> impl IntoElement {

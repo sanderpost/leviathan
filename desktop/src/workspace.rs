@@ -124,7 +124,7 @@ impl Workspace {
         }
         div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
             .child(col().w(px(520.)).p_5().gap_3().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
-                .child(label("Settings", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
+                .child(plain("Settings", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
                 .child(heading("APPEARANCE"))
                 .child(themes)
                 .child(row().gap_2()
@@ -142,7 +142,7 @@ impl Workspace {
                         let on = prefs::get().compact;
                         for tab in &this.tabs { tab.update(cx, |repo, cx| { repo.compact = on; cx.notify(); }); }
                     })))
-                .child(label("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
+                .child(plain("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
                 .child(heading("AUTO-FETCH"))
                 .child(fetch)
                 .child(row().child(button(cx, "Close", |this, _, _| this.settings_open = false))))

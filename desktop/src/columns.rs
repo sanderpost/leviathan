@@ -274,4 +274,66 @@ mod tests {
         assert_eq!(layout.graph, 0.);
         assert_eq!(layout.order, GraphCol::DEFAULT_ORDER);
     }
+
+    #[test]
+    fn selection_and_tint_start_at_the_commit_node() {
+        let layout = GraphLayout::default();
+        let auto = 68.;
+        let start = selection_start_x(&layout, 0, false, auto, 320.);
+        assert_eq!(start, layout.refs + super::lane_center(0, false));
+        assert_eq!(tint_start_x(&layout, 0, false, auto), start);
+        assert!(start > layout.refs);
+        let lane1 = selection_start_x(&layout, 1, false, auto, 320.);
+        assert_eq!(lane1, layout.refs + super::lane_center(1, false));
+    }
+
+    #[test]
+    fn hidden_graph_skips_the_branch_tag_column() {
+        let mut layout = GraphLayout::default();
+        layout.show_graph = false;
+        assert_eq!(selection_start_x(&layout, 0, false, 68., 320.), layout.refs);
+        layout.show_refs = false;
+        assert_eq!(selection_start_x(&layout, 0, false, 68., 320.), 0.);
+    }
+}
+
+fn lane_center(column: usize, compact: bool) -> f32 {
+    let width = if compact { crate::theme::COMPACT_LANE } else { crate::theme::LANE_WIDTH };
+    crate::theme::GRAPH_INSET + width * column as f32 + width / 2.
+}
+
+/// Mac `bandStartX`: tint starts at the commit-node center. A flexible column
+/// before the graph makes the Mac band start at the row's left edge.
+pub fn tint_start_x(layout: &GraphLayout, column: usize, compact: bool, auto_graph: f32) -> f32 {
+    if !layout.show_graph { return 0.; }
+    let mut x = 0.;
+    for col in layout.visible() {
+        if col == GraphCol::Graph {
+            return x + lane_center(column, compact);
+        }
+        match layout.width(col, auto_graph) {
+            Some(width) => x += width,
+            None => return 0.,
+        }
+    }
+    0.
+}
+
+/// Mac `selectionHighlightStartX`: skip Branch/Tag and begin at the commit-node
+/// center when the graph column is visible.
+pub fn selection_start_x(layout: &GraphLayout, column: usize, compact: bool, auto_graph: f32, message_width: f32) -> f32 {
+    if layout.show_graph {
+        let mut x = 0.;
+        for col in layout.visible() {
+            if col == GraphCol::Graph {
+                return x + lane_center(column, compact);
+            }
+            x += layout.width(col, auto_graph).unwrap_or_else(|| message_width.max(80.));
+        }
+    }
+    if layout.show_refs && layout.visible().first() == Some(&GraphCol::Refs) {
+        layout.refs
+    } else {
+        0.
+    }
 }
