@@ -26,7 +26,6 @@ tempfile = "3"
 # the GPUI dependency chain moves to a maintained xattr.
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
-gpui-component = { path = "vendor/gpui-component" }
 
 [profile.dev]
 debug = 0

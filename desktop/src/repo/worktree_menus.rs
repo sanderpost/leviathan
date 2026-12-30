@@ -1,5 +1,5 @@
 //! Worktree-related context-menu items matching the macOS Leviathan menus.
-use super::menus::{act, copy_item, reveal};
+use super::menus::{act, click_item, copy_item, reveal};
 use super::*;
 use crate::pills::GraphPill;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -127,7 +127,7 @@ impl Repo {
         }
         if !tree.prunable {
             let path = tree.path.clone();
-            menu = menu.item(PopupMenuItem::new(reveal_label()).on_click(move |_, _, _| reveal(path.clone())));
+            menu = menu.item(click_item(reveal_label(), move |_, _, _| reveal(path.clone())));
         }
         menu = menu.item(copy_item("Copy Path", tree.path.clone()));
         if !tree.is_main {
@@ -178,7 +178,7 @@ impl MenuModel {
         }
         {
             let path = path.clone();
-            menu = menu.item(PopupMenuItem::new(reveal_label()).on_click(move |_, _, _| reveal(path.clone())));
+            menu = menu.item(click_item(reveal_label(), move |_, _, _| reveal(path.clone())));
         }
         menu = menu.separator();
         menu.item(remove_worktree_item(repo, "Remove Worktree…".into(), path, false))
