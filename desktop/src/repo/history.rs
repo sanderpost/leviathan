@@ -12,30 +12,44 @@ fn metrics(compact: bool) -> (f32, f32, f32, f32) {
     else { (ROW_HEIGHT, LANE_WIDTH, NODE_RADIUS, 2.2) }
 }
 
+fn elbow_radius(compact: bool) -> f32 {
+    if compact { 3. } else { 4. }
+}
+
 fn lane_x(col: usize, compact: bool) -> Pixels {
     let (_, width, _, _) = metrics(compact);
     px(GRAPH_INSET + width * col as f32 + width / 2.)
 }
 
-fn elbow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>, vertical_first: bool) {
+fn lane_alpha(color: u32, alpha: f32) -> gpui::Rgba {
+    let mut c = rgb(color);
+    c.a = alpha;
+    c
+}
+
+fn elbow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>, vertical_first: bool, radius: f32) {
     path.move_to(from);
     if (from.x - to.x).abs() < px(0.5) {
         path.line_to(to);
         return;
     }
-        let radius = 4.;
-        if vertical_first {
-            let mid_y = to.y;
-            let dir = if to.x > from.x { 1. } else { -1. };
-            path.line_to(point(from.x, mid_y - px(radius)));
-            path.line_to(point(from.x + px(dir * radius), mid_y));
-            path.line_to(to);
-        } else {
-            let dir = if to.x > from.x { 1. } else { -1. };
-            path.line_to(point(to.x - px(dir * radius), from.y));
-            path.line_to(point(to.x, from.y + px(radius)));
-            path.line_to(to);
-        }
+    let dir = if to.x > from.x { 1. } else { -1. };
+    let r = radius.min(f32::from((to.x - from.x).abs()) / 2.).min(f32::from((to.y - from.y).abs()) / 2.);
+    if r < 1. {
+        let corner = if vertical_first { point(from.x, to.y) } else { point(to.x, from.y) };
+        path.line_to(corner);
+        path.line_to(to);
+        return;
+    }
+    if vertical_first {
+        path.line_to(point(from.x, to.y - px(r)));
+        path.arc_to(point(px(r), px(r)), px(0.), false, dir > 0., point(from.x + px(dir * r), to.y));
+        path.line_to(to);
+    } else {
+        path.line_to(point(to.x - px(dir * r), from.y));
+        path.arc_to(point(px(r), px(r)), px(0.), false, dir < 0., point(to.x, from.y + px(r)));
+        path.line_to(to);
+    }
 }
 
 fn graph_width(lanes: usize, compact: bool) -> Pixels {
@@ -43,50 +57,57 @@ fn graph_width(lanes: usize, compact: bool) -> Pixels {
     px((width * lanes.max(1) as f32 + GRAPH_INSET * 2.).max(if compact { 48. } else { 68. }))
 }
 
-fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool, email: &str) -> Div {
+fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool, email: &str, connector: bool) -> Div {
     let (top, bottom, column, color, merge, stash, author) = (
         r.top.clone(), r.bottom.clone(), r.column, lane(r.color), r.parents.len() > 1, r.stash_index.is_some(), r.author.clone(),
     );
     let (height, _, node_r, stroke) = metrics(compact);
+    let radius = elbow_radius(compact);
     let tracks = canvas(|_, _, _| (), move |bounds, _, w, _| {
         let mid = px(height / 2.);
-        for e in &top {
-            let mut path = PathBuilder::stroke(px(stroke));
-            if e.dashed { path = path.dash_array(&[px(1.5), px(4.)]); }
-            elbow(&mut path, bounds.origin + point(lane_x(e.from, compact), px(0.)),
-                bounds.origin + point(lane_x(e.to, compact), mid), true);
-            if let Ok(path) = path.build() { w.paint_path(path, rgb(lane(e.color))); }
+        if connector {
+            let mut path = PathBuilder::stroke(px(if compact { 1.2 } else { 1.5 }));
+            path.move_to(bounds.origin + point(px(0.), mid));
+            path.line_to(bounds.origin + point(lane_x(column, compact), mid));
+            if let Ok(path) = path.build() { w.paint_path(path, lane_alpha(color, 0.75)); }
         }
-        for e in &bottom {
-            let mut path = PathBuilder::stroke(px(stroke));
-            if e.dashed { path = path.dash_array(&[px(1.5), px(4.)]); }
-            elbow(&mut path, bounds.origin + point(lane_x(e.from, compact), mid),
-                bounds.origin + point(lane_x(e.to, compact), px(height)), false);
-            if let Ok(path) = path.build() { w.paint_path(path, rgb(lane(e.color))); }
-        }
+        let touches = |e: &graph::Edge| e.from == column || e.to == column;
+        let mut paint = |edges: &[graph::Edge], y0: f32, y1: f32, vertical_first: bool, only_touch: bool| {
+            for e in edges.iter().filter(|e| touches(e) == only_touch) {
+                let mut path = PathBuilder::stroke(px(stroke));
+                if e.dashed { path = path.dash_array(&[px(1.5), px(4.)]); }
+                elbow(&mut path, bounds.origin + point(lane_x(e.from, compact), px(y0)),
+                    bounds.origin + point(lane_x(e.to, compact), px(y1)), vertical_first, radius);
+                if let Ok(path) = path.build() { w.paint_path(path, rgb(lane(e.color))); }
+            }
+        };
+        paint(&top, 0., height / 2., true, false);
+        paint(&bottom, height / 2., height, false, false);
+        paint(&top, 0., height / 2., true, true);
+        paint(&bottom, height / 2., height, false, true);
         if wip {
             let mut path = PathBuilder::stroke(px(stroke)).dash_array(&[px(1.5), px(4.)]);
             path.move_to(bounds.origin + point(lane_x(column, compact), px(0.)));
             path.line_to(bounds.origin + point(lane_x(column, compact), mid));
-            if let Ok(path) = path.build() { w.paint_path(path, rgb(color)); }
+            if let Ok(path) = path.build() { w.paint_path(path, lane_alpha(color, 0.9)); }
         }
     });
-    let node = px(node_r * 2.);
     let initials = initials(&author);
     let bot = crate::avatars::is_bot(&author, email);
     let avatar = (!compact && !merge && !stash && !bot && crate::prefs::get().avatars)
         .then(|| crate::avatars::cached(email)).flatten();
+    let node_r = if merge { if compact { 4. } else { 5.5 } } else { node_r };
+    let node = px(node_r * 2.);
     let mut mark = div().absolute().left(lane_x(column, compact) - node / 2.).top(px(height / 2.) - node / 2.)
         .size(node).rounded_full();
     if merge {
-        // Same clean lane-colour ring the Mac app draws. Avatars stay off merge nodes.
-        let hole = px((node_r - 3.).max(2.) * 2.);
+        let hole = px((node_r - if compact { 1.6 } else { 3. }).max(1.5) * 2.);
         mark = mark.bg(rgb(color)).flex().items_center().justify_center()
             .child(div().size(hole).rounded_full().bg(rgb(SURFACE())));
     } else if stash {
         mark = mark.bg(rgb(SURFACE())).border_2().border_color(rgb(color));
     } else if let Some(path) = avatar {
-        let inner = px((node_r - 1.6).max(2.) * 2.);
+        let inner = px((node_r - 1.8).max(2.) * 2.);
         mark = mark.bg(rgb(color)).flex().items_center().justify_center().child(
             div().size(inner).rounded_full().overflow_hidden()
                 .child(img(path).size(inner).rounded_full()),
@@ -95,19 +116,19 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
         mark = mark.bg(rgb(color)).flex().items_center().justify_center();
         if !compact {
             mark = if bot {
-                mark.child(icon("icons/bot.svg", 10., NODE_INK()))
+                mark.child(icon("icons/gear.svg", 12., 0x111111))
             } else {
-                mark.child(div().text_color(rgb(NODE_INK())).text_size(px(8.)).font_weight(FontWeight::BOLD).child(initials))
+                mark.child(div().text_color(gpui::rgba(0x000000d1)).text_size(px(8.5)).font_weight(FontWeight::BLACK).child(initials))
             };
         }
     }
     div().relative().flex_none().w(graph_width(width, compact)).h(px(height))
         .child(tracks.size_full())
-        .when(head, |s| s.child(div().absolute()
+        .when(head && !merge, |s| s.child(div().absolute()
             .left(lane_x(column, compact) - px(node_r + 4.))
             .top(px(height / 2.) - px(node_r + 4.))
             .size(px((node_r + 4.) * 2.))
-            .rounded_full().bg(rgb(mix(SURFACE(), color, 0.28)))))
+            .rounded_full().bg(lane_alpha(color, 0.28))))
         .child(mark)
 }
 
@@ -518,7 +539,8 @@ impl Repo {
         let expanded = self.hovered_refs.as_deref() == Some(r.id.as_str()) && pills.len() > 1;
         let row_id = r.id.clone();
         let width = self.layout.refs;
-        let mut wrap = row().w(px(width)).flex_none().pl_2().pr_1().gap_1().h_full().relative()
+        let connector = self.layout.show_graph && !pills.is_empty();
+        let mut wrap = row().w(px(width)).flex_none().pl_2().gap_1().h_full().items_center().relative()
             .id(SharedString::from(format!("refs:{}", r.id)))
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                 if *hovered { s.hovered_refs = Some(row_id.clone()); }
@@ -528,9 +550,12 @@ impl Repo {
         if pills.is_empty() { return wrap; }
         wrap = wrap.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
         if pills.len() > 1 {
-            wrap = wrap.child(div().px_1().h(px(PILL_HEIGHT)).rounded_sm().text_xs()
-                .bg(rgb(mix(SURFACE(), color, 0.26))).border_1().border_color(rgb(color))
+            wrap = wrap.child(div().px_1().h(px(if self.compact { 16. } else { PILL_HEIGHT })).rounded(px(4.)).text_size(px(9.5)).font_weight(FontWeight::BOLD)
+                .bg(lane_alpha(color, 0.26)).border_1().border_color(lane_alpha(color, 0.8))
                 .child(format!("+{}", pills.len() - 1)));
+        }
+        if connector {
+            wrap = wrap.child(div().flex_1().h(px(if self.compact { 1.2 } else { 1.5 })).min_w(px(4.)).bg(lane_alpha(color, 0.75)));
         }
         if expanded {
             let mut stack = col().rounded_sm().overflow_hidden()
@@ -547,15 +572,16 @@ impl Repo {
     fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
+        let fill = if pill.tag { 0.12 } else if pill.current { 0.30 } else if pill.remote_only() { 0.09 } else { 0.18 };
         let mut chip = row().id(SharedString::from(format!("pill:{}:{}:{}", commit, pill.display, stacked as u8)))
-            .flex_none().h(px(PILL_HEIGHT)).px_1p5().gap_1().cursor_pointer()
-            .when(!stacked, |s| s.rounded_sm().border_1().border_color(rgb(color)))
-            .bg(rgb(mix(SURFACE(), color, if pill.current { 0.30 } else if pill.tag { 0.12 } else { 0.18 })));
-        if pill.current { chip = chip.child(icon("icons/check.svg", 9., color)); }
-        if pill.tag { chip = chip.child(icon("icons/tag.svg", 9., color)); }
-        chip = chip.child(label(pill.display.clone(), TEXT()).text_xs().when(pill.current, |s| s.font_weight(FontWeight::BOLD)));
-        if pill.local { chip = chip.child(icon("icons/laptop.svg", 10., TEXT())); }
-        if pill.remote { chip = chip.child(icon("icons/cloud.svg", 10., RENAMED())); }
+            .flex_none().h(px(if self.compact { 16. } else { PILL_HEIGHT })).px_1p5().gap_1().items_center().cursor_pointer()
+            .when(!stacked, |s| s.rounded(px(4.)).border_1().border_color(lane_alpha(color, if pill.current { 1. } else { 0.72 })))
+            .bg(lane_alpha(color, fill));
+        if pill.current { chip = chip.child(icon("icons/check.svg", 8.5, color)); }
+        if pill.tag { chip = chip.child(icon("icons/tag.svg", 8.5, color)); }
+        chip = chip.child(label(pill.display.clone(), TEXT()).text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
+        if pill.local { chip = chip.child(icon("icons/laptop.svg", 9.5, TEXT())); }
+        if pill.remote { chip = chip.child(icon("icons/cloud.svg", 9.5, RENAMED())); }
         let chip = chip.on_click(cx.listener({
             let commit = commit.clone();
             move |s, e: &ClickEvent, w, cx| {
@@ -580,13 +606,18 @@ impl Repo {
             GraphCol::Refs => self.ref_pills(r, cx).into_any_element(),
             GraphCol::Graph => {
                 let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
-                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto)).max(108.);
-                div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email)).into_any_element()
+                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
+                let connector = self.layout.show_refs && (!r.refs.is_empty());
+                div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email, connector)).into_any_element()
             }
-            GraphCol::Author => label(r.author.clone(), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { DIM() }).text_xs().w(px(self.layout.author)).flex_none().px_2().into_any_element(),
-            GraphCol::Message => label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).flex_1().px_2().into_any_element(),
-            GraphCol::Date => label(ago(r.time), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { MUTED() }).text_xs().w(px(self.layout.date)).flex_none().px_2().into_any_element(),
-            GraphCol::Sha => label(r.short_id.clone(), if self.selected_id.as_ref() == Some(&r.id) { TEXT() } else { DIM() }).text_xs().font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
+            GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().px_2().into_any_element(),
+            GraphCol::Message => {
+                let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
+                if self.layout.message > 0. { text.w(px(self.layout.message)).flex_none().into_any_element() }
+                else { text.flex_1().into_any_element() }
+            }
+            GraphCol::Date => label(ago(r.time), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.date)).flex_none().px_2().into_any_element(),
+            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
         }
     }
 
@@ -594,7 +625,7 @@ impl Repo {
         let wip = self.dirty() && self.results.is_none();
         if wip && i == 0 { return self.wip_row(cx).into_any_element(); }
         let i = if wip { i - 1 } else { i };
-        let (height, _, node_r, _) = metrics(self.compact);
+        let (height, _, _, _) = metrics(self.compact);
         let mut line = row().id(i + 1).relative().h(px(height)).w_full().cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER())));
         let id = if let Some(results) = &self.results {
@@ -607,17 +638,19 @@ impl Repo {
             let head = r.refs.iter().any(|t| t.is_current || t.kind == "head");
             let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
             let wip_into = self.dirty() && head_id.as_deref() == Some(r.id.as_str());
-            let refs_w = if self.layout.show_refs { self.layout.refs } else { 0. };
-            let node_x = refs_w + f32::from(lane_x(r.column, self.compact));
-            // Paint the streak first so author, message, SHA, pills and the node stay visible.
-            if selected {
-                line = line.child(div().absolute().left(px(node_x)).right_0().top_0().h(px(height))
-                    .bg(rgb(selection_fill()))
-                    .border_1().border_color(rgb(ACCENT()))
-                    .rounded_l(px(node_r)));
-            }
+            let color = lane(r.color);
+            line = line.child(div().absolute().inset_0().bg(linear_gradient(
+                90.,
+                linear_color_stop(lane_alpha(color, 0.08), 0.),
+                linear_color_stop(lane_alpha(color, 0.02), 1.),
+            )));
             for col in self.layout.visible() {
                 line = line.child(self.column_cell(col, r, head, wip_into, cx));
+            }
+            if selected {
+                line = line.child(div().absolute().inset_0()
+                    .bg(lane_alpha(ACCENT(), 0.16))
+                    .border_1().border_color(rgb(ACCENT())));
             }
             r.id.clone()
         };
@@ -633,9 +666,7 @@ impl Repo {
         with_menu(line, move |menu, _, cx| entity.read(cx).commit_menu(menu, id.clone(), entity.clone())).into_any_element()
     }
 
-    fn column_settings_menu(&self, auto_graph: f32, cx: &Context<Self>) -> impl IntoElement {
-        let graph_w = self.layout.width(GraphCol::Graph, auto_graph).unwrap_or(auto_graph).max(108.);
-        let left = (if self.layout.show_refs { self.layout.refs } else { 0. }) + graph_w - 190.;
+    fn column_settings_menu(&self, _auto_graph: f32, cx: &Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, title: &'static str, checked: bool, enabled: bool, click: fn(&mut Repo)| {
             row().id(id).h(px(24.)).px_2().gap_2().items_center()
                 .when(enabled, |s| s.cursor_pointer().hover(|s| s.bg(rgb(HOVER()))))
@@ -648,7 +679,7 @@ impl Repo {
                     cx.notify();
                 }))
         };
-        deferred(div().absolute().top(px(HEADER_HEIGHT + 2.)).left(px(left.max(8.))).occlude()
+        deferred(div().absolute().top(px(HEADER_HEIGHT + 2.)).right(px(8.)).occlude()
             .w(px(190.)).py_1().rounded_md().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
             .child(item("col-graph", "Graph", self.layout.show_graph, true, |s| s.layout.show_graph = !s.layout.show_graph))
             .child(item("col-refs", "Branch / Tag", self.layout.show_refs, true, |s| s.layout.show_refs = !s.layout.show_refs))
@@ -677,47 +708,62 @@ impl Repo {
         .with_priority(3)
     }
 
-    fn header_cell(&self, col: GraphCol, auto_graph: f32, cx: &Context<Self>) -> AnyElement {
-        let width = self.layout.width(col, auto_graph).map(|width| {
-            if col == GraphCol::Graph { width.max(108.) } else { width }
-        });
-        let mut cell = row().id(SharedString::from(format!("col:{}", col.id()))).h_full().px_2()
-            .cursor_pointer()
-            .when(col == GraphCol::Graph, |s| s.on_mouse_down(MouseButton::Left, cx.listener(|repo, _, _, cx| {
-                repo.column_settings_open = !repo.column_settings_open;
+    fn column_width(&self, col: GraphCol, auto_graph: f32) -> f32 {
+        self.layout.width(col, auto_graph).unwrap_or_else(|| self.message_width.get().max(80.))
+    }
+
+    fn resize_handle(&self, col: GraphCol, auto_graph: f32, _left: f32, cx: &Context<Self>) -> impl IntoElement {
+        let dragging = self.resize.is_some_and(|resize| resize.0 == col);
+        div().id(SharedString::from(format!("resize:{}", col.id())))
+            .absolute().right_0().top_0().h_full().w(px(10.))
+            .flex().justify_center().cursor_col_resize().occlude()
+            .child(div().w(px(if dragging { 2. } else { 1. })).h_full().bg(rgb(if dragging { ACCENT() } else { LINE() })))
+            .hover(|s| s.bg(lane_alpha(ACCENT(), 0.18)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                let width = s.column_width(col, auto_graph);
+                s.resize = Some((col, f32::from(e.position.x), width));
+                s.column_settings_open = false;
+                cx.stop_propagation();
                 cx.notify();
-            })))
+            }))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some((col, start_x, start_w)) = s.resize {
+                    s.layout.set_width(col, start_w + f32::from(e.position.x) - start_x);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, cx| {
+                if s.resize.take().is_some() {
+                    columns::save(&s.layout);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    fn header_cell(&self, col: GraphCol, auto_graph: f32, cx: &Context<Self>) -> AnyElement {
+        let width = self.layout.width(col, auto_graph);
+        let mut cell = row().id(SharedString::from(format!("col:{}", col.id()))).relative().h_full().pl_2().pr(px(10.))
+            .cursor_pointer()
             .drag_over::<DragCol>(|s, _, _, _| s.bg(rgb(ACTIVE())))
             .on_drop(cx.listener(move |s, drag: &DragCol, _, cx| {
                 s.layout.move_before(drag.0, col);
                 columns::save(&s.layout);
                 cx.notify();
             }))
-            .child(label(col.title(), DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1()
+            .child(label(col.title(), DIM()).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).flex_1()
                 .id(SharedString::from(format!("col-drag:{}", col.id())))
                 .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into()))));
-        if col == GraphCol::Graph {
-            cell = cell.child(
-                div().id("graph-column-settings").flex_none().size(px(18.)).rounded_sm()
-                    .flex().items_center().justify_center().cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER())))
-                    .child(icon("icons/settings.svg", 12., DIM()))
-                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Graph columns").build(w, cx)),
+        if col == GraphCol::Message && width.is_none() {
+            let measured = self.message_width.clone();
+            cell = cell.flex_1().child(
+                canvas(move |bounds, _, _| measured.set(f32::from(bounds.size.width)), |_, _, _, _| {})
+                    .absolute().top_0().left_0().right(px(10.)).bottom_0(),
             );
-        }
-        if let Some(width) = width {
+        } else if let Some(width) = width {
             cell = cell.w(px(width)).flex_none();
-            cell = cell.child(div().id(SharedString::from(format!("resize:{}", col.id())))
-                .w(px(6.)).h_full().flex_none().cursor_col_resize()
-                .hover(|s| s.bg(rgb(ACCENT())))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                    s.resize = Some((col, f32::from(e.position.x), width));
-                    cx.stop_propagation();
-                })));
-        } else {
-            cell = cell.flex_1();
         }
-        cell.into_any_element()
+        cell.child(self.resize_handle(col, auto_graph, 0., cx)).into_any_element()
     }
 
     pub(super) fn history(&self, cx: &Context<Self>) -> Div {
@@ -739,6 +785,22 @@ impl Repo {
         for col in self.layout.visible() {
             header = header.child(self.header_cell(col, auto_graph, cx));
         }
+        let message_flex = self.layout.visible().contains(&GraphCol::Message) && self.layout.message <= 0.;
+        if !message_flex {
+            header = header.child(div().flex_1());
+        }
+        header = header.child(
+            div().id("graph-column-settings").flex_none().size(px(24.)).rounded_sm()
+                .flex().items_center().justify_center().cursor_pointer()
+                .hover(|s| s.bg(rgb(HOVER())))
+                .child(icon("icons/settings.svg", 12., DIM()))
+                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Graph columns").build(w, cx))
+                .on_mouse_down(MouseButton::Left, cx.listener(|repo, _, _, cx| {
+                    repo.column_settings_open = !repo.column_settings_open;
+                    cx.stop_propagation();
+                    cx.notify();
+                })),
+        );
         let entity = cx.entity();
         let header = with_menu(header, move |menu, _, cx| entity.read(cx).column_menu(menu, entity.clone()));
         col().relative().flex_1().overflow_hidden().bg(rgb(SURFACE()))

@@ -57,6 +57,7 @@ pub struct GraphLayout {
     pub refs: f32,
     pub graph: f32,
     pub author: f32,
+    pub message: f32,
     pub date: f32,
     pub sha: f32,
     pub show_refs: bool,
@@ -71,7 +72,7 @@ impl Default for GraphLayout {
     fn default() -> Self {
         Self {
             order: GraphCol::DEFAULT_ORDER.to_vec(),
-            refs: 190., graph: 0., author: 115., date: 88., sha: 72.,
+            refs: 190., graph: 0., author: 115., message: 0., date: 88., sha: 68.,
             show_refs: true, show_graph: true, show_author: true, show_date: false, show_sha: true, compact: false,
         }
     }
@@ -100,18 +101,18 @@ impl GraphLayout {
             GraphCol::Author => self.author,
             GraphCol::Date => self.date,
             GraphCol::Sha => self.sha,
-            GraphCol::Message => return None,
+            GraphCol::Message => if self.message > 0. { self.message } else { return None },
         })
     }
 
     pub fn set_width(&mut self, col: GraphCol, width: f32) {
         let (min, max) = match col {
             GraphCol::Refs => (80., 420.),
-            GraphCol::Graph => (108., 520.),
+            GraphCol::Graph => (64., 520.),
             GraphCol::Author => (60., 260.),
             GraphCol::Date => (60., 180.),
-            GraphCol::Sha => (54., 140.),
-            GraphCol::Message => return,
+            GraphCol::Sha => (54., 120.),
+            GraphCol::Message => (80., 900.),
         };
         let w = width.clamp(min, max);
         match col {
@@ -120,7 +121,7 @@ impl GraphLayout {
             GraphCol::Author => self.author = w,
             GraphCol::Date => self.date = w,
             GraphCol::Sha => self.sha = w,
-            GraphCol::Message => {}
+            GraphCol::Message => self.message = w,
         }
     }
 
@@ -147,9 +148,8 @@ fn file() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Leviathan").join("desktop").join("columns"))
 }
 
-pub fn load() -> GraphLayout {
+pub fn parse(text: &str) -> GraphLayout {
     let mut layout = GraphLayout::default();
-    let Some(text) = file().and_then(|p| fs::read_to_string(p).ok()) else { return layout };
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         match k.trim() {
@@ -163,6 +163,7 @@ pub fn load() -> GraphLayout {
             "refs" => layout.refs = v.trim().parse().unwrap_or(layout.refs),
             "graph" => layout.graph = v.trim().parse().unwrap_or(layout.graph),
             "author" => layout.author = v.trim().parse().unwrap_or(layout.author),
+            "message" => layout.message = v.trim().parse().unwrap_or(layout.message),
             "date" => layout.date = v.trim().parse().unwrap_or(layout.date),
             "sha" => layout.sha = v.trim().parse().unwrap_or(layout.sha),
             "show_refs" => layout.show_refs = v.trim() != "0",
@@ -177,17 +178,25 @@ pub fn load() -> GraphLayout {
     layout
 }
 
+pub fn load() -> GraphLayout {
+    let Some(text) = file().and_then(|p| fs::read_to_string(p).ok()) else { return GraphLayout::default() };
+    parse(&text)
+}
+
+pub fn serialize(layout: &GraphLayout) -> String {
+    let order = layout.order.iter().map(|c| c.id()).collect::<Vec<_>>().join(",");
+    format!(
+        "order={order}\nrefs={}\ngraph={}\nauthor={}\nmessage={}\ndate={}\nsha={}\nshow_refs={}\nshow_graph={}\nshow_author={}\nshow_date={}\nshow_sha={}\ncompact={}\n",
+        layout.refs, layout.graph, layout.author, layout.message, layout.date, layout.sha,
+        layout.show_refs as u8, layout.show_graph as u8, layout.show_author as u8, layout.show_date as u8, layout.show_sha as u8,
+        layout.compact as u8,
+    )
+}
+
 pub fn save(layout: &GraphLayout) {
     let Some(path) = file() else { return };
     if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
-    let order = layout.order.iter().map(|c| c.id()).collect::<Vec<_>>().join(",");
-    let body = format!(
-        "order={order}\nrefs={}\ngraph={}\nauthor={}\ndate={}\nsha={}\nshow_refs={}\nshow_graph={}\nshow_author={}\nshow_date={}\nshow_sha={}\ncompact={}\n",
-        layout.refs, layout.graph, layout.author, layout.date, layout.sha,
-        layout.show_refs as u8, layout.show_graph as u8, layout.show_author as u8, layout.show_date as u8, layout.show_sha as u8,
-        layout.compact as u8,
-    );
-    let _ = fs::write(path, body);
+    let _ = fs::write(path, serialize(layout));
 }
 
 #[cfg(test)]
@@ -203,10 +212,12 @@ mod tests {
     }
 
     #[test]
-    fn message_column_stays_flexible() {
-        let layout = GraphLayout::default();
+    fn message_column_stays_flexible_until_resized() {
+        let mut layout = GraphLayout::default();
         assert!(layout.width(GraphCol::Message, 80.).is_none());
         assert_eq!(layout.width(GraphCol::Graph, 68.), Some(68.));
+        layout.set_width(GraphCol::Message, 320.);
+        assert_eq!(layout.width(GraphCol::Message, 80.), Some(320.));
     }
 
     #[test]
@@ -217,9 +228,36 @@ mod tests {
         layout.set_width(GraphCol::Refs, 900.);
         assert_eq!(layout.refs, 420.);
         layout.set_width(GraphCol::Graph, 10.);
-        assert_eq!(layout.graph, 108.);
+        assert_eq!(layout.graph, 64.);
         layout.set_width(GraphCol::Graph, 900.);
         assert_eq!(layout.graph, 520.);
+        layout.set_width(GraphCol::Message, 20.);
+        assert_eq!(layout.message, 80.);
+        layout.set_width(GraphCol::Author, 400.);
+        assert_eq!(layout.author, 260.);
+        layout.set_width(GraphCol::Date, 10.);
+        assert_eq!(layout.date, 60.);
+    }
+
+    #[test]
+    fn widths_round_trip_through_saved_text() {
+        let mut layout = GraphLayout::default();
+        layout.set_width(GraphCol::Refs, 240.);
+        layout.set_width(GraphCol::Graph, 160.);
+        layout.set_width(GraphCol::Author, 140.);
+        layout.set_width(GraphCol::Message, 300.);
+        layout.set_width(GraphCol::Date, 100.);
+        layout.set_width(GraphCol::Sha, 90.);
+        layout.show_date = true;
+        let loaded = parse(&serialize(&layout));
+        assert_eq!(loaded.refs, 240.);
+        assert_eq!(loaded.graph, 160.);
+        assert_eq!(loaded.author, 140.);
+        assert_eq!(loaded.message, 300.);
+        assert_eq!(loaded.date, 100.);
+        assert_eq!(loaded.sha, 90.);
+        assert!(loaded.show_date);
+        assert_eq!(loaded.width(GraphCol::Message, 68.), Some(300.));
     }
 
     #[test]
