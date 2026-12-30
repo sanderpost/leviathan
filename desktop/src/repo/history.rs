@@ -594,12 +594,35 @@ impl Repo {
         }
         self.read("Searching", w, cx, move |r| {
             let hits = insight::search(r, &query, 50_000)?;
+            let labels = graph::ref_labels(r).unwrap_or_default();
             Ok(hits.ids.into_iter().filter_map(|id| {
-                let commit = r.find_commit(id.parse().ok()?).ok()?;
-                let text = format!("{}  ·  {}", commit.summary().unwrap_or(""), commit.author().name().unwrap_or(""));
-                Some((id, text))
-            }).collect())
-        }, |s, rows, w, _| {
+                let oid = id.parse().ok()?;
+                let commit = r.find_commit(oid).ok()?;
+                Some(graph::GraphRow {
+                    short_id: id[..7.min(id.len())].to_string(),
+                    summary: commit.summary().unwrap_or("").to_string(),
+                    author: commit.author().name().unwrap_or("").to_string(),
+                    email: commit.author().email().unwrap_or("").to_string(),
+                    time: commit.time().seconds(),
+                    parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+                    refs: labels.get(&oid).cloned().unwrap_or_default(),
+                    column: 0,
+                    color: 0,
+                    top: vec![],
+                    bottom: vec![],
+                    width: 1,
+                    stash_index: None,
+                    id,
+                })
+            }).collect::<Vec<_>>())
+        }, |s, mut rows, w, _| {
+            if let Some(data) = &s.data {
+                for row in &mut rows {
+                    if let Some(existing) = data.graph.rows.iter().find(|r| r.id == row.id) {
+                        *row = existing.clone();
+                    }
+                }
+            }
             s.results = Some(rows);
             s.graph_scroll = UniformListScrollHandle::new();
             s.focus.focus(w);
@@ -610,7 +633,7 @@ impl Repo {
         let id = self.selected_id.as_ref()?;
         let wip = self.dirty() && self.results.is_none();
         if let Some(results) = &self.results {
-            results.iter().position(|(hit, _)| hit == id)
+            results.iter().position(|row| &row.id == id)
         } else {
             self.data.as_ref()?.graph.rows.iter().position(|r| &r.id == id).map(|i| i + wip as usize)
         }
@@ -628,7 +651,7 @@ impl Repo {
             return;
         }
         let idx = if self.dirty() && self.results.is_none() { i.saturating_sub(1) } else { i };
-        let id = if let Some(results) = &self.results { results.get(i).map(|(id, _)| id) }
+        let id = if let Some(results) = &self.results { results.get(i).map(|r| &r.id) }
             else { self.data.as_ref().and_then(|s| s.graph.rows.get(idx)).map(|r| &r.id) };
         if let Some(id) = id { self.inspect(id.clone(), false, w, cx); }
     }
@@ -677,12 +700,36 @@ impl Repo {
     }
 
     fn set_refs_hover(&mut self, row_id: String, hovered: bool, cx: &mut Context<Self>) {
-        // Keep the expanded stack mounted after the pointer leaves. Collapsing on
-        // hover-out unmounts the pill and closes its context menu on mouse-up.
-        if hovered && self.hovered_refs.as_deref() != Some(row_id.as_str()) {
-            self.hovered_refs = Some(row_id);
-            cx.notify();
+        if hovered {
+            self.refs_hover_gen = self.refs_hover_gen.wrapping_add(1);
+            if self.hovered_refs.as_deref() != Some(row_id.as_str()) {
+                self.hovered_refs = Some(row_id);
+                cx.notify();
+            }
+            return;
         }
+        if self.hovered_refs.as_deref() != Some(row_id.as_str()) { return; }
+        self.refs_hover_gen = self.refs_hover_gen.wrapping_add(1);
+        let token = self.refs_hover_gen;
+        cx.spawn(async move |view, cx| {
+            Timer::after(Duration::from_millis(120)).await;
+            let _ = view.update(cx, |this, cx| {
+                if this.refs_hover_gen == token && this.hovered_refs.as_deref() == Some(row_id.as_str()) {
+                    this.hovered_refs = None;
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    fn graph_columns(&self) -> Vec<GraphCol> {
+        self.layout.visible().into_iter().filter(|col| {
+            !(self.results.is_some() && *col == GraphCol::Graph)
+        }).collect()
+    }
+
+    fn show_graph_col(&self) -> bool {
+        self.layout.show_graph && self.results.is_none()
     }
 
     fn ref_pills(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Stateful<Div> {
@@ -691,26 +738,32 @@ impl Repo {
             append_detached_worktree_pills(&mut pills, &r.id, &d.trees);
         }
         let color = lane(r.color);
-        let row_id = r.id.clone();
         let width = self.layout.refs;
-        let connector = self.layout.show_graph && !pills.is_empty();
+        let connector = self.show_graph_col() && !pills.is_empty();
+        let expanded = pills.len() > 1 && self.hovered_refs.as_deref() == Some(r.id.as_str());
         let mut wrap = row().w(px(width)).flex_none().pl_2().gap_1().h_full().items_center().relative()
-            .id(SharedString::from(format!("refs:{}", r.id)))
-            .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
-                s.set_refs_hover(row_id.clone(), *hovered, cx);
-            }));
+            .overflow_hidden()
+            .id(SharedString::from(format!("refs:{}", r.id)));
         if pills.is_empty() { return wrap; }
         let origins = self.refs_origins.clone();
         let origin_id = r.id.clone();
-        wrap = wrap.child(canvas(move |bounds, _, _| {
+        let hover_id = r.id.clone();
+        let mut cluster = row().id(SharedString::from(format!("refs-cluster:{}", r.id)))
+            .gap_1().items_center().min_w_0().flex_shrink()
+            .when(expanded, |s| s.opacity(0.))
+            .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                s.set_refs_hover(hover_id.clone(), *hovered, cx);
+            }));
+        cluster = cluster.child(canvas(move |bounds, _, _| {
             origins.borrow_mut().insert(origin_id.clone(), bounds.origin);
         }, |_, _, _, _| {}).absolute().size_full());
-        wrap = wrap.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
+        cluster = cluster.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
         if pills.len() > 1 {
-            wrap = wrap.child(div().px_1().h(px(if self.compact { 16. } else { PILL_HEIGHT })).rounded(px(4.)).text_size(px(9.5)).font_weight(FontWeight::BOLD)
+            cluster = cluster.child(div().flex_none().px_1().h(px(if self.compact { 16. } else { PILL_HEIGHT })).rounded(px(4.)).text_size(px(9.5)).font_weight(FontWeight::BOLD)
                 .bg(lane_alpha(color, 0.26)).border_1().border_color(lane_alpha(color, 0.8))
                 .child(format!("+{}", pills.len() - 1)));
         }
+        wrap = wrap.child(cluster);
         if connector {
             wrap = wrap.child(div().flex_1().h(px(if self.compact { 1.2 } else { 1.5 })).min_w(px(4.)).bg(lane_alpha(color, 0.75)));
         }
@@ -725,14 +778,14 @@ impl Repo {
         if pills.len() < 2 { return None; }
         let origin = *self.refs_origins.borrow().get(&r.id)?;
         let color = lane(r.color);
-        let mut stack = col().rounded_sm().overflow_hidden()
+        let mut stack = div().flex().flex_col().flex_none().rounded_sm().overflow_hidden()
             .bg(rgb(PANEL())).border_1().border_color(rgb(color)).shadow_lg();
         for (i, pill) in pills.iter().enumerate() {
             if i > 0 { stack = stack.child(div().h(px(1.)).w_full().bg(rgb(mix(PANEL(), color, 0.32)))); }
             stack = stack.child(self.pill_view(pill, color, r.id.clone(), true, cx));
         }
         let row_id = r.id.clone();
-        Some((origin, div().id(SharedString::from(format!("refs-stack:{}", r.id))).occlude()
+        Some((origin, div().id(SharedString::from(format!("refs-stack:{}", r.id))).flex_none().occlude()
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                 s.set_refs_hover(row_id.clone(), *hovered, cx);
             }))
@@ -748,13 +801,21 @@ impl Repo {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
         let fill = if pill.tag { 0.12 } else if pill.current { 0.30 } else if pill.remote_only() { 0.09 } else { 0.18 };
+        let help = pill.display.clone();
         let mut chip = row().id(SharedString::from(format!("pill:{}:{}:{}", commit, pill.display, stacked as u8)))
-            .flex_none().h(px(if self.compact { 16. } else { PILL_HEIGHT })).px_1p5().gap_1().items_center().cursor_pointer()
-            .when(!stacked, |s| s.rounded(px(4.)).border_1().border_color(lane_alpha(color, if pill.current { 1. } else { 0.72 })))
-            .bg(lane_alpha(color, fill));
+            .h(px(if self.compact { 16. } else { PILL_HEIGHT })).px_1p5().gap_1().items_center().cursor_pointer()
+            .when(stacked, |s| s.flex_none())
+            .when(!stacked, |s| s.min_w_0().flex_shrink().overflow_hidden().rounded(px(4.)).border_1().border_color(lane_alpha(color, if pill.current { 1. } else { 0.72 })))
+            .bg(lane_alpha(color, fill))
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(help.clone()).build(w, cx));
         if pill.current { chip = chip.child(icon("icons/check.svg", 8.5, color)); }
         if pill.tag { chip = chip.child(icon("icons/tag.svg", 8.5, color)); }
-        chip = chip.child(label(pill.display.clone(), TEXT()).text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
+        let name = if stacked {
+            plain(pill.display.clone(), TEXT()).whitespace_nowrap().flex_none()
+        } else {
+            label(pill.display.clone(), TEXT()).min_w_0()
+        };
+        chip = chip.child(name.text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
         if pill.local { chip = chip.child(icon("icons/laptop.svg", 9.5, TEXT())); }
         if pill.remote { chip = chip.child(icon("icons/cloud.svg", 9.5, RENAMED())); }
         if pill.detached_worktree || pill.worktree_path.is_some() {
@@ -794,14 +855,14 @@ impl Repo {
                 let connector = self.layout.show_refs && self.data.as_ref().is_some_and(|d| row_has_pills(&r.refs, &r.id, &d.trees));
                 div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email, connector)).into_any_element()
             }
-            GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().px_2().into_any_element(),
+            GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().overflow_hidden().px_2().into_any_element(),
             GraphCol::Message => {
-                let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
+                let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).min_w_0().overflow_hidden().text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
                 if self.layout.message > 0. { text.w(px(self.layout.message)).flex_none().into_any_element() }
                 else { text.flex_1().into_any_element() }
             }
-            GraphCol::Date => label(ago(r.time), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.date)).flex_none().px_2().into_any_element(),
-            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).w(px(self.layout.sha)).flex_none().px_2().into_any_element(),
+            GraphCol::Date => label(ago(r.time), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.date)).flex_none().overflow_hidden().px_2().into_any_element(),
+            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).w(px(self.layout.sha)).flex_none().overflow_hidden().px_2().into_any_element(),
         }
     }
 
@@ -812,50 +873,48 @@ impl Repo {
         let (height, _, _, _) = metrics(self.compact);
         let mut line = row().id(i + 1).relative().h(px(height)).w_full().cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER())));
-        let id = if let Some(results) = &self.results {
-            let (id, text) = &results[i];
-            line = line.child(label(id[..7.min(id.len())].to_string(), ACCENT()).px_2()).child(label(text.clone(), TEXT()));
-            id.clone()
+        let r = if let Some(results) = &self.results {
+            results[i].clone()
         } else {
-            let r = &self.data.as_ref().unwrap().graph.rows[i];
-            let selected = self.selected_id.as_ref() == Some(&r.id);
-            let head = r.refs.iter().any(|t| t.is_current || t.kind == "head");
-            let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
-            let wip_into = self.dirty() && head_id.as_deref() == Some(r.id.as_str());
-            let color = lane(r.color);
-            let tint_start = self.lane_tint_start(r.column);
-            let tint_radius = if tint_start > 0. { (height - 4.) / 2. } else { 0. };
-            line = line.child(div().absolute().left(px(tint_start)).right_0().top(px(2.)).bottom(px(2.))
-                .rounded_l(px(tint_radius))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(lane_alpha(color, 0.08), 0.),
-                    linear_color_stop(lane_alpha(color, 0.02), 1.),
-                )));
-            for col in self.layout.visible() {
-                let cell = self.column_cell(col, r, head, wip_into, cx);
-                if col == GraphCol::Refs {
-                    // Pills own their context menus. A row menu here would open on top of them.
-                    line = line.child(cell);
-                } else {
-                    let entity = cx.entity();
-                    let commit = r.id.clone();
-                    line = line.child(with_menu(div().child(cell), move |menu, w, cx| {
-                        let model = entity.read(cx).menu_model();
-                        model.commit_menu(menu, commit.clone(), entity.clone(), w, cx)
-                    }));
-                }
-            }
-            if selected {
-                let start = self.selection_highlight_start(r.column);
-                let (_, _, node_r, _) = metrics(self.compact);
-                line = line.child(div().absolute().left(px(start)).right_0().top_0().bottom_0()
-                    .rounded_l(px(if start > 0. { node_r } else { 0. }))
-                    .bg(lane_alpha(ACCENT(), 0.16))
-                    .border_1().border_color(rgb(ACCENT())));
-            }
-            r.id.clone()
+            self.data.as_ref().unwrap().graph.rows[i].clone()
         };
+        let selected = self.selected_id.as_ref() == Some(&r.id);
+        let head = r.refs.iter().any(|t| t.is_current || t.kind == "head");
+        let head_id = self.data.as_ref().and_then(|d| d.status.head_id.clone());
+        let wip_into = self.dirty() && self.results.is_none() && head_id.as_deref() == Some(r.id.as_str());
+        let color = lane(r.color);
+        let tint_start = self.lane_tint_start(r.column);
+        let tint_radius = if tint_start > 0. { (height - 4.) / 2. } else { 0. };
+        line = line.child(div().absolute().left(px(tint_start)).right_0().top(px(2.)).bottom(px(2.))
+            .rounded_l(px(tint_radius))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(lane_alpha(color, 0.08), 0.),
+                linear_color_stop(lane_alpha(color, 0.02), 1.),
+            )));
+        for col in self.graph_columns() {
+            let cell = self.column_cell(col, &r, head, wip_into, cx);
+            if col == GraphCol::Refs {
+                // Pills own their context menus. A row menu here would open on top of them.
+                line = line.child(cell);
+            } else {
+                let entity = cx.entity();
+                let commit = r.id.clone();
+                line = line.child(with_menu(div().child(cell), move |menu, w, cx| {
+                    let model = entity.read(cx).menu_model();
+                    model.commit_menu(menu, commit.clone(), entity.clone(), w, cx)
+                }));
+            }
+        }
+        if selected {
+            let start = self.selection_highlight_start(r.column);
+            let (_, _, node_r, _) = metrics(self.compact);
+            line = line.child(div().absolute().left(px(start)).right_0().top_0().bottom_0()
+                .rounded_l(px(if start > 0. { node_r } else { 0. }))
+                .bg(lane_alpha(ACCENT(), 0.16))
+                .border_1().border_color(rgb(ACCENT())));
+        }
+        let id = r.id.clone();
         line.on_click(cx.listener({
             let id = id.clone();
             move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)
@@ -916,12 +975,20 @@ impl Repo {
     /// Mac `bandStartX`: tint starts at the commit-node center. A flexible column
     /// before the graph makes the Mac band start at the row's left edge.
     fn lane_tint_start(&self, column: usize) -> f32 {
+        if !self.show_graph_col() { return 0.; }
         columns::tint_start_x(&self.layout, column, self.compact, self.graph_auto_width())
     }
 
     /// Mac `selectionHighlightStartX`: the highlight skips Branch/Tag and begins
     /// at the commit-node center when the graph column is visible.
     fn selection_highlight_start(&self, column: usize) -> f32 {
+        if !self.show_graph_col() {
+            return if self.layout.show_refs && self.graph_columns().first() == Some(&GraphCol::Refs) {
+                self.layout.refs
+            } else {
+                0.
+            };
+        }
         columns::selection_start_x(&self.layout, column, self.compact, self.graph_auto_width(), self.message_width.get())
     }
 
@@ -995,10 +1062,10 @@ impl Repo {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| {
                 if s.resize.take().is_some() { columns::save(&s.layout); }
             }));
-        for col in self.layout.visible() {
+        for col in self.graph_columns() {
             header = header.child(self.header_cell(col, auto_graph, cx));
         }
-        let message_flex = self.layout.visible().contains(&GraphCol::Message) && self.layout.message <= 0.;
+        let message_flex = self.graph_columns().contains(&GraphCol::Message) && self.layout.message <= 0.;
         if !message_flex {
             header = header.child(div().flex_1());
         }
@@ -1051,10 +1118,13 @@ impl Repo {
                 range.map(|i| s.graph_row(i, cx)).collect::<Vec<_>>()
             })).track_scroll(self.graph_scroll.clone()).flex_1())
             .when_some(self.hovered_refs.as_ref().and_then(|id| {
-                d.graph.rows.iter().find(|r| r.id == *id).and_then(|r| self.refs_stack(r, cx))
+                d.graph.rows.iter().find(|r| r.id == *id)
+                    .or_else(|| self.results.as_ref().and_then(|rows| rows.iter().find(|r| r.id == *id)))
+                    .and_then(|r| self.refs_stack(r, cx))
             }), |s, (origin, stack)| {
-                let panel = self.history_origin.get();
-                s.child(div().absolute().left(origin.x - panel.x).top(origin.y - panel.y).child(stack))
+                s.child(deferred(
+                    anchored().position(origin).anchor(Corner::TopLeft).snap_to_window_with_margin(px(8.)).child(stack)
+                ).with_priority(2))
             })
             .when(d.graph.has_more && self.results.is_none() && !crate::prefs::get().show_all_commits, |s| {
                 if crate::prefs::get().lazy_load {

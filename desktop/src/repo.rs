@@ -47,6 +47,7 @@ pub(super) struct MenuModel {
     forge: Option<leviathan_core::forge::ForgeStatus>,
     prs: Vec<leviathan_core::forge::PullRequest>,
     selected_id: Option<String>,
+    results: Option<Vec<graph::GraphRow>>,
 }
 
 impl Repo {
@@ -57,6 +58,7 @@ impl Repo {
             forge: self.forge.clone(),
             prs: self.prs.clone(),
             selected_id: self.selected_id.clone(),
+            results: self.results.clone(),
         }
     }
 }
@@ -113,7 +115,7 @@ pub struct Repo {
     window_was_active: bool,
     search: Entity<InputState>,
     sidebar_filter: Entity<InputState>,
-    results: Option<Vec<(String, String)>>,
+    results: Option<Vec<graph::GraphRow>>,
     requests: std::collections::HashMap<String, usize>,
     prs: Vec<leviathan_core::forge::PullRequest>,
     forge: Option<leviathan_core::forge::ForgeStatus>,
@@ -134,6 +136,7 @@ pub struct Repo {
     collapsed_staged: Option<HashSet<String>>,
     commit_tree: bool,
     hovered_refs: Option<String>,
+    refs_hover_gen: u64,
     refs_origins: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Point<Pixels>>>>,
     history_origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     layout: crate::columns::GraphLayout,
@@ -185,7 +188,7 @@ impl Repo {
             split: false, ignore: false, full: false, highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
-            hovered_refs: None, refs_origins: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), history_origin: std::rc::Rc::new(std::cell::Cell::new(Point::default())), layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
+            hovered_refs: None, refs_hover_gen: 0, refs_origins: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), history_origin: std::rc::Rc::new(std::cell::Cell::new(Point::default())), layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
             reset_confirm: None, reset_focus: cx.focus_handle(),
             action_confirm: None, confirm_focus: cx.focus_handle(),
             demo_applied: false, jump_head_pending: false,

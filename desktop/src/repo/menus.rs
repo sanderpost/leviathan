@@ -130,10 +130,22 @@ impl MenuModel {
         self.prs.iter().find(|p| p.head == branch && p.cross != Some(true)).cloned()
     }
 
+    fn graph_row(&self, id: &str) -> Option<graph::GraphRow> {
+        self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == id).cloned())
+            .or_else(|| self.results.as_ref().and_then(|rows| rows.iter().find(|r| r.id == id).cloned()))
+    }
+
     pub(super) fn commit_menu(&self, menu: PopupMenu, id: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        let Some(row) = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == id)) else {
+        let Some(row) = self.graph_row(&id) else {
             return menu.item(copy_item("Copy SHA", id));
         };
+        if let Some(idx) = row.stash_index {
+            if let Some(stash) = self.data.as_ref().and_then(|d| {
+                d.refs.stashes.iter().find(|s| s.index == idx || s.target == row.id).cloned()
+            }) {
+                return self.stash_graph_menu(menu, stash, row.id.clone(), repo);
+            }
+        }
         let current = self.data.as_ref().and_then(|d| d.status.branch.clone()).unwrap_or_else(|| "HEAD".into());
         let locals: Vec<_> = row.refs.iter().filter(|r| r.kind == "local" && !r.is_current).cloned().collect();
         let remotes: Vec<_> = row.refs.iter().filter(|r| r.kind == "remote").cloned().collect();
@@ -312,6 +324,21 @@ impl MenuModel {
         menu
     }
 
+    fn stash_graph_menu(&self, menu: PopupMenu, stash: refs::StashInfo, commit: String, repo: Entity<Repo>) -> PopupMenu {
+        let index = stash.index as u64;
+        let mut menu = menu.min_w(px(220.));
+        menu = menu.item(act(repo.clone(), "Apply Stash", move |s, w, cx| s.run("Apply stash", Git::StashApply { index }, w, cx)));
+        menu = menu.item(act(repo.clone(), "Pop Stash", move |s, w, cx| s.run("Pop stash", Git::StashPop { index }, w, cx)));
+        menu = menu.item(act(repo.clone(), "Create Branch from Stash…", move |s, w, cx| {
+            s.form("Branch from stash", &[("Branch name", "")], &["Create"],
+                move |v, _| Git::StashBranch { name: v[0].clone(), index }, w, cx);
+        }));
+        menu = menu.separator();
+        menu = menu.item(copy_item("Copy Stash SHA", commit));
+        menu = menu.separator();
+        menu.item(act(repo, "Drop Stash…", move |s, w, cx| s.run("Drop stash", Git::StashDrop { index }, w, cx)))
+    }
+
     pub(super) fn pill_menu(&self, menu: PopupMenu, pill: GraphPill, commit: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         if pill.detached_worktree {
             return self.detached_worktree_pill_menu(menu, &pill, repo);
@@ -328,7 +355,7 @@ impl MenuModel {
             .or_else(|| remote.as_ref().map(|b| b.name.clone()))
             .unwrap_or_else(|| pill.display.clone());
         let is_head = local.as_ref().is_some_and(|b| b.is_head);
-        let row = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.id == commit)).cloned();
+        let row = self.graph_row(&commit);
         let short = row.as_ref().map(|r| r.short_id.clone()).unwrap_or_else(|| commit[..7.min(commit.len())].to_string());
         let parents = row.as_ref().map(|r| r.parents.len()).unwrap_or(1);
         let summary = row.as_ref().map(|r| r.summary.clone()).unwrap_or_default();
