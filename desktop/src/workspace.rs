@@ -1,6 +1,11 @@
 use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo}, ui::*, update::{self, Available}};
 use gpui::{prelude::*, *};
-use gpui_component::{input::{Input, InputState}, IconNamed};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    input::{Input, InputState},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu},
+    IconNamed,
+};
 use leviathan_core::{error::Result, ops};
 use std::{fs, path::PathBuf};
 
@@ -283,7 +288,7 @@ impl Workspace {
     }
 
     fn tab_switcher(&self, cx: &Context<Self>) -> impl IntoElement {
-        let mut list = col().id("tab-switcher").absolute().top(px(TAB_HEIGHT)).right(px(40.)).w(px(320.)).max_h(px(360.)).overflow_y_scroll()
+        let mut list = col().id("tab-switcher").absolute().top(px(MENU_HEIGHT + TAB_HEIGHT)).right(px(40.)).w(px(320.)).max_h(px(360.)).overflow_y_scroll()
             .p_2().gap_1().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg().rounded_md();
         list = list.child(heading("OPEN TABS"));
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -531,8 +536,235 @@ impl Workspace {
     }
 }
 
+fn tab_menu(menu: PopupMenu, workspace: Entity<Workspace>, index: usize, path: String) -> PopupMenu {
+    menu.min_w(px(200.))
+        .item(tab_item("Close Tab", {
+            let workspace = workspace.clone();
+            move |_, w, cx| {
+                let workspace = workspace.clone();
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| this.close(index, window, cx));
+                    });
+                });
+            }
+        }))
+        .item(tab_item("Close other tabs", {
+            let workspace = workspace.clone();
+            move |_, w, cx| {
+                let workspace = workspace.clone();
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| this.close_others(index, window, cx));
+                    });
+                });
+            }
+        }))
+        .separator()
+        .item(tab_item("Reveal repository", move |_, _, _| crate::repo::menus_reveal(&path)))
+}
+
+fn tab_item(
+    label: impl Into<SharedString>,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
+) -> gpui_component::menu::PopupMenuItem {
+    let label = label.into();
+    let mouse = handler.clone();
+    let rendered = label.clone();
+    gpui_component::menu::PopupMenuItem::element(move |_, _| {
+        let mouse = mouse.clone();
+        let rendered = rendered.clone();
+        div().id(rendered.clone()).w_full().cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                mouse(&ClickEvent::default(), window, cx);
+            })
+            .child(rendered.clone())
+    })
+    .on_click(handler)
+}
+
+impl Workspace {
+    fn menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.entity();
+        let repo = self.active.map(|i| self.tabs[i].clone());
+        let file = {
+            let workspace = workspace.clone();
+            let has_tab = self.active.is_some();
+            let tab_count = self.tabs.len();
+            Button::new("menu-file").label("File").ghost().compact().dropdown_menu(move |menu, _, _| {
+                file_menu(menu, workspace.clone(), has_tab, tab_count)
+            })
+        };
+        let edit = if let Some(repo) = repo.clone() {
+            let entity = repo.clone();
+            Button::new("menu-edit").label("Edit").ghost().compact().dropdown_menu(move |menu, _, cx| {
+                entity.read(cx).edit_menu(menu, entity.clone())
+            }).into_any_element()
+        } else {
+            Button::new("menu-edit").label("Edit").ghost().compact().dropdown_menu(|menu, _, _| {
+                menu.min_w(px(220.))
+                    .item(crate::repo::menus::menu_item("Cut", Some("Ctrl+X"), false, |_, w, cx| {
+                        w.dispatch_action(Box::new(gpui_component::input::Cut), cx);
+                    }))
+                    .item(crate::repo::menus::menu_item("Copy", Some("Ctrl+C"), false, |_, w, cx| {
+                        w.dispatch_action(Box::new(gpui_component::input::Copy), cx);
+                    }))
+                    .item(crate::repo::menus::menu_item("Paste", Some("Ctrl+V"), false, |_, w, cx| {
+                        w.dispatch_action(Box::new(gpui_component::input::Paste), cx);
+                    }))
+                    .separator()
+                    .item(crate::repo::menus::menu_item("Select All", Some("Ctrl+A"), false, |_, w, cx| {
+                        w.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+                    }))
+            }).into_any_element()
+        };
+        let view = if let Some(repo) = repo.clone() {
+            let entity = repo.clone();
+            Button::new("menu-view").label("View").ghost().compact().dropdown_menu(move |menu, _, cx| {
+                entity.read(cx).view_menu(menu, entity.clone())
+            }).into_any_element()
+        } else {
+            Button::new("menu-view").label("View").ghost().compact().dropdown_menu(|menu, _, _| {
+                menu.min_w(px(220.))
+                    .item(crate::repo::menus::menu_item("Toggle Sidebar", Some("Ctrl+J"), true, |_, _, _| {}))
+                    .item(crate::repo::menus::menu_item("Show Working Changes", Some("Ctrl+0"), true, |_, _, _| {}))
+            }).into_any_element()
+        };
+        let repository = if let Some(repo) = repo.clone() {
+            let entity = repo.clone();
+            Button::new("menu-repository").label("Repository").ghost().compact().dropdown_menu(move |menu, _, cx| {
+                entity.read(cx).repository_menu(menu, entity.clone())
+            }).into_any_element()
+        } else {
+            Button::new("menu-repository").label("Repository").ghost().compact().dropdown_menu(|menu, _, _| {
+                disabled_repository_menu(menu)
+            }).into_any_element()
+        };
+        let window = {
+            let workspace = workspace.clone();
+            let tab_count = self.tabs.len();
+            Button::new("menu-window").label("Window").ghost().compact().dropdown_menu(move |menu, _, _| {
+                window_menu(menu, workspace.clone(), tab_count)
+            })
+        };
+        let help = if let Some(repo) = repo {
+            let entity = repo.clone();
+            Button::new("menu-help").label("Help").ghost().compact().dropdown_menu(move |menu, _, cx| {
+                entity.read(cx).help_menu(menu, entity.clone())
+            }).into_any_element()
+        } else {
+            let workspace = workspace.clone();
+            Button::new("menu-help").label("Help").ghost().compact().dropdown_menu(move |menu, _, _| {
+                help_menu_workspace(menu, workspace.clone())
+            }).into_any_element()
+        };
+        row().id("menu-bar").flex_none().h(px(MENU_HEIGHT)).px_2().gap_0p5().items_center()
+            .bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
+            .child(file)
+            .child(edit)
+            .child(view)
+            .child(repository)
+            .child(window)
+            .child(help)
+    }
+}
+
+fn workspace_item(
+    workspace: Entity<Workspace>,
+    label: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+    disabled: bool,
+    f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
+) -> gpui_component::menu::PopupMenuItem {
+    crate::repo::menus::menu_item(label, shortcut, disabled, move |_, w, cx| {
+        if disabled { return; }
+        let handle = w.window_handle();
+        let f = f.clone();
+        let workspace = workspace.clone();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    f(this, window, cx);
+                    cx.notify();
+                });
+            });
+        });
+    })
+}
+
+fn file_menu(menu: PopupMenu, workspace: Entity<Workspace>, has_tab: bool, tab_count: usize) -> PopupMenu {
+    let mut menu = menu.min_w(px(240.))
+        .item(workspace_item(workspace.clone(), "New Tab", Some("Ctrl+T"), false, |this, w, cx| this.select(None, w, cx)))
+        .item(workspace_item(workspace.clone(), "Open Repository…", Some("Ctrl+O"), false, |this, w, cx| this.browse(true, w, cx)))
+        .item(workspace_item(workspace.clone(), "Close Tab", Some("Ctrl+W"), !has_tab, |this, w, cx| {
+            if let Some(i) = this.active { this.close(i, w, cx); }
+        }))
+        .separator()
+        .item(workspace_item(workspace.clone(), "Previous Tab", Some("Ctrl+Shift+["), tab_count < 2, |this, w, cx| this.cycle_tab(-1, w, cx)))
+        .item(workspace_item(workspace.clone(), "Next Tab", Some("Ctrl+Shift+]"), tab_count < 2, |this, w, cx| this.cycle_tab(1, w, cx)));
+    for idx in 0..9 {
+        let enabled = idx < tab_count;
+        menu = menu.item(workspace_item(workspace.clone(), format!("Tab {}", idx + 1), Some(match idx {
+            0 => "Ctrl+1", 1 => "Ctrl+2", 2 => "Ctrl+3", 3 => "Ctrl+4", 4 => "Ctrl+5",
+            5 => "Ctrl+6", 6 => "Ctrl+7", 7 => "Ctrl+8", _ => "Ctrl+9",
+        }), !enabled, move |this, w, cx| this.select(Some(idx), w, cx)));
+    }
+    menu.separator()
+        .item(workspace_item(workspace.clone(), "Settings…", Some("Ctrl+,"), false, |this, _, cx| this.open_settings(cx)))
+        .item(workspace_item(workspace, "Quit", Some("Ctrl+Q"), false, |_, _, cx| cx.quit()))
+}
+
+fn window_menu(menu: PopupMenu, workspace: Entity<Workspace>, tab_count: usize) -> PopupMenu {
+    menu.min_w(px(220.))
+        .item(crate::repo::menus::menu_item("Minimize", None, false, |_, w, _| w.minimize_window()))
+        .separator()
+        .item(workspace_item(workspace.clone(), "Previous Tab", Some("Ctrl+Shift+["), tab_count < 2, |this, w, cx| this.cycle_tab(-1, w, cx)))
+        .item(workspace_item(workspace, "Next Tab", Some("Ctrl+Shift+]"), tab_count < 2, |this, w, cx| this.cycle_tab(1, w, cx)))
+}
+
+fn help_menu_workspace(menu: PopupMenu, workspace: Entity<Workspace>) -> PopupMenu {
+    menu.min_w(px(220.))
+        .item(crate::repo::menus::menu_item("Keyboard Shortcuts", None, true, |_, _, _| {}))
+        .separator()
+        .item(workspace_item(workspace.clone(), "Check for Updates…", None, false, |this, w, cx| this.check_for_updates(true, w, cx)))
+        .item(workspace_item(workspace, "About Leviathan", None, false, |this, _, cx| this.open_about(cx)))
+}
+
+fn disabled_repository_menu(menu: PopupMenu) -> PopupMenu {
+    menu.min_w(px(280.))
+        .item(crate::repo::menus::menu_item("Undo Git Action", Some("Ctrl+Alt+Z"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Redo Git Action", Some("Ctrl+Alt+Shift+Z"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Show Reflog…", None, true, |_, _, _| {}))
+        .separator()
+        .item(crate::repo::menus::menu_item("Refresh", Some("Ctrl+R"), true, |_, _, _| {}))
+        .separator()
+        .item(crate::repo::menus::menu_item("Fetch All", Some("Ctrl+Shift+F"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Pull", Some("Ctrl+Shift+P"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Push", Some("Ctrl+Shift+U"), true, |_, _, _| {}))
+        .separator()
+        .item(crate::repo::menus::menu_item("New Branch…", Some("Ctrl+Shift+B"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("New Worktree…", Some("Ctrl+Alt+W"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Prune Stale Worktrees", None, true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Create Pull Request…", None, true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Stash…", Some("Ctrl+Shift+S"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Pop Latest Stash", None, true, |_, _, _| {}))
+        .separator()
+        .item(crate::repo::menus::menu_item("Stage All", Some("Ctrl+Shift+A"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Unstage All", Some("Ctrl+Alt+U"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Show Working Changes", Some("Ctrl+0"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Focus Commit Message", Some("Ctrl+Shift+M"), true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Filter Sidebar", Some("Ctrl+Alt+F"), true, |_, _, _| {}))
+        .separator()
+        .item(crate::repo::menus::menu_item("Add Submodule…", None, true, |_, _, _| {}))
+        .item(crate::repo::menus::menu_item("Track Files with Git LFS…", None, true, |_, _, _| {}))
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu_bar = self.menu_bar(cx).into_any_element();
         let mut tabs = row().id("tabs").overflow_x_scroll().flex_1().h_full();
         for (i, tab) in self.tabs.iter().enumerate() {
             let active = self.active == Some(i);
@@ -540,7 +772,8 @@ impl Render for Workspace {
             let name = repo.info.name.clone();
             let branch = repo.data_branch();
             let worktree = repo.info.is_worktree == Some(true);
-            tabs = tabs.child(row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
+            let path = repo.info.path.clone();
+            let item = row().id(i).flex_none().h_full().px_2p5().gap_1p5().min_w(px(110.)).max_w(px(220.))
                 .cursor_pointer()
                 .when(active, |s| s.bg(rgb(SURFACE())))
                 .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
@@ -552,12 +785,10 @@ impl Render for Workspace {
                 .child(label(name, if active { TEXT() } else { DIM() }).text_xs().when(active, |s| s.font_weight(FontWeight::SEMIBOLD)))
                 .when(active, |s| s.when_some(branch, |s, b| s.child(label(b, MUTED()).text_xs().max_w(px(90.)))))
                 .child(icon_button_sm(cx, ("close-tab", i), "icons/x.svg", "Close tab", move |this, w, cx| this.close(i, w, cx)))
-                .when(active && self.tabs.len() > 1, |s| s.child(icon_button_sm(cx, ("close-others", i), "icons/x.svg", "Close other tabs", move |this, w, cx| this.close_others(i, w, cx))))
-                .when_some(self.tabs[i].read(cx).info.path.clone().into(), |s, path: String| {
-                    s.child(icon_button_sm(cx, ("reveal-tab", i), "icons/folder.svg", "Reveal repository", move |_, _, _| crate::repo::menus_reveal(&path)))
-                })
                 .on_click(cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)))
-                .when(active, |s| s.border_t_2().border_color(rgb(ACCENT()))));
+                .when(active, |s| s.border_t_2().border_color(rgb(ACCENT())));
+            let entity = cx.entity();
+            tabs = tabs.child(item.context_menu(move |menu, _, _| tab_menu(menu, entity.clone(), i, path.clone())));
         }
         col().relative().size_full().track_focus(&self.focus).bg(rgb(SURFACE())).text_color(rgb(TEXT())).text_sm().font_family(ui_font())
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
@@ -580,13 +811,14 @@ impl Render for Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(row().flex_none().h(px(TAB_HEIGHT)).bg(rgb(PANEL())).border_b_1().border_color(rgb(LINE()))
+            .child(menu_bar)
+            .child(row().flex_none().h(px(TAB_HEIGHT)).bg(rgb(PANEL()))
                 .child(icon_button(cx, "open-folder", "icons/folder.svg", "Open repository", |this, w, cx| this.browse(true, w, cx)))
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
                 .child(tabs)
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
                 .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx)))
-                .child(icon_button(cx, "tab-switcher", "icons/git-branch.svg", "Switch repository tab", |this, _, _| this.switcher_open = !this.switcher_open))
+                .child(icon_button(cx, "tab-switcher", "icons/chevron-down.svg", "Switch repository tab", |this, _, _| this.switcher_open = !this.switcher_open))
                 .child(icon_button(cx, "settings", "icons/settings.svg", "Settings", |this, _, cx| this.open_settings(cx))))
             .when(self.switcher_open, |s| s.child(self.tab_switcher(cx)))
             .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT()).px_3().py_1()))

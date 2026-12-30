@@ -1,7 +1,12 @@
 use super::*;
 use crate::wip_tree;
 use menus;
-use gpui_component::IconNamed;
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    menu::DropdownMenu,
+    IconNamed,
+};
 use leviathan_core::highlight::SyntaxSpan;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -430,35 +435,57 @@ impl Repo {
         let commit_label = if self.amend { "Amend Commit".to_string() }
             else if staged == 0 { "Stage changes to commit".to_string() }
             else { format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" }) };
-        let dirty = self.dirty();
+        let signed = self.sign.unwrap_or(state.gpg_sign.unwrap_or(false));
+        let entity = cx.entity();
+        let options = {
+            let entity = entity.clone();
+            Button::new("commit-options").icon(gpui_component::IconName::Ellipsis).ghost().compact()
+                .tooltip("Commit options (hooks, GPG/SSH signing)")
+                .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                    let repo = entity.clone();
+                    entity.read(cx).commit_options_menu(menu, repo)
+                })
+        };
         col().p_3().gap_2().flex_none().border_t_1().border_color(rgb(LINE())).bg(rgb(PANEL()))
             .child(row()
-                .child(label("Commit", TEXT()).font_weight(FontWeight::SEMIBOLD).flex_1())
-                .when(self.sign.unwrap_or(state.gpg_sign.unwrap_or(false)), |s| s.child(label("signed", ADDED()).text_xs()))
+                .child(label("Commit", TEXT()).font_weight(FontWeight::SEMIBOLD))
+                .when(signed, |s| s.child(label("signed", ADDED()).text_xs()))
                 .when(self.no_verify, |s| s.child(label("no-verify", MODIFIED()).text_xs()))
-                .child(button(cx, "Amend", |s, w, cx| {
-                    if s.amend { s.amend = false; }
-                    else if s.message(cx).is_empty() {
-                        s.read("Reading HEAD", w, cx, |r| Ok(r.head()?.peel_to_commit()?.message().unwrap_or("").to_owned()),
-                            |s, message, w, cx| {
-                                if s.message(cx).is_empty() { s.set_message(&message, w, cx); }
-                                s.amend = true;
+                .child(div().flex_1())
+                .child({
+                    let entity = entity.clone();
+                    Checkbox::new("amend").label("Amend").checked(self.amend).on_click(move |checked, window, cx| {
+                        let checked = *checked;
+                        let entity = entity.clone();
+                        let handle = window.window_handle();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = entity.update(cx, |this, cx| {
+                                    if !checked { this.amend = false; }
+                                    else if this.message(cx).is_empty() {
+                                        this.read("Reading HEAD", window, cx, |r| Ok(r.head()?.peel_to_commit()?.message().unwrap_or("").to_owned()),
+                                            |s, message, w, cx| {
+                                                if s.message(cx).is_empty() { s.set_message(&message, w, cx); }
+                                                s.amend = true;
+                                            });
+                                    } else { this.amend = true; }
+                                    cx.notify();
+                                });
                             });
-                    } else { s.amend = true; }
-                }).when(self.amend, |s| s.text_color(rgb(MODIFIED()))))
-                .child(button(cx, "Skip hooks", |s, _, _| s.no_verify = !s.no_verify)
-                    .when(self.no_verify, |s| s.text_color(rgb(MODIFIED()))))
-                .child(button(cx, "Sign", |s, _, _| s.sign = match s.sign { None => Some(true), Some(true) => Some(false), _ => None })))
+                        });
+                    })
+                })
+                .child(options))
             .child(row().child(Input::new(&self.summary).flex_1())
                 .child(label(format!("{}", 72i32 - len as i32), if len > 72 { REMOVED() } else { DIM() }).flex_none().text_xs()))
             .child(Input::new(&self.description).h(px(70.)))
             .child(row().gap_2()
-                .when(dirty, |s| s.child(button(cx, "Reset", |s, w, cx| s.reset_worktree(w, cx))
-                    .text_color(rgb(REMOVED()))))
-                .child(button(cx, commit_label, |s, w, cx| s.commit(false, w, cx))
+                .child(button(cx, commit_label, move |s, w, cx| { if can { s.commit(false, w, cx); } })
                     .bg(rgb(if can { mix(SURFACE(), ADDED(), 0.55) } else { HOVER() })).flex_1()
                     .when(!can, |s| s.opacity(0.55)))
-                .child(icon_button(cx, "commit-push", gpui_component::IconName::ArrowUp.path(), "Commit & Push", |s, w, cx| s.commit(true, w, cx))))
+                .child(icon_button(cx, "commit-push", gpui_component::IconName::ArrowUp.path(), "Commit & Push (⇧⌘↩)", move |s, w, cx| {
+                    if can && s.data.as_ref().and_then(|d| d.status.branch.as_ref()).is_some() { s.commit(true, w, cx); }
+                }).when(!can || state.branch.is_none(), |s| s.opacity(0.45))))
     }
 
     fn status_mark(status: &str) -> (u32, &'static str) {
@@ -491,7 +518,12 @@ impl Repo {
         let sorted = wip_tree::sort_files(files, self.wip_sort_desc);
         if self.wip_tree_mode {
             let root = wip_tree::build(&sorted, self.wip_sort_desc);
+            let folder_ids = wip_tree::folder_ids(&root);
             let collapsed = collapsed.cloned().unwrap_or_else(|| wip_tree::default_collapsed(&root, files.len()));
+            if !folder_ids.is_empty() {
+                let all_collapsed = folder_ids.iter().all(|id| collapsed.contains(id));
+                rows.push(WipRow::Expand { staged, all_collapsed });
+            }
             for row in wip_tree::visible_rows(&root, &collapsed) {
                 match row {
                     wip_tree::VisibleRow::Folder { path, name, depth, expanded, file_count } => {
@@ -521,6 +553,19 @@ impl Repo {
         let rows = self.wip_rows();
         let Some(row_data) = rows.get(i).cloned() else { return row().id(i).h(px(22.)).into_any_element(); };
         match row_data {
+            WipRow::Expand { staged, all_collapsed } => {
+                row().id(("wip-expand", staged as usize)).h(px(22.)).px_3().w_full().cursor_pointer()
+                    .child(label(if all_collapsed { "Expand All" } else { "Collapse All" }, DIM()).text_xs())
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
+                        let files = if staged { s.data.as_ref().map(|d| d.status.staged.as_slice()).unwrap_or(&[]) }
+                            else { s.data.as_ref().map(|d| d.status.unstaged.as_slice()).unwrap_or(&[]) };
+                        let root = wip_tree::build(files, s.wip_sort_desc);
+                        let ids = wip_tree::folder_ids(&root);
+                        let slot = if staged { &mut s.collapsed_staged } else { &mut s.collapsed_unstaged };
+                        *slot = Some(if all_collapsed { Default::default() } else { ids.into_iter().collect() });
+                        cx.notify();
+                    })).into_any_element()
+            }
             WipRow::Header { title, count, staged, conflict } => {
                 let open = if conflict { true } else if staged { self.staged_open } else { self.unstaged_open };
                 let mut item = row().id(("wip-h", i)).h(px(32.)).px_2().w_full().bg(rgb(PANEL()))
@@ -642,10 +687,24 @@ impl Repo {
                         .child(label(format!("{changes} file change{} on", if changes == 1 { "" } else { "s" }), DIM()).text_xs())
                         .child(pill(branch, lane(0), true)))
                     .child(row().flex_none().h(px(32.)).px_2().gap_2().border_b_1().border_color(rgb(LINE()))
-                        .child(icon_button(cx, "sort-wip", gpui_component::IconName::ArrowDown.path(), "Toggle sort", |s, _, _| s.wip_sort_desc = !s.wip_sort_desc))
-                        .child(button(cx, "Path", |s, _, _| s.wip_tree_mode = false).when(!self.wip_tree_mode, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))))
-                        .child(button(cx, "Tree", |s, _, _| s.wip_tree_mode = true).when(self.wip_tree_mode, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))))
-                    .child(uniform_list("changes", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        .child(icon_button(cx, "sort-wip", if self.wip_sort_desc { "icons/sort-desc.svg" } else { "icons/sort-asc.svg" },
+                            if self.wip_sort_desc { "Sorted Z → A (click for A → Z)" } else { "Sorted A → Z (click for Z → A)" },
+                            |s, _, _| {
+                                s.wip_sort_desc = !s.wip_sort_desc;
+                                crate::prefs::update(|p| p.wip_sort_desc = s.wip_sort_desc);
+                            }))
+                        .child(div().flex_1())
+                        .child(row().rounded_md().border_1().border_color(rgb(LINE())).overflow_hidden()
+                            .child(mode_button(cx, "wip-view-path", "icons/list.svg", "Path", !self.wip_tree_mode, |s, _, _| {
+                                s.wip_tree_mode = false;
+                                crate::prefs::update(|p| p.wip_tree_mode = false);
+                            }))
+                            .child(mode_button(cx, "wip-view-tree", "icons/list-tree.svg", "Tree", self.wip_tree_mode, |s, _, _| {
+                                s.wip_tree_mode = true;
+                                crate::prefs::update(|p| p.wip_tree_mode = true);
+                            })))
+                        .child(div().flex_1()))
+                    .child(uniform_list(SharedString::from(format!("changes:{}:{}", self.wip_tree_mode as u8, self.wip_sort_desc as u8)), count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                         range.map(|i| s.work_row(i, cx)).collect::<Vec<_>>()
                     })).flex_1()).child(self.composer(st, cx));
             }
@@ -681,16 +740,39 @@ impl Repo {
                         .child(ghost_button(cx, "Cherry-pick", move |s, w, cx| s.run("Cherry-pick", Git::CherryPick { id: cherry.clone(), no_commit: false }, w, cx)))
                         .child(ghost_button(cx, "Revert", move |s, w, cx| s.run("Revert", Git::Revert { id: revert.clone(), no_commit: false }, w, cx)))
                         .child(ghost_button(cx, "Branch…", move |s, w, cx| s.new_branch(&branch, w, cx)))
-                        .child(ghost_button(cx, "More", {
+                        .child({
+                            let entity = cx.entity();
                             let id = id.clone();
-                            let base = d.parents.first().cloned();
-                            move |s, w, _| s.menu(tools::Menu::Commit(id.clone(), base.clone()), w)
-                        })))
+                            let message = d.message.clone();
+                            Button::new("commit-more").label("More").ghost().compact().dropdown_caret(true)
+                                .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                                    let repo = entity.clone();
+                                    entity.read(cx).commit_more_menu(menu, id.clone(), message.clone(), repo)
+                                })
+                        }))
                     .child(row().child(label(format!("{} changed file{}", d.files.len(), if d.files.len() == 1 { "" } else { "s" }), TEXT()).font_weight(FontWeight::SEMIBOLD).flex_1())
                         .child(label(format!("+{adds}"), ADDED()).text_xs())
                         .child(label(format!("−{dels}"), REMOVED()).text_xs()))
-                    .child(row().child(button(cx, "Path", |s, _, _| s.commit_tree = false).when(!self.commit_tree, |s| s.bg(rgb(ACTIVE()))))
-                        .child(button(cx, "Tree", |s, _, _| s.commit_tree = true).when(self.commit_tree, |s| s.bg(rgb(ACTIVE()))))));
+                    .child(row().child(div().flex_1())
+                        .child(row().rounded_md().border_1().border_color(rgb(LINE())).overflow_hidden()
+                            .child(mode_button(cx, "commit-view-path", "icons/list.svg", "Path", !self.commit_tree, |s, _, _| {
+                                s.commit_tree = false;
+                                crate::prefs::update(|p| p.commit_tree = false);
+                            }))
+                            .child(mode_button(cx, "commit-view-tree", "icons/list-tree.svg", "Tree", self.commit_tree, |s, _, _| {
+                                s.commit_tree = true;
+                                crate::prefs::update(|p| p.commit_tree = true);
+                            })))
+                        .child(div().flex_1()))
+                    .when(self.commit_tree, |s| {
+                        let files = d.files.clone();
+                        s.child(row().px_1().child(label("Expand All", DIM()).text_xs().cursor_pointer()
+                            .id("commit-expand-all")
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                this.commit_expanded = wip_tree::directory_paths(&files);
+                                cx.notify();
+                            }))))
+                    }));
             }
             Selection::Compare(d) => {
                 panel = panel.child(col().p_3().gap_1()
@@ -705,6 +787,14 @@ impl Repo {
                     .child(label(d.from_summary.clone(), DIM()).text_xs())
                     .child(label(d.to_summary.clone(), TEXT()).text_xs()));
             }
+        }
+        if matches!(self.selection, Selection::Commit(_)) && self.commit_tree {
+            let rows = self.commit_rows();
+            let n = rows.len();
+            return panel.child(uniform_list(SharedString::from(format!("commit-tree:{}", self.commit_tree_for)), n, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                let rows = s.commit_rows();
+                range.map(|i| s.commit_tree_row(rows.get(i).cloned(), i, cx)).collect::<Vec<_>>()
+            })).flex_1());
         }
         let n = self.stats().len();
         panel.child(uniform_list("files", n, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
@@ -740,6 +830,63 @@ impl Repo {
             }).collect::<Vec<_>>()
         })).flex_1())
     }
+
+    fn commit_rows(&self) -> Vec<wip_tree::CommitVisible> {
+        let Selection::Commit(d) = &self.selection else { return vec![] };
+        let expanded = if self.commit_tree_for == d.id { self.commit_expanded.clone() } else { wip_tree::default_commit_expanded(&d.files) };
+        wip_tree::visible_commit_rows(&wip_tree::build_commit(&d.files), &expanded)
+    }
+
+    fn commit_tree_row(&self, row_data: Option<wip_tree::CommitVisible>, i: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(row_data) = row_data else { return row().id(i).h(px(26.)).into_any_element(); };
+        match row_data {
+            wip_tree::CommitVisible::Folder { path, name, depth, expanded, file_count } => {
+                row().id(SharedString::from(format!("cdir:{path}"))).h(px(26.)).w_full()
+                    .pl(px(6. + depth as f32 * 14.)).pr_2().gap_1().cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .child(label(if expanded { "▾" } else { "▸" }, DIM()).w(px(12.)).text_xs())
+                    .child(label(name, TEXT()).text_xs().flex_1())
+                    .child(label("✎", MODIFIED()).text_xs())
+                    .child(label(file_count.to_string(), DIM()).text_xs())
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
+                        if let Selection::Commit(d) = &s.selection {
+                            if s.commit_tree_for != d.id {
+                                s.commit_expanded = wip_tree::default_commit_expanded(&d.files);
+                                s.commit_tree_for = d.id.clone();
+                            }
+                        }
+                        if expanded { s.commit_expanded.remove(&path); } else { s.commit_expanded.insert(path.clone()); }
+                        cx.notify();
+                    })).into_any_element()
+            }
+            wip_tree::CommitVisible::File { file, depth } => {
+                let path = file.path.clone();
+                let selected = self.patch.as_ref().is_some_and(|p| p.file.path == path);
+                let (color, mark) = Self::status_mark(&file.status);
+                let item = row().id(SharedString::from(format!("cf:{path}"))).h(px(26.)).w_full()
+                    .pl(px(6. + depth as f32 * 14. + 12.)).pr_2().gap_1().cursor_pointer()
+                    .when(selected, |s| s.bg(rgb(mix(SURFACE(), ACCENT(), 0.16))).border_1().border_color(rgb(ACCENT())))
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .child(label(mark, color).w(px(12.)).text_xs())
+                    .child(label(file_name(&path).to_string(), TEXT()).text_xs().flex_1())
+                    .when(file.additions > 0, |s| s.child(label(format!("+{}", file.additions), ADDED()).text_xs()))
+                    .when(file.deletions > 0, |s| s.child(label(format!("−{}", file.deletions), REMOVED()).text_xs()))
+                    .on_click(cx.listener({
+                        let path = path.clone();
+                        move |s, _, w, cx| {
+                            if let Selection::Commit(d) = &s.selection {
+                                s.show_patch(Source::Commit(d.id.clone()), path.clone(), w, cx);
+                            }
+                        }
+                    }));
+                let entity = cx.entity();
+                let workdir = self.info.path.clone();
+                menus::with_menu(item, move |menu, _, cx| {
+                    entity.read(cx).commit_file_menu(menu, path.clone(), workdir.clone(), entity.clone())
+                }).into_any_element()
+            }
+        }
+    }
 }
 
 fn row_text(p: &Patch, i: usize) -> String {
@@ -765,6 +912,7 @@ fn patch_matches(p: &Patch, query: &str) -> usize {
 #[derive(Clone)]
 enum WipRow {
     Header { title: &'static str, count: usize, staged: bool, conflict: bool },
+    Expand { staged: bool, all_collapsed: bool },
     Folder { path: String, name: String, depth: usize, expanded: bool, file_count: usize, staged: bool },
     File { file: status::FileEntry, staged: bool, conflict: bool, depth: usize },
 }

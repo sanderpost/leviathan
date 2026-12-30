@@ -1,7 +1,7 @@
 //! Working-tree file tree used by the WIP inspector. Folders auto-collapse
 //! above `AUTO_COLLAPSE` files so huge untracked trees stay responsive.
 
-use leviathan_core::status::FileEntry;
+use leviathan_core::{diff::FileStat, status::FileEntry};
 
 pub const AUTO_COLLAPSE: usize = 120;
 
@@ -126,6 +126,109 @@ pub fn sort_files(files: &[FileEntry], descending: bool) -> Vec<FileEntry> {
     out
 }
 
+#[derive(Clone, Debug)]
+pub struct CommitNode {
+    pub name: String,
+    pub path: String,
+    pub file: Option<FileStat>,
+    pub children: Vec<CommitNode>,
+    pub file_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum CommitVisible {
+    Folder { path: String, name: String, depth: usize, expanded: bool, file_count: usize },
+    File { file: FileStat, depth: usize },
+}
+
+pub fn build_commit(files: &[FileStat]) -> Vec<CommitNode> {
+    let mut root = CommitNode { name: String::new(), path: String::new(), file: None, children: vec![], file_count: 0 };
+    for file in files {
+        insert_commit(&mut root, file);
+    }
+    freeze_commit(&mut root);
+    root.children
+}
+
+fn insert_commit(node: &mut CommitNode, file: &FileStat) {
+    insert_commit_parts(node, file, &file.path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>());
+}
+
+fn insert_commit_parts(node: &mut CommitNode, file: &FileStat, parts: &[&str]) {
+    if parts.is_empty() { return; }
+    if parts.len() == 1 {
+        node.children.push(CommitNode {
+            name: parts[0].to_string(), path: file.path.clone(), file: Some(file.clone()), children: vec![], file_count: 1,
+        });
+        return;
+    }
+    let name = parts[0];
+    let path = if node.path.is_empty() { name.to_string() } else { format!("{}/{}", node.path, name) };
+    if let Some(i) = node.children.iter().position(|c| c.file.is_none() && c.name == name) {
+        insert_commit_parts(&mut node.children[i], file, &parts[1..]);
+    } else {
+        let mut dir = CommitNode { name: name.to_string(), path, file: None, children: vec![], file_count: 0 };
+        insert_commit_parts(&mut dir, file, &parts[1..]);
+        node.children.push(dir);
+    }
+}
+
+fn freeze_commit(node: &mut CommitNode) {
+    for child in &mut node.children {
+        freeze_commit(child);
+    }
+    node.children.sort_by(|a, b| {
+        let ad = a.file.is_none();
+        let bd = b.file.is_none();
+        if ad != bd { return bd.cmp(&ad); }
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
+    });
+    node.file_count = if node.file.is_some() { 1 } else { node.children.iter().map(|c| c.file_count).sum() };
+}
+
+pub fn directory_paths(files: &[FileStat]) -> std::collections::HashSet<String> {
+    let mut dirs = std::collections::HashSet::new();
+    for file in files {
+        let parts: Vec<&str> = file.path.split('/').filter(|p| !p.is_empty()).collect();
+        let mut path = String::new();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            path = if path.is_empty() { (*part).to_string() } else { format!("{path}/{part}") };
+            dirs.insert(path.clone());
+        }
+    }
+    dirs
+}
+
+pub fn default_commit_expanded(files: &[FileStat]) -> std::collections::HashSet<String> {
+    if files.len() > AUTO_COLLAPSE { Default::default() } else { directory_paths(files) }
+}
+
+pub fn visible_commit_rows(nodes: &[CommitNode], expanded: &std::collections::HashSet<String>) -> Vec<CommitVisible> {
+    let mut rows = Vec::new();
+    walk_commit(nodes, 0, expanded, &mut rows);
+    rows
+}
+
+fn walk_commit(nodes: &[CommitNode], depth: usize, expanded: &std::collections::HashSet<String>, rows: &mut Vec<CommitVisible>) {
+    for node in nodes {
+        if let Some(file) = &node.file {
+            rows.push(CommitVisible::File { file: file.clone(), depth });
+        } else {
+            let open = expanded.contains(&node.path);
+            rows.push(CommitVisible::Folder {
+                path: node.path.clone(), name: node.name.clone(), depth, expanded: open, file_count: node.file_count,
+            });
+            if open {
+                walk_commit(&node.children, depth + 1, expanded, rows);
+            }
+        }
+    }
+}
+
+pub fn folder_ids(root: &Folder) -> Vec<String> {
+    root.folders.iter().flat_map(|f| f.all_folder_ids()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +255,21 @@ mod tests {
         assert!(collapsed.contains("pkg"));
         let rows = visible_rows(&root, &collapsed);
         assert_eq!(rows.len(), 1);
+    }
+
+    fn stat(path: &str) -> FileStat {
+        FileStat { path: path.into(), old_path: None, status: "modified".into(), additions: 1, deletions: 0 }
+    }
+
+    #[test]
+    fn commit_tree_groups_nested_paths() {
+        let nodes = build_commit(&[stat("src/a.rs"), stat("README.md")]);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes[0].file.is_none());
+        assert_eq!(nodes[0].name, "src");
+        let expanded = default_commit_expanded(&[stat("src/a.rs"), stat("README.md")]);
+        let rows = visible_commit_rows(&nodes, &expanded);
+        assert!(matches!(rows[0], CommitVisible::Folder { ref name, .. } if name == "src"));
+        assert!(matches!(rows[1], CommitVisible::File { ref file, .. } if file.path == "src/a.rs"));
     }
 }

@@ -36,6 +36,11 @@ const EXTRA_ICONS: &[(&str, &str)] = &[
     ("icons/settings.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"#),
     ("icons/plus.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#),
     ("icons/x.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#),
+    ("icons/sort-asc.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M11 12h10"/><path d="M11 16h7"/><path d="M11 20h4"/></svg>"#),
+    ("icons/sort-desc.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/></svg>"#),
+    ("icons/chevron-down.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#),
+    ("icons/list.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>"#),
+    ("icons/list-tree.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>"#),
     ("icons/panel-left.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"#),
     ("icons/ellipsis.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>"#),
     ("icons/wrench.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#),
@@ -111,17 +116,30 @@ pub fn icon_button<T: 'static>(
     cx: &Context<T>, id: impl Into<ElementId>, path: impl Into<SharedString>, tip: impl Into<SharedString>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
+    icon_button_enabled(cx, id, path, tip, true, click)
+}
+
+pub fn icon_button_enabled<T: 'static>(
+    cx: &Context<T>, id: impl Into<ElementId>, path: impl Into<SharedString>, tip: impl Into<SharedString>,
+    enabled: bool,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
     let tip = tip.into();
-    div().id(id).flex().items_center().justify_center().flex_none().size(px(28.)).rounded_md()
-        .cursor_pointer().text_color(rgb(DIM()))
-        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
-        .child(svg().path(path.into()).size(px(15.)).text_color(rgb(DIM())))
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-        .on_click(cx.listener(move |this, _, w, cx| {
-            cx.stop_propagation();
-            click(this, w, cx);
-            cx.notify();
-        }))
+    let btn = div().id(id).flex().items_center().justify_center().flex_none().size(px(26.)).rounded_md()
+        .text_color(rgb(DIM()))
+        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { MUTED() })))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
+    if enabled {
+        btn.cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                click(this, w, cx);
+                cx.notify();
+            }))
+    } else {
+        btn.opacity(0.38).cursor_default()
+    }
 }
 
 pub fn icon_button_sm<T: 'static>(
@@ -147,7 +165,7 @@ pub fn icon_text_button<T: 'static>(
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
     let tip = tip.into();
-    row().id(id).flex_none().h(px(28.)).px_2().gap_1p5().rounded_md()
+    row().id(id).flex_none().h(px(26.)).px_2().gap_1p5().rounded_md()
         .text_sm().whitespace_nowrap().cursor_pointer().text_color(rgb(TEXT()))
         .hover(|s| s.bg(rgb(HOVER())))
         .child(svg().path(path.into()).size(px(14.)).text_color(rgb(DIM())).flex_none())
@@ -173,6 +191,30 @@ pub fn button<T: 'static>(
             click(this, w, cx);
             cx.notify();
         }))
+}
+
+pub fn mode_button<T: 'static>(
+    cx: &Context<T>, id: impl Into<ElementId>, icon_path: impl Into<SharedString>, title: impl Into<SharedString>, active: bool,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
+    let title = title.into();
+    let color = if active { TEXT() } else { DIM() };
+    div().id(id).flex().items_center().gap_1().flex_none().px_2p5().py_1().text_xs().whitespace_nowrap().cursor_pointer()
+        .when(active, |s| s.bg(rgb(ACTIVE())).text_color(rgb(TEXT())).font_weight(FontWeight::SEMIBOLD))
+        .when(!active, |s| s.text_color(rgb(DIM())))
+        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
+        .child(icon(icon_path, 11., color))
+        .child(title)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| {
+            cx.stop_propagation();
+            click(this, w, cx);
+            cx.notify();
+        }))
+}
+
+pub fn toolbar_chevron(id: impl Into<ElementId>) -> gpui_component::button::Button {
+    use gpui_component::button::{Button, ButtonVariants};
+    Button::new(id).icon(gpui_component::IconName::ChevronDown).ghost().compact()
 }
 
 pub fn ghost_button<T: 'static>(

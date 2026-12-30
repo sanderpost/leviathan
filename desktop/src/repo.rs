@@ -14,7 +14,7 @@ mod actions;
 mod automation;
 mod changes;
 mod history;
-mod menus;
+pub(crate) mod menus;
 mod reflog;
 mod tools;
 mod worktree_menus;
@@ -151,6 +151,8 @@ pub struct Repo {
     collapsed_unstaged: Option<HashSet<String>>,
     collapsed_staged: Option<HashSet<String>>,
     commit_tree: bool,
+    commit_expanded: HashSet<String>,
+    commit_tree_for: String,
     hovered_refs: Option<String>,
     refs_hover_gen: u64,
     refs_origins: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Point<Pixels>>>>,
@@ -179,7 +181,7 @@ pub struct Repo {
 
 impl Repo {
     pub fn new(info: ops::RepoInfo, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let summary = input(cx, w, "Commit summary", "", 1);
+        let summary = input(cx, w, "Summary", "", 1);
         cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         }).detach();
@@ -206,11 +208,12 @@ impl Repo {
             split: false, ignore: false, full: false, diff_scroll_x: 0., highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
+            commit_expanded: HashSet::new(), commit_tree_for: String::new(),
             hovered_refs: None, refs_hover_gen: 0, refs_origins: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), history_origin: std::rc::Rc::new(std::cell::Cell::new(Point::default())), layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
             reset_confirm: None, reset_focus: cx.focus_handle(),
             action_confirm: None, confirm_focus: cx.focus_handle(),
             demo_applied: false, jump_head_pending: false,
-            summary, description: input(cx, w, "Description (optional)", "", 3),
+            summary, description: input(cx, w, "Description", "", 3),
             amend: false, no_verify: false, sign: None,
             push_rejected: None, push_stale_lease: false, reflog_limit: 500, reflog_selection: None, reflog_picker_open: false,
         };
@@ -223,6 +226,9 @@ impl Repo {
         this.watch_activation(w, cx);
         let prefs = crate::prefs::get();
         this.highlight = prefs.highlight;
+        this.wip_tree_mode = prefs.wip_tree_mode;
+        this.wip_sort_desc = prefs.wip_sort_desc;
+        this.commit_tree = prefs.commit_tree;
         this.compact = if this.layout.compact { true } else { prefs.compact };
         this.layout.compact = this.compact;
         this.watch(w, cx);
@@ -562,7 +568,7 @@ impl Repo {
             (true, "f") if main => {
                 self.search.update(cx, |s, cx| s.focus(w, cx));
             }
-            (true, "p") if main && k.modifiers.shift => self.menu(tools::Menu::Pull, w),
+            (true, "p") if main && k.modifiers.shift => self.run("Pull", Git::Pull { mode: "merge".into() }, w, cx),
             (true, "u") if main && k.modifiers.shift => self.run("Push", Git::Push { force: false, skip_lease: false }, w, cx),
             (true, "u") if main && k.modifiers.alt => self.run("Unstage all", Git::UnstageAll, w, cx),
             (true, "b") if main && k.modifiers.shift => self.new_branch("HEAD", w, cx),
@@ -725,7 +731,6 @@ impl Render for Repo {
         let mut root = col().relative().flex_1().track_focus(&self.focus).capture_key_down(cx.listener(Self::keys)).bg(rgb(SURFACE()));
         if self.chrome_screen() {
             if !matches!(self.screen, Screen::Merge(..)) {
-                root = root.child(self.menu_bar(cx));
                 root = root.child(self.toolbar(cx));
             }
             if let Some(data) = &self.data && data.status.state != "clean" {
