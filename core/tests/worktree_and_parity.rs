@@ -125,6 +125,17 @@ fn worktree_full_lifecycle_lock_prune_remove_and_checked_out_branch() {
     worktree::remove(&repo, existing_path, false, false).unwrap();
     assert!(!wt_exist.exists());
 
+    // Remove a clean linked worktree and delete its branch in one step.
+    git(&r.dir, &["branch", "remove-and-delete"]);
+    let wt_del = r.tmp.path().join("repo.worktrees/remove-and-delete");
+    let del_path = wt_del.to_str().unwrap();
+    worktree::add(&repo, del_path, Some("remove-and-delete"), None, false, false).unwrap();
+    worktree::remove(&repo, del_path, false, true).unwrap();
+    assert!(!wt_del.exists());
+    let refs_deleted = refs::refs(&mut repo).unwrap();
+    assert!(refs_deleted.local.iter().all(|b| b.name != "remove-and-delete"));
+    assert!(refs_deleted.local.iter().any(|b| b.name == "existing-br"));
+
     // Refuses removing main worktree.
     assert!(worktree::remove(&repo, main_path, false, false).is_err());
 

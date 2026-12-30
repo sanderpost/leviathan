@@ -1,10 +1,10 @@
 //! Native right-click menus matching the macOS Leviathan actions.
 use super::*;
 use crate::pills::{group_pills, GraphPill};
-use tools::{optional, Menu};
+use tools::Menu;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
-fn act(
+pub(super) fn act(
     repo: Entity<Repo>,
     label: impl Into<SharedString>,
     f: impl Fn(&mut Repo, &mut Window, &mut Context<Repo>) + Clone + 'static,
@@ -13,22 +13,26 @@ fn act(
         let handle = w.window_handle();
         let f = f.clone();
         let repo = repo.clone();
-        let _ = handle.update(cx, |_, window, cx| {
-            let _ = repo.update(cx, |this, cx| {
-                f(this, window, cx);
-                cx.notify();
+        // Menu clicks run while the window is already borrowed, so the action
+        // has to wait until that update finishes.
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = repo.update(cx, |this, cx| {
+                    f(this, window, cx);
+                    cx.notify();
+                });
             });
         });
     })
 }
 
-fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
+pub(super) fn copy_item(label: &'static str, text: String) -> PopupMenuItem {
     PopupMenuItem::new(label).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
 }
 
-fn reveal(path: String) {
+pub(super) fn reveal(path: String) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").args(["-R", &path]).spawn();
     #[cfg(target_os = "windows")]
@@ -283,6 +287,9 @@ impl MenuModel {
     }
 
     pub(super) fn pill_menu(&self, menu: PopupMenu, pill: GraphPill, commit: String, repo: Entity<Repo>, w: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        if pill.detached_worktree {
+            return self.detached_worktree_pill_menu(menu, &pill, repo);
+        }
         if pill.tag {
             if let Some(tag) = self.data.as_ref().and_then(|d| d.refs.tags.iter().find(|t| t.name == pill.name).cloned()) {
                 return self.tag_menu(menu, tag, repo, w, cx);
@@ -382,21 +389,7 @@ impl MenuModel {
             menu = menu.separator();
         }
 
-        if pill.worktree_path.is_none() && !is_head {
-            let branch = target.clone();
-            let commit_id = commit.clone();
-            let short = short.clone();
-            let wt_repo = repo.clone();
-            menu = menu.submenu("Create Worktree From", w, cx, move |menu, _, _| {
-                let branch = branch.clone();
-                let commit_id = commit_id.clone();
-                menu.item(act(wt_repo.clone(), branch.clone(), move |s, w, cx| s.add_tree_from(&branch, w, cx)))
-                    .item(act(wt_repo.clone(), format!("Commit {short}"), move |s, w, cx| s.add_tree_from(&commit_id, w, cx)))
-            });
-        } else {
-            let commit = commit.clone();
-            menu = menu.item(act(repo.clone(), "Create Worktree Here…", move |s, w, cx| s.add_tree_from(&commit, w, cx)));
-        }
+        menu = super::worktree_menus::append_pill_create_worktree(menu, &pill, &target, &commit, &short, is_head, repo.clone(), w, cx);
 
         menu = menu.separator();
         {
@@ -486,11 +479,15 @@ impl MenuModel {
                         move |v, _| Git::BranchRename { old: rename.clone(), new: v[0].clone() }, w, cx);
                 }));
             }
-            if let Some(local) = local.clone() && !local.is_head && linked.is_none() {
-                let name = local.name.clone();
-                menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
-                    s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: None, force: false }, w, cx);
-                }));
+            if let Some(local) = local.clone() {
+                let (next, removed) = self.append_linked_worktree_remove(menu, &local.full_name, &local.name, repo.clone());
+                menu = next;
+                if !removed && !local.is_head {
+                    let name = local.name.clone();
+                    menu = menu.item(act(repo.clone(), format!("Delete {name}…"), move |s, w, cx| {
+                        s.run("Delete branch", Git::BranchDelete { name: name.clone(), remote: None, force: false }, w, cx);
+                    }));
+                }
             }
             if let Some(info) = remote.clone() {
                 let name = info.name.clone();
@@ -687,9 +684,14 @@ impl MenuModel {
         }
         menu = menu.item(copy_item("Copy Branch Name", b.name.clone()));
         if !b.is_head {
-            let linked = b.remote.is_none() && (b.worktree_path.is_some() || self.linked_worktree(&b.full_name).is_some());
-            if !linked && b.worktree_path.is_none() {
-                menu = menu.separator();
+            menu = menu.separator();
+            let (next, removed) = if b.remote.is_none() {
+                self.append_linked_worktree_remove(menu, &b.full_name, &b.name, repo.clone())
+            } else {
+                (menu, false)
+            };
+            menu = next;
+            if !removed && b.worktree_path.is_none() {
                 let name = b.name.clone();
                 let remote = b.remote.clone();
                 menu = menu.item(act(repo.clone(), if b.remote.is_some() { format!("Delete {} on Remote…", b.name) } else { format!("Delete {}…", b.name) }, move |s, w, cx| {
@@ -836,54 +838,7 @@ impl Repo {
     }
 
     pub(super) fn worktree_menu(&self, menu: PopupMenu, tree: worktree::WorktreeInfo, repo: Entity<Self>) -> PopupMenu {
-        let mut menu = menu.min_w(px(240.));
-        if !tree.is_current && !tree.prunable && !tree.bare {
-            let path = tree.path.clone();
-            menu = menu.item(act(repo.clone(), "Open in New Tab", move |s, _, cx| s.back_and_open(path.clone(), cx)));
-        }
-        if let Some(head) = tree.head.clone() {
-            menu = menu.item(act(repo.clone(), "Show Commit in Graph", move |s, w, cx| s.inspect(head.clone(), false, w, cx)));
-        }
-        {
-            let path = tree.path.clone();
-            menu = menu.item(PopupMenuItem::new("Reveal").on_click(move |_, _, _| reveal(path.clone())));
-        }
-        menu = menu.item(copy_item("Copy Path", tree.path.clone()));
-        if !tree.is_main {
-            menu = menu.separator();
-            if tree.locked {
-                let target = tree.path.clone();
-                menu = menu.item(act(repo.clone(), "Unlock Worktree", move |s, w, cx| {
-                    s.run("Unlock", Git::WorktreeUnlock { target: target.clone() }, w, cx);
-                }));
-            } else {
-                let target = tree.path.clone();
-                menu = menu.item(act(repo.clone(), "Lock Worktree…", move |s, w, cx| {
-                    let target = target.clone();
-                    s.form("Lock worktree", &[("Reason (optional)", "")], &["Lock"],
-                        move |v, _| Git::WorktreeLock { target: target.clone(), reason: optional(&v[0]) }, w, cx);
-                }));
-            }
-            if tree.prunable {
-                menu = menu.item(act(repo.clone(), "Prune Stale Worktrees", |s, w, cx| {
-                    s.run("Prune", Git::WorktreePrune { dry_run: false }, w, cx);
-                }));
-            }
-            if !tree.is_current {
-                menu = menu.separator();
-                let target = tree.path.clone();
-                menu = menu.item(act(repo.clone(), "Remove Worktree…", move |s, w, cx| {
-                    s.run("Remove worktree", Git::WorktreeRemove { target: target.clone(), force: false, delete_branch: false }, w, cx);
-                }));
-                if tree.branch_short.is_some() {
-                    let target = tree.path.clone();
-                    menu = menu.item(act(repo, "Remove Worktree & Delete Branch…", move |s, w, cx| {
-                        s.run("Remove worktree", Git::WorktreeRemove { target: target.clone(), force: false, delete_branch: true }, w, cx);
-                    }));
-                }
-            }
-        }
-        menu
+        self.worktree_row_menu(menu, tree, repo)
     }
 
     pub(super) fn wip_file_menu(&self, menu: PopupMenu, file: status::FileEntry, staged: bool, workdir: String, repo: Entity<Self>) -> PopupMenu {
@@ -972,7 +927,7 @@ impl Repo {
         }))
     }
 
-    fn back_and_open(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(super) fn back_and_open(&mut self, path: String, cx: &mut Context<Self>) {
         cx.emit(OpenTab(path));
     }
 

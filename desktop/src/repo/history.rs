@@ -1,5 +1,5 @@
 use super::*;
-use crate::{branch_tree, columns::{self, GraphCol}, pills::group_pills};
+use crate::{branch_tree, columns::{self, GraphCol}, pills::{append_detached_worktree_pills, group_pills, row_has_pills}};
 use gpui_component::menu::PopupMenu;
 use menus::with_menu;
 use tools::Menu;
@@ -579,21 +579,35 @@ impl Repo {
             .on_click(cx.listener(|s, _, w, _| s.changes(w)))
     }
 
+    fn set_refs_hover(&mut self, row_id: String, hovered: bool, cx: &mut Context<Self>) {
+        // Keep the expanded stack mounted after the pointer leaves. Collapsing on
+        // hover-out unmounts the pill and closes its context menu on mouse-up.
+        if hovered && self.hovered_refs.as_deref() != Some(row_id.as_str()) {
+            self.hovered_refs = Some(row_id);
+            cx.notify();
+        }
+    }
+
     fn ref_pills(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Stateful<Div> {
-        let pills = group_pills(&r.refs);
+        let mut pills = group_pills(&r.refs);
+        if let Some(d) = &self.data {
+            append_detached_worktree_pills(&mut pills, &r.id, &d.trees);
+        }
         let color = lane(r.color);
-        let expanded = self.hovered_refs.as_deref() == Some(r.id.as_str()) && pills.len() > 1;
         let row_id = r.id.clone();
         let width = self.layout.refs;
         let connector = self.layout.show_graph && !pills.is_empty();
         let mut wrap = row().w(px(width)).flex_none().pl_2().gap_1().h_full().items_center().relative()
             .id(SharedString::from(format!("refs:{}", r.id)))
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
-                if *hovered { s.hovered_refs = Some(row_id.clone()); }
-                else if s.hovered_refs.as_deref() == Some(row_id.as_str()) { s.hovered_refs = None; }
-                cx.notify();
+                s.set_refs_hover(row_id.clone(), *hovered, cx);
             }));
         if pills.is_empty() { return wrap; }
+        let origins = self.refs_origins.clone();
+        let origin_id = r.id.clone();
+        wrap = wrap.child(canvas(move |bounds, _, _| {
+            origins.borrow_mut().insert(origin_id.clone(), bounds.origin);
+        }, |_, _, _, _| {}).absolute().size_full());
         wrap = wrap.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
         if pills.len() > 1 {
             wrap = wrap.child(div().px_1().h(px(if self.compact { 16. } else { PILL_HEIGHT })).rounded(px(4.)).text_size(px(9.5)).font_weight(FontWeight::BOLD)
@@ -603,19 +617,37 @@ impl Repo {
         if connector {
             wrap = wrap.child(div().flex_1().h(px(if self.compact { 1.2 } else { 1.5 })).min_w(px(4.)).bg(lane_alpha(color, 0.75)));
         }
-        if expanded {
-            let mut stack = col().rounded_sm().overflow_hidden()
-                .bg(rgb(PANEL())).border_1().border_color(rgb(color)).shadow_lg();
-            for (i, pill) in pills.iter().enumerate() {
-                if i > 0 { stack = stack.child(div().h(px(1.)).w_full().bg(rgb(mix(PANEL(), color, 0.32)))); }
-                stack = stack.child(self.pill_view(pill, color, r.id.clone(), true, cx));
-            }
-            wrap = wrap.child(deferred(anchored().anchor(Corner::TopLeft).child(stack)).with_priority(2));
-        }
         wrap
     }
 
-    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn refs_stack(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Option<(Point<Pixels>, gpui::Stateful<Div>)> {
+        let mut pills = group_pills(&r.refs);
+        if let Some(d) = &self.data {
+            append_detached_worktree_pills(&mut pills, &r.id, &d.trees);
+        }
+        if pills.len() < 2 { return None; }
+        let origin = *self.refs_origins.borrow().get(&r.id)?;
+        let color = lane(r.color);
+        let mut stack = col().rounded_sm().overflow_hidden()
+            .bg(rgb(PANEL())).border_1().border_color(rgb(color)).shadow_lg();
+        for (i, pill) in pills.iter().enumerate() {
+            if i > 0 { stack = stack.child(div().h(px(1.)).w_full().bg(rgb(mix(PANEL(), color, 0.32)))); }
+            stack = stack.child(self.pill_view(pill, color, r.id.clone(), true, cx));
+        }
+        let row_id = r.id.clone();
+        Some((origin, div().id(SharedString::from(format!("refs-stack:{}", r.id))).occlude()
+            .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                s.set_refs_hover(row_id.clone(), *hovered, cx);
+            }))
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                // The stack covers pills on the rows below. Stop this click from
+                // also opening the covered pill's menu.
+                cx.stop_propagation();
+            })
+            .child(stack)))
+    }
+
+    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> AnyElement {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
         let fill = if pill.tag { 0.12 } else if pill.current { 0.30 } else if pill.remote_only() { 0.09 } else { 0.18 };
@@ -628,11 +660,17 @@ impl Repo {
         chip = chip.child(label(pill.display.clone(), TEXT()).text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
         if pill.local { chip = chip.child(icon("icons/laptop.svg", 9.5, TEXT())); }
         if pill.remote { chip = chip.child(icon("icons/cloud.svg", 9.5, RENAMED())); }
+        if pill.detached_worktree || pill.worktree_path.is_some() {
+            chip = chip.child(label("WT", RENAMED()).text_size(px(8.)).font_weight(FontWeight::BOLD));
+        }
+        let detached_path = pill.detached_worktree.then(|| pill.worktree_path.clone()).flatten();
         let chip = chip.on_click(cx.listener({
             let commit = commit.clone();
             move |s, e: &ClickEvent, w, cx| {
                 if e.click_count() > 1 {
-                    if let Some(b) = s.data.as_ref().and_then(|d| {
+                    if let Some(path) = detached_path.clone() {
+                        cx.emit(OpenTab(path));
+                    } else if let Some(b) = s.data.as_ref().and_then(|d| {
                         d.refs.local.iter().chain(d.refs.remote.iter()).find(|b| b.name == checkout_name || b.name.ends_with(&format!("/{checkout_name}"))).cloned()
                     }) {
                         s.checkout(&b, w, cx);
@@ -647,7 +685,7 @@ impl Repo {
         with_menu(chip, move |menu, w, cx| {
             let model = entity.read(cx).menu_model();
             model.pill_menu(menu, pill.clone(), commit.clone(), entity.clone(), w, cx)
-        })
+        }).into_any_element()
     }
 
     fn column_cell(&self, col: GraphCol, r: &graph::GraphRow, head: bool, wip_into: bool, cx: &Context<Self>) -> AnyElement {
@@ -656,7 +694,7 @@ impl Repo {
             GraphCol::Graph => {
                 let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
                 let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
-                let connector = self.layout.show_refs && (!r.refs.is_empty());
+                let connector = self.layout.show_refs && self.data.as_ref().is_some_and(|d| row_has_pills(&r.refs, &r.id, &d.trees));
                 div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email, connector)).into_any_element()
             }
             GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().px_2().into_any_element(),
@@ -881,7 +919,11 @@ impl Repo {
         );
         let entity = cx.entity();
         let header = with_menu(header, move |menu, _, cx| entity.read(cx).column_menu(menu, entity.clone()));
+        let history_origin = self.history_origin.clone();
         col().relative().flex_1().overflow_hidden().bg(rgb(SURFACE()))
+            .child(canvas(move |bounds, _, _| {
+                history_origin.set(bounds.origin);
+            }, |_, _, _, _| {}).absolute().size_full())
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 if let Some((col, start_x, start_w)) = s.resize {
                     s.layout.set_width(col, start_w + f32::from(e.position.x) - start_x);
@@ -903,6 +945,12 @@ impl Repo {
             .child(uniform_list("graph", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                 range.map(|i| s.graph_row(i, cx)).collect::<Vec<_>>()
             })).track_scroll(self.graph_scroll.clone()).flex_1())
+            .when_some(self.hovered_refs.as_ref().and_then(|id| {
+                d.graph.rows.iter().find(|r| r.id == *id).and_then(|r| self.refs_stack(r, cx))
+            }), |s, (origin, stack)| {
+                let panel = self.history_origin.get();
+                s.child(div().absolute().left(origin.x - panel.x).top(origin.y - panel.y).child(stack))
+            })
             .when(d.graph.has_more && self.results.is_none(), |s| s.child(
                 button(cx, "Load more commits", |s, w, cx| { s.limit += 2000; s.refresh(w, cx); }).m_2()))
     }
