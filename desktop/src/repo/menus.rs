@@ -13,10 +13,14 @@ pub(super) fn act(
         let handle = w.window_handle();
         let f = f.clone();
         let repo = repo.clone();
-        let _ = handle.update(cx, |_, window, cx| {
-            let _ = repo.update(cx, |this, cx| {
-                f(this, window, cx);
-                cx.notify();
+        // Menu clicks run while the window is already borrowed, so the action
+        // has to wait until that update finishes.
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = repo.update(cx, |this, cx| {
+                    f(this, window, cx);
+                    cx.notify();
+                });
             });
         });
     })
