@@ -5,8 +5,8 @@ Audit date: 2026-12-30. Worked from source on `main` at `14b1352`.
 
 Classification:
 
-- **Same**: the user can do the same thing, ignoring platform chrome (Cmd vs Ctrl, Finder vs file manager, native menu placement).
-- **Partial**: the capability exists, but a user-facing option, surface, or recovery path differs. The difference is named.
+- **Same**: the user can do the same thing, ignoring platform chrome (Cmd vs Ctrl, Finder vs file manager, native menu placement). For settings and other labelled controls, the control type and layout must match too: a numeric field is not the same as a pill group, a switch is not the same as a state-labelled toggle button, and a grouped settings form is not the same as a sheet of pills.
+- **Partial**: the capability exists, but a user-facing option, surface, control type, layout, or recovery path differs. The difference is named.
 - **Missing**: the macOS capability has no GPUI equivalent.
 
 Pure platform conventions are ignored unless the behaviour differs. About and update checks are recorded here; open PR #7 (`cursor/desktop-linux-windows-packages-a9dc`) is adding GPUI About and Velopack updates, so those files are left for that PR.
@@ -41,7 +41,7 @@ The two remaining Missing rows are About and update checks, left to PR #7.
 | --- | --- | --- | --- | --- | --- |
 | W01 | Main window, min 1080×660 | `app/Sources/Leviathan/LeviathanApp.swift:64-69,181` | `desktop/src/main.rs:38-52` | Same | |
 | W02 | Quit when last window closes | `LeviathanApp.swift:28` | `main.rs:33-37` | Same | |
-| W03 | Settings surface | `LeviathanApp.swift:79`; `ExtrasViews.swift:321-465` | `workspace.rs:108-148` | Same | Closed in the GPUI parity change. |
+| W03 | Settings surface | `LeviathanApp.swift:79`; `ExtrasViews.swift:321-465` | `settings.rs`; `workspace.rs` | Same | Separate **Leviathan Settings** window with the same grouped sections, opened with Ctrl+, and from Help / the toolbar. |
 | W04 | In-window repo tabs | `TabManager.swift:199-331` | `workspace.rs:292-337` | Same | |
 | W05 | New tab | `LeviathanApp.swift:89-90`; `TabManager.swift:90-97` | `workspace.rs:315,336` | Same | |
 | W06 | Close tab | `LeviathanApp.swift:94-98`; `TabManager.swift:117-134` | `workspace.rs:151-161,316` | Same | GPUI blocks close while a Git op is busy. |
@@ -100,22 +100,22 @@ The two remaining Missing rows are About and update checks, left to PR #7.
 
 | ID | Capability | macOS | GPUI | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
-| S01 | Auto-fetch interval 0–60 min | `ExtrasViews.swift:344-362` | `workspace.rs:118-124`; `repo.rs:199-211` | Same | GPUI offers Off/1/5/15/30/60 rather than a free number. |
-| S02 | Auto-prune on fetch | `ExtrasViews.swift:364-365` | always prune | Same | Closed in the GPUI parity change. |
-| S03 | Keep submodules up to date | `ExtrasViews.swift:367-369`; `RepoStore.swift:605-607` | — | Same | Closed in the GPUI parity change. |
-| S04 | Default branch name | `ExtrasViews.swift:371-375` | — | Same | Closed in the GPUI parity change. |
-| S05 | Delete `.orig` after merge | `ExtrasViews.swift:377`; `RepoStore.swift:939,1342-1356` | always `delete_orig: false` | Same | Closed in the GPUI parity change. |
-| S06 | Show all commits in graph | `ExtrasViews.swift:379-384`; `RepoStore.swift:257` | `repo.rs:159` limit 2000 | Same | Closed in the GPUI parity change. |
-| S07 | Initial commits in graph (min 500) | `ExtrasViews.swift:386-405` | fixed 2000 | Same | Closed in the GPUI parity change. |
-| S08 | Lazy-load commits vs Load more button | `ExtrasViews.swift:407-408`; `GraphView.swift:346-358` | `history.rs:954-955` | Same | Closed in the GPUI parity change. |
-| S09 | Remember tabs setting | `ExtrasViews.swift:410-416` | always on | Same | Closed in the GPUI parity change. |
-| S10 | Themes Dark / Dark HC / Light / Light HC | `ExtrasViews.swift:419-428` | `workspace.rs:111-117`; `theme.rs:14-57` | Same | |
-| S11 | Sync with system theme | `Avatars.swift:6-11,40-42` | — | Same | Closed in the GPUI parity change. |
-| S12 | Accent colour | `Theme.swift:3-16`; `ExtrasViews.swift:429-449` | lavender only | Same | Closed in the GPUI parity change. |
-| S13 | Author avatars toggle | `ExtrasViews.swift:450-453` | `workspace.rs:131-134` | Same | |
-| S14 | Syntax highlighting toggle | `ExtrasViews.swift:454` | `workspace.rs:135-139` | Same | |
-| S15 | Compact graph | column menu | `workspace.rs:140-144`; `menus.rs:915-920` | Same | |
-| S16 | Integrations note (gh/glab, no tokens) | `ExtrasViews.swift:457-460` | — | Same | Closed in the GPUI parity change. |
+| S01 | Auto-fetch interval 0–60 min | `ExtrasViews.swift:344-362` | `settings.rs`; `repo.rs` | Same | Numeric field clamped to 0–60, with the same minutes description. |
+| S02 | Auto-prune on fetch | `ExtrasViews.swift:364-365` | `settings.rs`; `prefs.rs` | Same | Switch labelled Auto-Prune. |
+| S03 | Keep submodules up to date | `ExtrasViews.swift:367-369`; `RepoStore.swift:605-607` | `settings.rs`; `prefs.rs` | Same | Switch plus the macOS description. |
+| S04 | Default branch name | `ExtrasViews.swift:371-375` | `settings.rs`; `prefs.rs` | Same | Text field with placeholder `main`. |
+| S05 | Delete `.orig` after merge | `ExtrasViews.swift:377`; `RepoStore.swift:939,1342-1356` | `settings.rs`; `prefs.rs` | Same | Switch labelled Delete ".orig" files after merging. |
+| S06 | Show all commits in graph | `ExtrasViews.swift:379-384`; `RepoStore.swift:257` | `settings.rs`; `prefs.rs` | Same | Switch plus the performance description. |
+| S07 | Initial commits in graph (min 500) | `ExtrasViews.swift:386-405` | `settings.rs`; `prefs.rs` | Same | Numeric field, minimum 500; disabled when Show All Commits is on. |
+| S08 | Lazy-load commits vs Load more button | `ExtrasViews.swift:407-408`; `GraphView.swift:346-358` | `settings.rs`; `history.rs` | Same | Switch; disabled when Show All Commits is on. |
+| S09 | Remember tabs setting | `ExtrasViews.swift:410-416` | `settings.rs`; `workspace.rs` | Same | Switch. Turning it off clears the saved tab list. |
+| S10 | Themes Dark / Dark HC / Light / Light HC | `ExtrasViews.swift:419-428` | `settings.rs`; `theme.rs` | Same | Theme dropdown, including the four named themes. |
+| S11 | Sync with system theme | `Avatars.swift:6-11,40-42` | `settings.rs`; `theme.rs` | Same | Same Theme dropdown option, **Sync with system**. |
+| S12 | Accent colour | `Theme.swift:3-16`; `ExtrasViews.swift:429-449` | `settings.rs`; `theme.rs` | Same | Named accent plus colour swatches with a check on the selection. |
+| S13 | Author avatars toggle | `ExtrasViews.swift:450-453` | `settings.rs` | Same | Switch plus the GitHub/Gravatar description. Cache location says “this computer”. |
+| S14 | Syntax highlighting toggle | `ExtrasViews.swift:454` | `settings.rs` | Same | Switch labelled Syntax highlighting in diffs and blame. |
+| S15 | Compact graph | column menu | `menus.rs`; `settings.rs` | Same | Column menu matches macOS. GPUI also keeps a Compact graph switch in Settings. |
+| S16 | Integrations note (gh/glab, no tokens) | `ExtrasViews.swift:457-460` | `settings.rs` | Same | Same Integrations section copy. |
 | S17 | Graph columns: show/hide, reorder, resize, reset | `GraphView.swift:214-267,390-503` | `history.rs:768-883`; `menus.rs:895-927` | Same | |
 | S18 | Solo / hide / pin refs | `RepoStore.swift:403-432` | `menus.rs:56-77`; `history.rs:215-219` | Same | |
 | S19 | Graph filter banner / Show all | `RepoView.swift:308-330` | `history.rs:215-219` | Same | |

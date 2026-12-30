@@ -1,4 +1,4 @@
-use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo}, theme::{Accent, ThemeKind}, ui::*, update::{self, Available}};
+use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo}, ui::*, update::{self, Available}};
 use gpui::{prelude::*, *};
 use gpui_component::{input::{Input, InputState}, IconNamed};
 use leviathan_core::{error::Result, ops};
@@ -14,7 +14,7 @@ pub struct Workspace {
     focus: FocusHandle,
     opening: bool,
     error: Option<String>,
-    settings_open: bool,
+    settings_window: Option<AnyWindowHandle>,
     switcher_open: bool,
     about_open: bool,
     update_status: Option<String>,
@@ -27,6 +27,30 @@ impl Render for DragTab {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         label("Move tab", ACCENT()).px_2().py_1().bg(rgb(PANEL())).rounded_md()
     }
+}
+
+pub fn apply_component_theme(cx: &mut App) {
+    let kind = prefs::get().theme.resolved();
+    gpui_component::Theme::change(if kind.is_dark() { gpui_component::ThemeMode::Dark } else { gpui_component::ThemeMode::Light }, None, cx);
+    let theme = gpui_component::Theme::global_mut(cx);
+    theme.font_family = ui_font().into();
+    theme.mono_font_family = mono_font().into();
+    theme.font_size = px(13.);
+    theme.mono_font_size = px(12.);
+    theme.radius = px(4.);
+    theme.primary = rgb(ACCENT()).into();
+    theme.primary_hover = rgb(ACCENT()).into();
+    theme.primary_active = rgb(ACCENT_DIM()).into();
+    theme.background = rgb(PANEL()).into();
+    theme.foreground = rgb(TEXT()).into();
+    theme.border = rgb(LINE()).into();
+    theme.group_box = rgb(SURFACE()).into();
+    theme.group_box_foreground = rgb(TEXT()).into();
+    theme.muted_foreground = rgb(DIM()).into();
+    theme.switch = rgb(MUTED()).into();
+    theme.switch_thumb = rgb(WHITE).into();
+    theme.input = rgb(LINE()).into();
+    theme.ring = rgb(ACCENT()).into();
 }
 
 fn clone_dest(url: &str, path: &str) -> String {
@@ -77,7 +101,7 @@ impl Workspace {
             path: input(cx, w, "Local repository or destination folder", "", 1),
             remote: input(cx, w, "HTTPS, SSH or local URL", "", 1),
             branch: input(cx, w, "Initial branch", "main", 1),
-            opening: false, error: None, settings_open: false, switcher_open: false,
+            opening: false, error: None, settings_window: None, switcher_open: false,
             about_open: false, update_status: None, update_offer: None, update_busy: false,
         };
         if prefs::get().auto_updates && update::due_for_check(prefs::get().last_update_check) {
@@ -91,6 +115,9 @@ impl Workspace {
         if paths.is_empty() && prefs::get().remember_tabs { paths = load("tabs"); }
         if !paths.is_empty() {
             this.open(paths.into_iter().map(Open::Discover).collect(), w, cx);
+        }
+        if std::env::var("LEVIATHAN_VIEW").ok().as_deref() == Some("settings") {
+            this.open_settings(cx);
         }
         this
     }
@@ -129,106 +156,37 @@ impl Workspace {
         self.select(Some(next), w, cx);
     }
 
-    fn apply_theme(&self, cx: &mut App) {
-        let kind = prefs::get().theme.resolved();
-        gpui_component::Theme::change(if kind.is_dark() { gpui_component::ThemeMode::Dark } else { gpui_component::ThemeMode::Light }, None, cx);
-        let theme = gpui_component::Theme::global_mut(cx);
-        theme.font_family = ui_font().into();
-        theme.mono_font_family = mono_font().into();
-        theme.font_size = px(13.);
-        theme.mono_font_size = px(12.);
-        theme.radius = px(4.);
+    pub(crate) fn apply_theme(&self, cx: &mut App) {
+        apply_component_theme(cx);
     }
 
-    fn settings_sheet(&self, cx: &Context<Self>) -> impl IntoElement {
-        let prefs = prefs::get();
-        let mut themes = row().gap_1().flex_wrap();
-        for kind in ThemeKind::ALL {
-            let on = prefs.theme == kind;
-            themes = themes.child(button(cx, kind.title(), move |this, _, cx| {
-                prefs::update(|p| p.theme = kind);
-                this.apply_theme(cx);
-            }).when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                return;
+            }
+            self.settings_window = None;
         }
-        let mut fetch = row().gap_1();
-        for minutes in [0, 1, 5, 15, 30, 60] {
-            let on = prefs.auto_fetch_minutes == minutes;
-            let title = if minutes == 0 { "Off".into() } else { format!("{minutes} min") };
-            fetch = fetch.child(button(cx, title, move |_, _, _| prefs::update(|p| p.auto_fetch_minutes = minutes))
-                .when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
+        self.settings_window = crate::settings::open_window(cx.entity().downgrade(), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn on_settings_changed(&mut self, cx: &mut Context<Self>) {
+        self.apply_theme(cx);
+        for tab in &self.tabs {
+            tab.update(cx, |repo, cx| repo.apply_appearance_prefs(cx));
         }
-        let mut accents = row().gap_1().flex_wrap();
-        for accent in Accent::ALL {
-            let on = prefs.accent == accent;
-            accents = accents.child(button(cx, accent.title(), move |this, _, cx| {
-                prefs::update(|p| p.accent = accent);
-                this.apply_theme(cx);
-            }).when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT()))));
-        }
-        let toggle = |cx: &Context<Self>, on: bool, label_on: &'static str, label_off: &'static str, f: fn(&mut crate::prefs::Prefs)| {
-            button(cx, if on { label_on } else { label_off }, move |_, _, _| prefs::update(f))
-                .when(on, |s| s.bg(rgb(ACTIVE())).text_color(rgb(ACCENT())))
-        };
-        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000088))
-            .child(col().id("settings-sheet").w(px(560.)).max_h(px(640.)).overflow_y_scroll().p_5().gap_3().rounded_lg().bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
-                .child(plain("Settings", TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD))
-                .child(heading("GENERAL"))
-                .child(heading("AUTO-FETCH"))
-                .child(fetch)
-                .child(row().gap_2().flex_wrap()
-                    .child(toggle(cx, prefs.auto_prune, "Auto-prune: on", "Auto-prune: off", |p| p.auto_prune = !p.auto_prune))
-                    .child(toggle(cx, prefs.auto_update_submodules, "Keep submodules up to date: on", "Keep submodules up to date: off", |p| p.auto_update_submodules = !p.auto_update_submodules))
-                    .child(toggle(cx, prefs.delete_orig, "Delete .orig after merge: on", "Delete .orig after merge: off", |p| p.delete_orig = !p.delete_orig))
-                    .child(toggle(cx, prefs.remember_tabs, "Remember tabs: on", "Remember tabs: off", |p| p.remember_tabs = !p.remember_tabs)))
-                .child(row().gap_2().flex_wrap()
-                    .child(toggle(cx, prefs.show_all_commits, "Show all commits: on", "Show all commits: off", |p| p.show_all_commits = !p.show_all_commits))
-                    .child(toggle(cx, prefs.lazy_load, "Lazy load commits: on", "Lazy load commits: off", |p| p.lazy_load = !p.lazy_load))
-                    .child(button(cx, format!("Initial commits: {}", prefs.initial_commits), |_, _, _| {
-                        prefs::update(|p| p.initial_commits = match p.initial_commits { 500 => 1000, 1000 => 2000, 2000 => 5000, _ => 500 });
-                    })))
-                .child(plain(if prefs.default_branch_name.is_empty() {
-                    "Default branch name: git default (click to cycle main / master / trunk)".to_string()
-                } else {
-                    format!("Default branch name: {}", prefs.default_branch_name)
-                }, DIM()).text_xs())
-                .child(button(cx, "Cycle default branch name", |this, w, cx| {
-                    prefs::update(|p| p.default_branch_name = match p.default_branch_name.as_str() {
-                        "" => "main".into(),
-                        "main" => "master".into(),
-                        "master" => "trunk".into(),
-                        _ => String::new(),
-                    });
-                    let name = prefs::get().default_branch_name;
-                    this.branch.update(cx, |s, cx| s.set_value(if name.is_empty() { "main".into() } else { name }, w, cx));
-                }))
-                .child(heading("APPEARANCE"))
-                .child(themes)
-                .child(heading("ACCENT"))
-                .child(accents)
-                .child(row().gap_2()
-                    .child(button(cx, if prefs.avatars { "Author avatars: on" } else { "Author avatars: off" }, |_, _, _| {
-                        prefs::update(|p| p.avatars = !p.avatars);
-                        crate::avatars::reset();
-                    }))
-                    .child(button(cx, if prefs.highlight { "Syntax highlighting: on" } else { "Syntax highlighting: off" }, |this, _, cx| {
-                        prefs::update(|p| p.highlight = !p.highlight);
-                        let on = prefs::get().highlight;
-                        for tab in &this.tabs { tab.update(cx, |repo, cx| { repo.highlight = on; cx.notify(); }); }
-                    }))
-                    .child(button(cx, if prefs.compact { "Compact graph: on" } else { "Compact graph: off" }, |this, _, cx| {
-                        prefs::update(|p| p.compact = !p.compact);
-                        let on = prefs::get().compact;
-                        for tab in &this.tabs { tab.update(cx, |repo, cx| { repo.compact = on; cx.notify(); }); }
-                    })))
-                .child(plain("Avatars come from GitHub for no-reply emails or Gravatar, and are cached on this computer.", DIM()).text_xs())
-                .child(plain("Pull requests use the GitHub CLI (gh) or GitLab CLI (glab) and their existing login. Leviathan never stores tokens.", DIM()).text_xs())
-                .child(row().gap_2().flex_wrap()
-                    .child(button(cx, if prefs.auto_updates { "Automatically check for updates: on" } else { "Automatically check for updates: off" }, |_, _, _| {
-                        prefs::update(|p| p.auto_updates = !p.auto_updates);
-                    }))
-                    .child(button(cx, "Check for Updates…", |this, w, cx| this.check_for_updates(true, w, cx)))
-                    .child(button(cx, "About Leviathan", |this, _, cx| { this.about_open = true; cx.notify(); })))
-                .child(row().child(button(cx, "Close", |this, _, _| this.settings_open = false))))
+        self.save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn check_for_updates_from_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.check_for_updates(true, w, cx);
+    }
+
+    pub(crate) fn open_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = true;
+        cx.notify();
     }
 
     fn reorder_tab(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -378,8 +336,7 @@ impl Workspace {
                             this.open(vec![Open::Discover(event.0.clone())], w, cx);
                         }).detach();
                         cx.subscribe(&tab, |this, _, _: &OpenSettings, cx| {
-                            this.settings_open = true;
-                            cx.notify();
+                            this.open_settings(cx);
                         }).detach();
                         cx.subscribe(&tab, |this, _, _: &OpenAbout, cx| {
                             this.about_open = true;
@@ -528,7 +485,7 @@ impl Render for Workspace {
                     "t" => this.select(None, w, cx),
                     "w" if !ev.keystroke.modifiers.alt => if let Some(i) = this.active { this.close(i, w, cx); }
                         else if !this.tabs.is_empty() { this.select(Some(0), w, cx); } else { w.remove_window(); },
-                    "," => this.settings_open = true,
+                    "," => this.open_settings(cx),
                     "q" => cx.quit(),
                     "[" if ev.keystroke.modifiers.shift => this.cycle_tab(-1, w, cx),
                     "]" if ev.keystroke.modifiers.shift => this.cycle_tab(1, w, cx),
@@ -548,7 +505,7 @@ impl Render for Workspace {
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE())))
                 .child(icon_button(cx, "add-tab", "icons/plus.svg", "New tab", |this, w, cx| this.select(None, w, cx)))
                 .child(icon_button(cx, "tab-switcher", "icons/git-branch.svg", "Switch repository tab", |this, _, _| this.switcher_open = !this.switcher_open))
-                .child(icon_button(cx, "settings", "icons/settings.svg", "Settings", |this, _, _| this.settings_open = true)))
+                .child(icon_button(cx, "settings", "icons/settings.svg", "Settings", |this, _, cx| this.open_settings(cx))))
             .when(self.switcher_open, |s| s.child(self.tab_switcher(cx)))
             .when(self.opening, |s| s.child(label("Opening repositories…", ACCENT()).px_3().py_1()))
             .when_some(self.error.clone(), |s, e| s.child(bar().child(label(e, RED()).flex_1())
@@ -557,7 +514,6 @@ impl Render for Workspace {
                 Some(i) => self.tabs[i].clone().into_any_element(),
                 None => self.welcome(cx).into_any_element(),
             })
-            .when(self.settings_open, |s| s.child(self.settings_sheet(cx)))
             .when(self.about_open, |s| s.child(self.about_sheet(cx)))
             .when_some(self.update_sheet(cx), |s, sheet| s.child(sheet))
     }
