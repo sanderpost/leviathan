@@ -584,3 +584,30 @@ fn settings_init_branch_fetch_prune_graph_show_all_and_delete_orig() {
     Action::Merge { target: "side".into(), mode: "no-ff".into(), delete_orig: true }.run(r.path()).unwrap();
     assert!(!r.dir.join("side.txt.orig").exists());
 }
+
+#[test]
+fn set_upstream_and_reset_modes() {
+    let r = Repo::new();
+    let first = r.commit("note.txt", "one\n", "first");
+    r.commit("note.txt", "two\n", "second");
+    let bare = r.tmp.path().join("origin.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    Action::RemoteAdd { name: "origin".into(), url: bare.to_str().unwrap().into() }.run(r.path()).unwrap();
+    git(&r.dir, &["push", "-q", "origin", "main"]);
+    Action::BranchUpstream { name: "main".into(), upstream: "origin/main".into() }.run(r.path()).unwrap();
+    assert_eq!(git(&r.dir, &["rev-parse", "--abbrev-ref", "main@{upstream}"]), "origin/main");
+
+    fs::write(r.dir.join("note.txt"), "dirty\n").unwrap();
+    git(&r.dir, &["add", "note.txt"]);
+    Action::Reset { target: first.clone(), mode: "soft".into() }.run(r.path()).unwrap();
+    assert_eq!(git(&r.dir, &["rev-parse", "HEAD"]), first);
+    assert_eq!(git(&r.dir, &["diff", "--cached", "--name-only"]), "note.txt");
+
+    Action::Reset { target: first.clone(), mode: "mixed".into() }.run(r.path()).unwrap();
+    assert_eq!(git(&r.dir, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(fs::read_to_string(r.dir.join("note.txt")).unwrap(), "dirty\n");
+
+    Action::Reset { target: first.clone(), mode: "hard".into() }.run(r.path()).unwrap();
+    assert_eq!(fs::read_to_string(r.dir.join("note.txt")).unwrap(), "one\n");
+    assert_eq!(git(&r.dir, &["status", "--porcelain"]), "");
+}

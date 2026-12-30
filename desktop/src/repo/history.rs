@@ -698,7 +698,18 @@ impl Repo {
                     linear_color_stop(lane_alpha(color, 0.02), 1.),
                 )));
             for col in self.layout.visible() {
-                line = line.child(self.column_cell(col, r, head, wip_into, cx));
+                let cell = self.column_cell(col, r, head, wip_into, cx);
+                if col == GraphCol::Refs {
+                    // Pills own their context menus. A row menu here would open on top of them.
+                    line = line.child(cell);
+                } else {
+                    let entity = cx.entity();
+                    let commit = r.id.clone();
+                    line = line.child(with_menu(div().child(cell), move |menu, w, cx| {
+                        let model = entity.read(cx).menu_model();
+                        model.commit_menu(menu, commit.clone(), entity.clone(), w, cx)
+                    }));
+                }
             }
             if selected {
                 let start = self.selection_highlight_start(r.column);
@@ -710,19 +721,10 @@ impl Repo {
             }
             r.id.clone()
         };
-        let line = line
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)
-            }));
-        if self.results.is_some() {
-            return line.into_any_element();
-        }
-        let entity = cx.entity();
-        with_menu(line, move |menu, w, cx| {
-            let model = entity.read(cx).menu_model();
-            model.commit_menu(menu, id.clone(), entity.clone(), w, cx)
-        }).into_any_element()
+        line.on_click(cx.listener({
+            let id = id.clone();
+            move |s, e: &ClickEvent, w, cx| s.inspect(id.clone(), e.modifiers().secondary(), w, cx)
+        })).into_any_element()
     }
 
     fn column_settings_menu(&self, _auto_graph: f32, cx: &Context<Self>) -> impl IntoElement {

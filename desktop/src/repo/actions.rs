@@ -1,13 +1,13 @@
 use super::*;
 
-enum Operation {
+pub(super) enum Operation {
     Run(Git, bool),
     PushBranch(String, String),
     Undo,
     Redo,
 }
 
-enum Guard {
+pub(super) enum Guard {
     Patch(String, bool, u64),
     Stash(usize, String),
     Head(String),
@@ -128,6 +128,13 @@ fn execute(op: Operation, path: &str, label: String, journal: &mut Journal) -> R
     Ok(Outcome { output, warning })
 }
 
+pub(super) struct ActionConfirm {
+    message: String,
+    label: String,
+    op: Operation,
+    guard: Option<Guard>,
+}
+
 fn confirmation(action: &Git) -> Option<String> {
     use Git::*;
     Some(match action {
@@ -135,8 +142,8 @@ fn confirmation(action: &Git) -> Option<String> {
         Discard { files } => format!("Discard unstaged changes to {}?", files.join(", ")),
         DiscardAll => "Reset all staged, unstaged, conflicted and untracked files to HEAD?".into(),
         LinesDiscard { file, .. } | HunkDiscard { file, .. } => format!("Discard the selected changes from {file}?"),
-        Reset { target, mode } => format!("Reset the current branch to {target} ({mode})? A hard reset discards all tracked changes."),
-        CommitDrop { id } => format!("Drop commit {id} and rewrite history?"),
+        Reset { target, mode } if mode == "hard" => format!("Hard reset the current branch to {}? All uncommitted changes will be lost.", &target[..7.min(target.len())]),
+        CommitDrop { id } => format!("Drop commit {}? This rewrites branch history to remove the commit.", &id[..7.min(id.len())]),
         Commit { amend: true, .. } => "Replace the most recent commit?".into(),
         BranchDelete { name, remote, force } => format!("{}delete {}branch {name}?",
             if *force { "Force " } else { "" }, if remote.is_some() { "remote " } else { "local " }),
@@ -246,18 +253,44 @@ impl Repo {
     }
 
     fn start(&mut self, label: String, op: Operation, question: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() { return; }
+        if self.busy.is_some() || self.action_confirm.is_some() { return; }
         let guard = Guard::capture(self, &op);
         if let Some(text) = question {
-            let answer = w.prompt(PromptLevel::Warning, &text, Some(&self.info.path), &["Cancel", "Proceed"], cx);
-            cx.spawn_in(w, async move |view, cx| {
-                if let Ok(1) = answer.await {
-                    let _ = view.update_in(cx, |this, w, cx| this.perform(label, op, guard, w, cx));
-                }
-            }).detach();
+            self.action_confirm = Some(ActionConfirm { message: text, label, op, guard });
+            self.confirm_focus.focus(w);
+            cx.notify();
             return;
         }
         self.perform(label, op, guard, w, cx);
+    }
+
+    pub(super) fn action_confirm_overlay(&self, cx: &Context<Self>) -> impl IntoElement {
+        let message = self.action_confirm.as_ref().map(|c| c.message.clone()).unwrap_or_default();
+        div().id("action-confirm").absolute().inset_0().flex().items_center().justify_center()
+            .occlude()
+            .track_focus(&self.confirm_focus)
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.action_confirm.is_some() && matches!(e.keystroke.key.as_str(), "escape" | "enter") {
+                    s.action_confirm = None;
+                    s.focus.focus(w);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .bg(gpui::rgba(0x00000088))
+            .child(col().w(px(420.)).p_5().gap_3().rounded_lg()
+                .bg(rgb(PANEL())).border_1().border_color(rgb(LINE())).shadow_lg()
+                .child(plain("Confirm", TEXT()).text_lg().font_weight(FontWeight::SEMIBOLD))
+                .child(div().text_sm().text_color(rgb(DIM())).child(message))
+                .child(row().mt_2().gap_2().justify_end()
+                    .child(button(cx, "Cancel", |s, _, cx| {
+                        s.action_confirm = None;
+                        cx.notify();
+                    }).bg(rgb(ACTIVE())).border_1().border_color(rgb(ACCENT())))
+                    .child(button(cx, "Proceed", |s, w, cx| {
+                        let Some(pending) = s.action_confirm.take() else { return };
+                        s.perform(pending.label, pending.op, pending.guard, w, cx);
+                    }).text_color(rgb(REMOVED())))))
     }
 
     fn perform(&mut self, label: String, op: Operation, guard: Option<Guard>, w: &Window, cx: &mut Context<Self>) {

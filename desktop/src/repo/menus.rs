@@ -179,8 +179,7 @@ impl MenuModel {
         if head.as_deref() == Some(id.as_str()) {
             let id = id.clone();
             menu = menu.item(act(repo.clone(), "Edit Commit Message…", move |s, w, cx| {
-                s.inspect(id.clone(), false, w, cx);
-                s.amend = true;
+                s.edit_commit_message(id.clone(), w, cx);
             }));
         }
         {
@@ -425,8 +424,7 @@ impl MenuModel {
         if head_id.as_deref() == Some(commit.as_str()) {
             let commit = commit.clone();
             menu = menu.item(act(repo.clone(), "Edit Commit Message…", move |s, w, cx| {
-                s.inspect(commit.clone(), false, w, cx);
-                s.amend = true;
+                s.edit_commit_message(commit.clone(), w, cx);
             }));
         }
         {
@@ -557,7 +555,9 @@ impl MenuModel {
             let commit = commit.clone();
             menu = menu.item(act(repo.clone(), "Create Tag Here…", move |s, w, cx| s.new_tag(&commit, w, cx)));
         }
+        // More than 20 items makes the popup scroll, and that clip hides submenus.
         menu.item(act(repo, "Create Annotated Tag Here…", move |s, w, cx| s.new_tag_ex(&commit, true, w, cx)))
+            .scrollable(false)
     }
 
     pub(super) fn branch_context_menu(&self, menu: PopupMenu, b: refs::BranchInfo, repo: Entity<Repo>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {

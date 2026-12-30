@@ -92,6 +92,17 @@ impl Repo {
         });
     }
 
+    pub(super) fn edit_commit_message(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.read("Reading commit", w, cx, move |r| diff::commit_detail(r, &id), |s, detail, w, cx| {
+            let body = detail.message.strip_prefix(&detail.summary).unwrap_or("").trim().to_string();
+            s.form("Edit Commit Message", &[("Summary", &detail.summary), ("Description (optional)", &body)], &["Save Message"],
+                |v, _| {
+                    let message = if v[1].is_empty() { v[0].clone() } else { format!("{}\n\n{}", v[0], v[1]) };
+                    Git::Commit { message, amend: true, no_verify: false, sign: None }
+                }, w, cx);
+        });
+    }
+
     pub(super) fn new_branch(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.form("Create branch", &[("Name", ""), ("Start revision", start)], &["Create & checkout", "Create"],
             |v, i| Git::BranchCreate { name: v[0].clone(), start: Some(v[1].clone()), checkout: i == 0 }, w, cx);

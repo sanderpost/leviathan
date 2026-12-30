@@ -124,6 +124,8 @@ pub struct Repo {
     column_settings_open: bool,
     reset_confirm: Option<usize>,
     reset_focus: FocusHandle,
+    action_confirm: Option<actions::ActionConfirm>,
+    confirm_focus: FocusHandle,
     demo_applied: bool,
     jump_head_pending: bool,
     summary: Entity<InputState>,
@@ -161,6 +163,7 @@ impl Repo {
             collapsed_unstaged: None, collapsed_staged: None, commit_tree: false,
             hovered_refs: None, layout: crate::columns::load(), resize: None, message_width: std::rc::Rc::new(std::cell::Cell::new(320.)), column_settings_open: false,
             reset_confirm: None, reset_focus: cx.focus_handle(),
+            action_confirm: None, confirm_focus: cx.focus_handle(),
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
@@ -178,9 +181,10 @@ impl Repo {
             if window.window_handle() != handle { return; }
             let Some(repo) = repo.upgrade() else { return };
             repo.update(cx, |this, cx| {
-                if this.reset_confirm.is_none() { return; }
+                if this.reset_confirm.is_none() && this.action_confirm.is_none() { return; }
                 if !matches!(event.keystroke.key.as_str(), "enter" | "escape") { return; }
                 this.reset_confirm = None;
+                this.action_confirm = None;
                 this.focus.focus(window);
                 cx.notify();
                 cx.stop_propagation();
@@ -370,10 +374,11 @@ impl Repo {
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let main = matches!(self.screen, Screen::Main);
-        if self.reset_confirm.is_some() {
+        if self.reset_confirm.is_some() || self.action_confirm.is_some() {
             match k.key.as_str() {
                 "escape" | "enter" => {
                     self.reset_confirm = None;
+                    self.action_confirm = None;
                     self.focus.focus(w);
                 }
                 _ => return,
@@ -567,6 +572,9 @@ impl Render for Repo {
         }
         if let Some(count) = self.reset_confirm {
             root = root.child(self.reset_confirm_overlay(count, cx));
+        }
+        if self.action_confirm.is_some() {
+            root = root.child(self.action_confirm_overlay(cx));
         }
         if let Some((message, color)) = &self.notice {
             let full = message.clone();
