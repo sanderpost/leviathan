@@ -15,6 +15,7 @@ mod theme;
 mod ui;
 mod update;
 mod wip_tree;
+mod parity;
 mod workspace;
 use workspace::Workspace;
 
@@ -23,7 +24,7 @@ fn main() {
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
         let prefs = prefs::load();
-        Theme::change(if prefs.theme.is_dark() { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        Theme::change(if prefs.theme.resolved().is_dark() { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         {
             let theme = Theme::global_mut(cx);
             theme.font_family = ui::ui_font().into();

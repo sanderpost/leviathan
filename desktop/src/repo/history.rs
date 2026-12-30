@@ -182,12 +182,33 @@ impl Repo {
             .child(icon_button(cx, "tb-undo", "icons/undo.svg", undo_tip, |s, w, cx| s.undo(false, w, cx)).when(undo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-redo", "icons/redo.svg", redo_tip, |s, w, cx| s.undo(true, w, cx)).when(redo_label.is_none(), |s| s.opacity(0.35)))
             .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
-            .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| s.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx)))
+            .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx)))
             .child(pull_btn)
             .child(push_btn)
             .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| s.jump_to_head(w, cx)))
             .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| s.new_branch("HEAD", w, cx)))
-            .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| s.stash(w, cx)))
+            .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| {
+                s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx);
+            }))
+            .child(icon_button(cx, "tb-stash-msg", "icons/inbox.svg", "Stash with message", |s, w, cx| s.stash(w, cx)))
+            .child(icon_button(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", |s, w, cx| {
+                if s.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty()) {
+                    s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+                }
+            }))
+            .when(self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some(), |s| {
+                s.child(icon_button(cx, "tb-pr", "icons/git-pull-request.svg", "Create pull request", |s, w, cx| s.create_pr_form(w, cx)))
+            })
+            .when_some(self.push_rejected.clone(), |s, reason| {
+                s.child(button(cx, if self.push_stale_lease { "Force Push (--force)" } else { "Force Push" }, |s, w, cx| {
+                    let skip = s.push_stale_lease;
+                    s.push_rejected = None;
+                    s.run("Force push", Git::Push { force: true, skip_lease: skip }, w, cx);
+                }).text_color(rgb(REMOVED())))
+                .child(button(cx, "Pull Instead", |s, w, _| s.menu(Menu::Pull, w)))
+                .child(button(cx, "Dismiss", |s, _, _| { s.push_rejected = None; s.push_stale_lease = false; }))
+                .child(label(reason, MODIFIED()).text_xs().max_w(px(180.)))
+            })
             .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| s.compare_form(w, cx)));
         bar().id("toolbar")
             .child(row().flex_1().justify_start().min_w_0()
@@ -307,14 +328,90 @@ impl Repo {
             if self.prs.is_empty() {
                 scroll = scroll.child(label("No open requests", MUTED()).px_3().text_xs());
             }
+            if let Some(forge) = &self.forge {
+                if forge.installed != Some(true) {
+                    scroll = scroll.child(label(format!("Install the {} CLI to see requests.", forge.cli.as_deref().unwrap_or("gh")), MUTED()).px_3().text_xs());
+                } else if forge.authenticated != Some(true) {
+                    scroll = scroll.child(label(format!("Sign in with {} auth login.", forge.cli.as_deref().unwrap_or("gh")), MUTED()).px_3().text_xs());
+                }
+            }
+            scroll = scroll.child(row().px_2().gap_1()
+                .child(button(cx, "Refresh", |s, w, cx| { s.load_prs(w, cx); s.load_forge(w, cx); }))
+                .child(button(cx, "Create", |s, w, cx| s.create_pr_form(w, cx))));
             for pr in &self.prs {
                 let url = pr.url.clone();
-                scroll = scroll.child(row().id(("pr", pr.number)).flex_none().h(px(22.)).px_3()
+                let number = pr.number as u64;
+                let head = pr.head.clone();
+                let draft = if pr.draft { " DRAFT" } else { "" };
+                let review = pr.review.clone().unwrap_or_default();
+                scroll = scroll.child(row().id(("pr", pr.number)).flex_none().h(px(22.)).px_3().gap_1()
                     .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
-                    .child(label(format!("#{}  {}", pr.number, pr.title), TEXT()).text_xs().flex_1())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if url.starts_with("https://") || url.starts_with("http://") { cx.open_url(&url); }
+                    .child(label(format!("#{}{}  {}  {}", pr.number, draft, pr.title, review), TEXT()).text_xs().flex_1())
+                    .child(button(cx, "Checkout", move |s, w, cx| s.run("Checkout request", Git::PrCheckout { number }, w, cx)))
+                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                        if event.click_count() >= 2 {
+                            s.run("Checkout request", Git::PrCheckout { number }, w, cx);
+                        } else if let Some(branch) = s.data.as_ref().and_then(|d| {
+                            d.refs.local.iter().chain(&d.refs.remote).find(|b| b.name == head || b.name.ends_with(&format!("/{head}"))).map(|b| b.target.clone())
+                        }) {
+                            s.inspect(branch, false, w, cx);
+                        } else if url.starts_with("https://") || url.starts_with("http://") {
+                            cx.open_url(&url);
+                        }
                     })));
+            }
+        }
+        if !d.submodules.submodules.is_empty() {
+            scroll = scroll.child(section(cx, 7, "SUBMODULES", "icons/folder.svg", d.submodules.submodules.len(), self.sections[7]));
+            if self.sections[7] {
+                scroll = scroll.child(row().px_2().gap_1()
+                    .child(button(cx, "Update all", |s, w, cx| s.run("Update submodules", Git::SubmoduleUpdate { sub: None }, w, cx)))
+                    .child(button(cx, "Sync", |s, w, cx| s.run("Sync submodules", Git::SubmoduleSync, w, cx)))
+                    .child(button(cx, "Add", |s, w, cx| s.form("Add submodule", &[("URL", ""), ("Path", "")], &["Add"],
+                        |v, _| Git::SubmoduleAdd { url: v[0].clone(), sub: v[1].clone() }, w, cx))));
+                for (i, module) in d.submodules.submodules.iter().enumerate() {
+                    let path = std::path::Path::new(&self.info.path).join(&module.path).to_string_lossy().into_owned();
+                    let open = path.clone();
+                    let update = module.path.clone();
+                    let url = module.url.clone();
+                    let reveal = path.clone();
+                    let mut line = row().id(("sub", i)).flex_none().h(px(22.)).px_3().gap_1()
+                        .child(label(format!("{} · {}", module.path, module.state), TEXT()).text_xs().flex_1())
+                        .child(button(cx, "Update", move |s, w, cx| s.run("Update submodule", Git::SubmoduleUpdate { sub: Some(update.clone()) }, w, cx)));
+                    if module.state != "uninitialized" {
+                        line = line.child(button(cx, "Open", move |_, _, cx| cx.emit(OpenTab(open.clone()))));
+                    }
+                    if let Some(url) = url {
+                        line = line.child(button(cx, "Copy URL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))));
+                    }
+                    line = line.child(button(cx, "Reveal", move |_, _, _| menus::reveal(reveal.clone())));
+                    scroll = scroll.child(line);
+                }
+            }
+        }
+        if let Some(lfs) = &d.lfs && (lfs.installed || !lfs.patterns.is_empty()) {
+            scroll = scroll.child(section(cx, 8, "GIT LFS", "icons/folder.svg", lfs.files.len(), self.sections[8]));
+            if self.sections[8] {
+                if !lfs.installed {
+                    scroll = scroll.child(label("Install git-lfs and ensure it is on PATH.", AMBER()).px_3().text_xs());
+                } else {
+                    scroll = scroll.child(row().px_2().gap_1().flex_wrap()
+                        .child(button(cx, "Track", |s, w, cx| s.form("Track pattern", &[("Pattern", "")], &["Track"],
+                            |v, _| Git::LfsTrack { pattern: v[0].clone() }, w, cx)))
+                        .child(button(cx, "Pull", |s, w, cx| s.run("LFS pull", Git::LfsPull, w, cx)))
+                        .child(button(cx, "Fetch", |s, w, cx| s.run("LFS fetch", Git::LfsFetch, w, cx)))
+                        .child(button(cx, "Prune", |s, w, cx| s.run("LFS prune", Git::LfsPrune, w, cx)))
+                        .child(button(cx, "Install", |s, w, cx| s.run("Install LFS", Git::LfsInstall, w, cx))));
+                }
+                for (i, pattern) in lfs.patterns.iter().enumerate() {
+                    let pattern = pattern.clone();
+                    scroll = scroll.child(row().id(("lfs", i)).px_3()
+                        .child(label(pattern.clone(), TEXT()).text_xs().flex_1())
+                        .child(button(cx, "Untrack", move |s, w, cx| s.run("Untrack", Git::LfsUntrack { pattern: pattern.clone() }, w, cx))));
+                }
+                let missing = lfs.files.iter().filter(|f| !f.downloaded).count();
+                scroll = scroll.child(label(format!("{} LFS file{}{}", lfs.files.len(), if lfs.files.len() == 1 { "" } else { "s" },
+                    if missing > 0 { format!(" · {missing} not downloaded") } else { String::new() }), if missing > 0 { AMBER() } else { DIM() }).px_3().text_xs());
             }
         }
         scroll = scroll.child(section(cx, 6, "TAGS", "icons/tag.svg", d.refs.tags.len(), self.sections[6]));
@@ -942,7 +1039,15 @@ impl Repo {
             .child(header)
             .when(self.column_settings_open, |s| s.child(self.column_settings_menu(auto_graph, cx)))
             .when(count == 0, |s| s.child(label("No commits to display", DIM()).p_4()))
-            .child(uniform_list("graph", count, cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+            .child(uniform_list("graph", count, cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
+                if crate::prefs::get().lazy_load && !crate::prefs::get().show_all_commits
+                    && s.results.is_none() && !s.loading
+                    && s.data.as_ref().is_some_and(|d| d.graph.has_more)
+                    && range.end >= count.saturating_sub(1)
+                {
+                    s.limit = s.limit.saturating_add(crate::prefs::get().initial_commits.max(500));
+                    s.refresh(w, cx);
+                }
                 range.map(|i| s.graph_row(i, cx)).collect::<Vec<_>>()
             })).track_scroll(self.graph_scroll.clone()).flex_1())
             .when_some(self.hovered_refs.as_ref().and_then(|id| {
@@ -951,8 +1056,16 @@ impl Repo {
                 let panel = self.history_origin.get();
                 s.child(div().absolute().left(origin.x - panel.x).top(origin.y - panel.y).child(stack))
             })
-            .when(d.graph.has_more && self.results.is_none(), |s| s.child(
-                button(cx, "Load more commits", |s, w, cx| { s.limit += 2000; s.refresh(w, cx); }).m_2()))
+            .when(d.graph.has_more && self.results.is_none() && !crate::prefs::get().show_all_commits, |s| {
+                if crate::prefs::get().lazy_load {
+                    s.child(label("Loading more commits…", DIM()).p_2())
+                } else {
+                    s.child(button(cx, "Load more commits", |s, w, cx| {
+                        s.limit += crate::prefs::get().initial_commits.max(500);
+                        s.refresh(w, cx);
+                    }).m_2())
+                }
+            })
     }
 }
 

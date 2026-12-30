@@ -3,7 +3,7 @@ use git2::Repository;
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 use leviathan_core::{
-    action::Action as Git, diff, error::{Error, Result}, graph, insight, journal::Journal,
+    action::Action as Git, diff, error::{Error, Result}, extras, graph, insight, journal::Journal,
     ops, refs, status, upstream, worktree,
 };
 use std::collections::HashSet;
@@ -16,6 +16,7 @@ mod history;
 mod menus;
 mod tools;
 mod worktree_menus;
+pub fn menus_reveal(path: &str) { menus::reveal(path.to_string()); }
 use changes::{Patch, Source};
 use tools::Screen;
 
@@ -34,6 +35,8 @@ struct Snapshot {
     refs: refs::RefsInfo,
     graph: graph::GraphResult,
     trees: Vec<worktree::WorktreeInfo>,
+    submodules: extras::SubmoduleList,
+    lfs: Option<extras::LfsInfo>,
 }
 
 #[derive(Clone)]
@@ -71,6 +74,8 @@ fn snapshot(path: &str, limit: usize, filter: &Filter) -> Result<Snapshot> {
         refs: refs::refs(&mut repo)?,
         graph: graph::graph(&mut repo, limit, &filter.include, &filter.exclude, filter.pin.as_deref())?,
         trees: worktree::list_entries(&ops::workdir(&repo)?)?,
+        submodules: extras::submodules(&repo).unwrap_or(extras::SubmoduleList { submodules: vec![] }),
+        lfs: extras::lfs_info(&ops::workdir(&repo)?).ok(),
     })
 }
 
@@ -99,7 +104,12 @@ pub struct Repo {
     sidebar: bool,
     pub compact: bool,
     tree: bool,
-    sections: [bool; 7],
+    sections: [bool; 9],
+    find: Entity<InputState>,
+    find_query: String,
+    open_worktree_after: Option<String>,
+    merge_markers_confirm: bool,
+    window_was_active: bool,
     search: Entity<InputState>,
     sidebar_filter: Entity<InputState>,
     results: Option<Vec<(String, String)>>,
@@ -140,6 +150,9 @@ pub struct Repo {
     amend: bool,
     no_verify: bool,
     sign: Option<bool>,
+    push_rejected: Option<String>,
+    push_stale_lease: bool,
+    reflog_limit: usize,
 }
 
 impl Repo {
@@ -156,13 +169,16 @@ impl Repo {
         cx.subscribe_in(&search, w, |this, _, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) { this.search(w, cx); }
         }).detach();
+        let find = input(cx, w, "Find in diff", "", 1);
         let mut this = Self {
             journal: Some(Journal::new(info.path.clone())), journal_head: None,
             info, focus: cx.focus_handle(), busy: None, notice: None, data: None,
             _watcher: None, refresh_id: 0, request_id: 0, loading: false, refresh_pending: false, reading: None,
-            filter: Filter::default(), limit: 2000, sidebar: true, compact: false, tree: true,
-            sections: [true, true, true, true, true, true, true],
-            search, sidebar_filter, results: None, requests: Default::default(), prs: vec![], forge: None,
+            filter: Filter::default(), limit: crate::prefs::graph_limit(crate::prefs::get().initial_commits), sidebar: true, compact: false, tree: true,
+            sections: [true, true, true, true, true, true, true, false, false],
+            search, sidebar_filter, find, find_query: String::new(), open_worktree_after: None,
+            merge_markers_confirm: false, window_was_active: true,
+            results: None, requests: Default::default(), prs: vec![], forge: None,
             graph_scroll: UniformListScrollHandle::new(), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
             split: false, ignore: false, full: false, highlight: true,
@@ -174,7 +190,15 @@ impl Repo {
             demo_applied: false, jump_head_pending: false,
             summary, description: input(cx, w, "Description (optional)", "", 3),
             amend: false, no_verify: false, sign: None,
+            push_rejected: None, push_stale_lease: false, reflog_limit: 500,
         };
+        cx.subscribe(&this.find, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.find_query = this.find.read(cx).value().to_string();
+                cx.notify();
+            }
+        }).detach();
+        this.watch_activation(w, cx);
         let prefs = crate::prefs::get();
         this.highlight = prefs.highlight;
         this.compact = if this.layout.compact { true } else { prefs.compact };
@@ -208,7 +232,7 @@ impl Repo {
                 if minutes == 0 { continue; }
                 if view.update_in(cx, |this, w, cx| {
                     if this.busy.is_none() {
-                        this.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx);
+                        this.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx);
                     }
                 }).is_err() { break; }
             }
@@ -252,6 +276,22 @@ impl Repo {
         }).detach();
     }
 
+    fn watch_activation(&mut self, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |view, cx| {
+            loop {
+                Timer::after(Duration::from_millis(400)).await;
+                let stop = view.update_in(cx, |this, w, cx| {
+                    let active = w.is_window_active();
+                    if active && !this.window_was_active && this.busy.is_none() {
+                        this.refresh(w, cx);
+                    }
+                    this.window_was_active = active;
+                }).is_err();
+                if stop { break; }
+            }
+        }).detach();
+    }
+
     // Refreshing the graph must never replace an editor or invalidate a concurrent detail request.
     fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self.busy.is_some() { return; }
@@ -259,7 +299,9 @@ impl Repo {
         let id = self.refresh_id;
         self.loading = true;
         self.refresh_pending = false;
-        let (path, limit, filter) = (self.info.path.clone(), self.limit, self.filter.clone());
+        let limit = crate::prefs::graph_limit(self.limit);
+        self.limit = if limit == 0 { self.limit } else { limit };
+        let (path, limit, filter) = (self.info.path.clone(), limit, self.filter.clone());
         let job = cx.background_executor().spawn(async move { snapshot(&path, limit, &filter) });
         cx.spawn_in(w, async move |view, cx| {
             let result = job.await;
@@ -402,7 +444,7 @@ impl Repo {
             (true, "f") if main && k.modifiers.alt => {
                 self.sidebar_filter.update(cx, |s, cx| s.focus(w, cx));
             }
-            (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: true }, w, cx),
+            (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx),
             (true, "f") if main => {
                 self.patch = None;
                 self.search.update(cx, |s, cx| s.focus(w, cx));
@@ -492,6 +534,17 @@ impl Repo {
                 self.plan(base, w, cx);
             }
             "settings" => cx.emit(OpenSettings),
+            "forcepush" => self.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx),
+            "find" => {
+                if let Some(path) = self.data.as_ref().and_then(|d| {
+                    d.status.unstaged.first().or(d.status.staged.first()).map(|f| f.path.clone())
+                }) {
+                    let staged = self.data.as_ref().is_some_and(|d| d.status.unstaged.is_empty());
+                    self.show_patch(Source::Work(staged), path, w, cx);
+                    self.find.update(cx, |s, cx| s.set_value("fn", w, cx));
+                    self.find_query = "fn".into();
+                }
+            }
             "branch" => self.new_branch("HEAD", w, cx),
             "refs" => {
                 if let Some(id) = self.data.as_ref().and_then(|d| d.graph.rows.iter().find(|r| r.refs.len() > 1).map(|r| r.id.clone())) {
@@ -564,8 +617,10 @@ impl Render for Repo {
                         format!("{} in progress: ready to continue", data.status.state)
                     }, TEXT()).flex_1().font_weight(FontWeight::SEMIBOLD))
                     .child(button(cx, "Abort", |s, w, cx| s.run("Abort", Git::OpAbort, w, cx)))
-                    .child(button(cx, "Continue", |s, w, cx| s.run("Continue", Git::OpContinue { delete_orig: false }, w, cx))
-                        .when(conflicts > 0, |s| s.opacity(0.45))));
+                    .child(button(cx, "Continue", |s, w, cx| {
+                        if s.data.as_ref().is_some_and(|d| !d.status.conflicted.is_empty()) { return; }
+                        s.run("Continue", Git::OpContinue { delete_orig: crate::prefs::delete_orig() }, w, cx);
+                    }).when(conflicts > 0, |s| s.opacity(0.45))));
             }
             let mut body = div().flex().flex_1().min_h_0();
             if self.sidebar { body = body.child(self.sidebar(cx)); }

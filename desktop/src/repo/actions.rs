@@ -135,6 +135,17 @@ pub(super) struct ActionConfirm {
     guard: Option<Guard>,
 }
 
+fn is_push_rejected(message: &str) -> bool {
+    let m = message.to_lowercase();
+    if m.contains("protected branch") || m.contains("permission denied")
+        || m.contains("authentication failed") || m.contains("could not read from remote") {
+        return false;
+    }
+    m.contains("non-fast-forward") || m.contains("fetch first") || m.contains("stale info")
+        || m.contains("updates were rejected") || m.contains("tip of your current branch is behind")
+        || m.contains("remote contains work") || m.contains("[rejected]")
+}
+
 fn confirmation(action: &Git) -> Option<String> {
     use Git::*;
     Some(match action {
@@ -159,7 +170,8 @@ fn confirmation(action: &Git) -> Option<String> {
         WorktreePrune { dry_run: false } => "Prune stale worktree registrations?".into(),
         OpAbort => "Abort the current operation and discard resolution work?".into(),
         ConflictTake { file, side, .. } => format!("Replace {file} with {side} and stage it?"),
-        Push { force: true, .. } => "Force push with lease? This can replace remote history.".into(),
+        Push { force: true, skip_lease: true } => "Force push with --force? This can replace remote history.".into(),
+        Push { force: true, skip_lease: false } => "Force push with lease? This can replace remote history.".into(),
         StashDrop { index } => format!("Drop stash #{index}?"),
         LfsPrune => "Prune unused local LFS objects?".into(),
         RebaseInteractive { .. } => "Start interactive rebase and rewrite the listed commits?".into(),
@@ -302,6 +314,16 @@ impl Repo {
         self.notice = None;
         let path = self.info.path.clone();
         let committed = matches!(op, Operation::Run(Git::Commit { .. }, _));
+        let pushing = match &op {
+            Operation::Run(Git::Push { force, skip_lease }, _) => Some((*force, *skip_lease)),
+            _ => None,
+        };
+        let updates_submodules = matches!(&op, Operation::Run(action, _) if matches!(action,
+            Git::Checkout { .. } | Git::Pull { .. } | Git::Merge { .. } | Git::Rebase { .. }
+            | Git::RebaseInteractive { .. } | Git::Reset { .. } | Git::OpContinue { .. }
+            | Git::OpAbort | Git::CherryPick { .. } | Git::Revert { .. }
+            | Git::StashPop { .. } | Git::StashApply { .. }
+        ));
         let draft = self.message(cx);
         let expected = self.journal_head.take();
         let job = cx.background_executor().spawn(async move {
@@ -346,13 +368,48 @@ impl Repo {
                         this.selection = Selection::Worktree;
                         this.selected_id = None;
                         this.jump_head_pending = committed;
+                        this.push_rejected = None;
+                        this.push_stale_lease = false;
                     }
-                    Err(e) => this.notice = Some((e.0, RED())),
+                    Err(e) => {
+                        if let Some((force, skip_lease)) = pushing && is_push_rejected(&e.0) {
+                            this.push_stale_lease = force && !skip_lease && e.0.to_lowercase().contains("stale info");
+                            this.push_rejected = Some(e.0.clone());
+                            this.notice = Some((if this.push_stale_lease {
+                                "Force push lease stale — fetch or click Force Push (--force)".into()
+                            } else {
+                                "Push rejected — click Force Push in the toolbar to override".into()
+                            }, AMBER()));
+                        } else {
+                            this.notice = Some((e.0, RED()));
+                        }
+                    }
                 }
-                this.refresh(w, cx);
+                        this.refresh(w, cx);
+                        if let Some(path) = this.open_worktree_after.take() {
+                            cx.emit(OpenTab(path));
+                        }
+                        if updates_submodules { this.maybe_update_submodules(w, cx); }
             });
         }).detach();
         cx.notify();
+    }
+
+    fn maybe_update_submodules(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if !crate::prefs::get().auto_update_submodules { return; }
+        let path = self.info.path.clone();
+        cx.spawn_in(w, async move |view, cx| {
+            let has = cx.background_executor().spawn(async move {
+                Repository::open(path).ok().and_then(|repo| leviathan_core::extras::submodules(&repo).ok())
+                    .is_some_and(|list| !list.submodules.is_empty())
+            }).await;
+            if !has { return; }
+            let _ = view.update_in(cx, |this, w, cx| {
+                if this.busy.is_none() {
+                    this.run("Update submodules", Git::SubmoduleUpdate { sub: None }, w, cx);
+                }
+            });
+        }).detach();
     }
 
     pub(super) fn message(&self, cx: &App) -> String {

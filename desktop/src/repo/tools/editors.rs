@@ -95,10 +95,13 @@ impl Repo {
     pub(in crate::repo) fn save_merge(&mut self, stage: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Merge(editor) = &self.screen else { return };
         let content = editor.result.read(cx).value().to_string();
-        if stage && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
-            self.notice = Some(("Resolve every conflict marker before staging.".into(), AMBER()));
+        if stage && !self.merge_markers_confirm && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
+            self.merge_markers_confirm = true;
+            self.notice = Some(("Unresolved conflicts remain. Save again to mark the file resolved anyway.".into(), AMBER()));
+            cx.notify();
             return;
         }
+        self.merge_markers_confirm = false;
         let path = editor.path.clone();
         let original = editor.original.clone();
         self.read("Checking current file", w, cx, move |r| {
@@ -108,7 +111,7 @@ impl Repo {
             }
             Ok(path)
         }, move |s, file, w, cx| {
-            s.run("Save result", Git::ConflictSave { file, content, stage, delete_orig: false }, w, cx);
+            s.run("Save result", Git::ConflictSave { file, content, stage, delete_orig: crate::prefs::delete_orig() }, w, cx);
         });
     }
 
@@ -187,6 +190,21 @@ impl Repo {
                 .child(icon_text_button(cx, "merge-back", gpui_component::IconName::ChevronLeft.path(), "Graph", "Back to graph", |s, w, _| s.back(w)))
                 .child(label(file_name(&editor.path).to_string(), TEXT()).font_weight(FontWeight::SEMIBOLD))
                 .child(label(format!("({} conflict{})", editor.data.conflicts, if editor.data.conflicts == 1 { "" } else { "s" }), DIM()).text_xs().flex_1())
+                .child(button(cx, "Open", {
+                    let path = std::path::Path::new(&self.info.path).join(&editor.path).to_string_lossy().into_owned();
+                    move |_, _, _| {
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(&path).spawn();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("cmd").args(["/C", "start", "", &path]).spawn();
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                    }
+                }))
+                .child(button(cx, "Reload", {
+                    let path = editor.path.clone();
+                    move |s, w, cx| s.merge_editor(path.clone(), w, cx)
+                }))
                 .child(button(cx, "Save", |s, w, cx| s.save_merge(true, w, cx)).bg(rgb(mix(SURFACE(), ADDED(), 0.45)))))
             .child(div().flex().flex_1().min_h_0()
                 .child(self.merge_side_pane(editor, true, cx))
