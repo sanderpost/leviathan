@@ -1,0 +1,148 @@
+name: Desktop packages
+
+# Same trigger and version tags as the macOS release. These jobs do not wait on
+# the macOS runner, so a stuck macOS job cannot block Linux or Windows packages.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to package (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-packages-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Derive version
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Expected a tag like v0.2.0"; exit 1; }
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Install GPUI build dependencies
+        run: bash packaging/linux-deps.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Velopack CLI
+        run: |
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Download previous Linux release for deltas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/velopack
+          vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token "$GH_TOKEN" --channel linux -o build/velopack || echo "No previous Linux Velopack release; packing a full update only."
+      - name: Build desktop client
+        run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - name: Package Linux artifacts
+        run: bash packaging/linux-packages.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: build/desktop/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Derive version
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Expected a tag like v0.2.0"; exit 1; }
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Velopack CLI
+        shell: bash
+        run: |
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Download previous Windows release for deltas
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/velopack
+          vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token "$GH_TOKEN" --channel win -o build/velopack || echo "No previous Windows Velopack release; packing a full update only."
+      - name: Build desktop client
+        run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: ./packaging/windows-packages.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: build/desktop/*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: packages
+      - name: Sign update feeds when a key is configured
+        env:
+          DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "${DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::warning::DESKTOP_UPDATE_SIGNING_KEY is not set. Update feeds are published unsigned. Add that secret and the matching public key in packaging/update-signing.pub to sign them."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          printf '%s\n' "$DESKTOP_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update.key"
+          for feed in packages/releases.linux.json packages/releases.win.json; do
+            minisign -S -s "$RUNNER_TEMP/update.key" -m "$feed" -x "$feed.sig"
+          done
+          rm -f "$RUNNER_TEMP/update.key"
+      - name: Attach packages to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            # Create the release if the macOS job has not published it yet.
+            # Leave stable promotion to the macOS release workflow.
+            gh release create "$TAG" --verify-tag --prerelease --generate-notes --title "Leviathan $version"
+          fi
+          gh release upload "$TAG" packages/* --clobber

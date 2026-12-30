@@ -28,3 +28,66 @@ jobs:
       - run: cargo test --manifest-path core/Cargo.toml -- --test-threads=1
       - run: cargo test --locked --manifest-path bindings/Cargo.toml -- --test-threads=1
       - run: ./scripts/build.sh debug
+
+  linux-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Install GPUI build dependencies
+        run: bash packaging/linux-deps.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Velopack CLI
+        run: |
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Build desktop client
+        run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - name: Package Linux artifacts
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)"
+          bash packaging/linux-packages.sh "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leviathan-desktop-linux
+          path: build/desktop/*
+          if-no-files-found: error
+
+  windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Velopack CLI
+        shell: bash
+        run: |
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Build desktop client
+        run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path desktop/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $env:VERSION = $version
+          ./packaging/windows-packages.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leviathan-desktop-windows
+          path: build/desktop/*
+          if-no-files-found: error
