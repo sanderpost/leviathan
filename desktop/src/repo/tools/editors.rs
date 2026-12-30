@@ -97,11 +97,12 @@ impl Repo {
         let content = editor.result.read(cx).value().to_string();
         if stage && !self.merge_markers_confirm && content.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>")) {
             self.merge_markers_confirm = true;
-            self.notice = Some(("Unresolved conflicts remain. Save again to mark the file resolved anyway.".into(), AMBER()));
+            self.form_warning = Some("Unresolved conflicts remain. Save again to mark the file resolved anyway.".into());
             cx.notify();
             return;
         }
         self.merge_markers_confirm = false;
+        self.form_warning = None;
         let path = editor.path.clone();
         let original = editor.original.clone();
         self.read("Checking current file", w, cx, move |r| {
@@ -206,6 +207,9 @@ impl Repo {
                     move |s, w, cx| s.merge_editor(path.clone(), w, cx)
                 }))
                 .child(button(cx, "Save", |s, w, cx| s.save_merge(true, w, cx)).bg(rgb(mix(SURFACE(), ADDED(), 0.45)))))
+            .when_some(self.form_warning.clone(), |s, warning| {
+                s.child(plain(warning, AMBER()).px_3().py_1().text_sm())
+            })
             .child(div().flex().flex_1().min_h_0()
                 .child(self.merge_side_pane(editor, true, cx))
                 .child(div().w(px(1.)).bg(rgb(LINE())))
@@ -258,18 +262,20 @@ impl Repo {
     fn run_plan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Plan(plan) = &self.screen else { return };
         if !plan.steps.iter().find(|s| s.action != "drop").is_some_and(|s| matches!(s.action, "pick" | "reword" | "edit")) {
-            self.notice = Some(("Keep at least one commit. The first kept commit cannot be squashed or fixed up.".into(), AMBER()));
+            self.form_warning = Some("Keep at least one commit. The first kept commit cannot be squashed or fixed up.".into());
+            cx.notify();
             return;
         }
         if self.data.as_ref().and_then(|d| d.status.head_id.as_ref()) != Some(&plan.head) {
-            self.notice = Some(("HEAD changed. Reopen the rebase plan.".into(), RED()));
+            self.show_error("HEAD changed. Reopen the rebase plan.", w, cx);
             return;
         }
         let mut steps = vec![];
         for todo in &plan.steps {
             let message = (todo.action == "reword").then(|| todo.message.read(cx).value().to_string());
             if message.as_ref().is_some_and(|s| s.trim().is_empty()) {
-                self.notice = Some(("A reworded message cannot be empty.".into(), RED()));
+                self.form_warning = Some("A reworded message cannot be empty.".into());
+                cx.notify();
                 return;
             }
             steps.push(rebase::Step { action: todo.action.into(), id: todo.id.clone(), message });
@@ -319,7 +325,11 @@ impl Repo {
                     else { label(step.message.read(cx).value(), TEXT()).flex_1().into_any_element() }));
         }
         col().flex_1().child(bar().child(label("Interactive rebase · oldest first · drag to reorder · automatic stash", TEXT()).flex_1())
-            .child(button(cx, "Start rebase", Self::run_plan).text_color(rgb(AMBER())))).child(list)
+            .child(button(cx, "Start rebase", Self::run_plan).text_color(rgb(AMBER()))))
+            .when_some(self.form_warning.clone(), |s, warning| {
+                s.child(plain(warning, AMBER()).px_3().py_1().text_sm())
+            })
+            .child(list)
     }
 }
 

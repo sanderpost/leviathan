@@ -200,7 +200,12 @@ impl Repo {
                 }))
                 .child(stash_chevron))
             .child(icon_button_enabled(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", can_pop, |s, w, cx| {
-                if !s.file_view_open() { s.run("Pop stash", Git::StashPop { index: 0 }, w, cx); }
+                if s.file_view_open() { return; }
+                if s.data.as_ref().is_some_and(|d| d.refs.stashes.is_empty()) {
+                    s.show_toast("No stashes", w, cx);
+                } else {
+                    s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
+                }
             }))
             .when(self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some(), |s| {
                 s.child(icon_button(cx, "tb-pr", "icons/git-pull-request.svg", "Create pull request", |s, w, cx| s.create_pr_form(w, cx)))
@@ -388,7 +393,7 @@ impl Repo {
                         line = line.child(button(cx, "Open", move |_, _, cx| cx.emit(OpenTab(open.clone()))));
                     }
                     if let Some(url) = url {
-                        line = line.child(button(cx, "Copy URL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))));
+                        line = line.child(button(cx, "Copy URL", move |s, w, cx| s.copy_text(url.clone(), w, cx)));
                     }
                     line = line.child(button(cx, "Reveal", move |_, _, _| menus::reveal(reveal.clone())));
                     scroll = scroll.child(line);

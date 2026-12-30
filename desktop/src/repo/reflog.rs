@@ -262,8 +262,8 @@ impl MenuModel {
                 }));
             }
         }
-        menu = menu.item(copy_item("Copy Commit SHA", id.clone()));
-        menu = menu.item(copy_item("Copy Reflog Reference", format!("{name}@{{{}}}", entry.index)));
+        menu = menu.item(copy_item(repo.clone(), "Copy Commit SHA", id.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Reflog Reference", format!("{name}@{{{}}}", entry.index)));
         if entry.available {
             menu = menu.separator();
             let tag = id.clone();

@@ -81,6 +81,8 @@ impl Repo {
             "message" => { self.set_message(rest, w, cx); "ok message".into() }
             "commit" => { self.set_message(rest, w, cx); self.commit(false, w, cx); "ok commit".into() }
             "run" => self.automation_run(rest, w, cx),
+            "auto-fetch" => { self.fetch_background(w, cx); "ok auto-fetch".into() }
+            "dismiss-error" => { self.error_alert = None; cx.notify(); "ok dismiss-error".into() }
             "pref" => self.automation_pref(rest),
             "view" => format!("ok wip_tree={} wip_sort_desc={} commit_tree={} amend={} no_verify={} sign={:?}",
                 self.wip_tree_mode as u8, self.wip_sort_desc as u8, self.commit_tree as u8,
@@ -235,14 +237,16 @@ impl Repo {
             Selection::Compare(_) => "compare",
         };
         format!(
-            "ok\nbranch={branch}\nhead={head}\nbusy={}\nconfirm={}\nscreen={screen}\nselection={selection}\nrows={rows}\nstashes={stashes}\nsubmodules={submodules}\nlfs={lfs}\nsidebar={}\nlimit={}\npatch={}\nfind={}\nnotice={}\nmessage={}",
+            "ok\nbranch={branch}\nhead={head}\nbusy={}\nconfirm={}\nscreen={screen}\nselection={selection}\nrows={rows}\nstashes={stashes}\nsubmodules={submodules}\nlfs={lfs}\nsidebar={}\nlimit={}\npatch={}\nfind={}\nnotice={}\ntoast={}\nerror={}\nmessage={}",
             self.busy.clone().unwrap_or_default(),
             self.action_confirm.as_ref().map(|c| c.message.clone()).unwrap_or_default(),
             self.sidebar as u8,
             self.limit,
             self.patch.as_ref().map(|p| p.file.path.clone()).unwrap_or_default(),
             self.find_query,
-            self.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default(),
+            self.toast.clone().or_else(|| self.error_alert.clone()).unwrap_or_default(),
+            self.toast.clone().unwrap_or_default(),
+            self.error_alert.clone().unwrap_or_default(),
             self.message(cx).replace('\n', " "),
         )
     }

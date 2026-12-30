@@ -67,15 +67,18 @@ impl Repo {
         for (hint, field) in &form.fields {
             let value = field.read(cx).value().trim().to_owned();
             if value.is_empty() && !hint.contains("optional") {
-                self.notice = Some((format!("Missing: {hint}"), AMBER()));
+                self.form_warning = Some(format!("Missing: {hint}"));
+                cx.notify();
                 return;
             }
             if value.starts_with('-') && !hint.starts_with("Description") && !hint.starts_with("Message") {
-                self.notice = Some((format!("{hint} cannot start with a dash"), AMBER()));
+                self.form_warning = Some(format!("{hint} cannot start with a dash"));
+                cx.notify();
                 return;
             }
             args.push(value);
         }
+        self.form_warning = None;
         if let Some(submit) = &form.submit {
             if form.title == "Add worktree" && choice == 1 {
                 self.open_worktree_after = Some(args[0].clone());
@@ -400,6 +403,9 @@ impl Repo {
         match &self.screen {
             Screen::Form(form) => {
                 card = card.child(plain(form.title.clone(), TEXT()).text_xl().font_weight(FontWeight::SEMIBOLD));
+                if let Some(warning) = &self.form_warning {
+                    card = card.child(plain(warning.clone(), AMBER()).text_sm());
+                }
                 for (hint, field) in &form.fields {
                     card = card.child(heading(*hint)).child(Input::new(field));
                 }
@@ -499,7 +505,7 @@ impl Repo {
                             .child(label(entry.summary.clone(), TEXT()).text_sm())
                             .child(label(format!("{} · {} · {}", entry.author, ago(entry.time), entry.short_id), DIM()).text_xs()))
                         .child(button(cx, "Show in Graph", move |s, w, cx| s.inspect(jump.clone(), false, w, cx)))
-                        .child(button(cx, "Copy SHA", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                        .child(button(cx, "Copy SHA", move |s, w, cx| s.copy_text(copy.clone(), w, cx)))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let (id, file) = (id.clone(), file.clone());
                             s.read("Reading revision", w, cx, move |r| diff::commit_detail(r, &id), move |s, detail, w, cx| {

@@ -129,7 +129,7 @@ impl Repo {
             let path = tree.path.clone();
             menu = menu.item(click_item(reveal_label(), move |_, _, _| reveal(path.clone())));
         }
-        menu = menu.item(copy_item("Copy Path", tree.path.clone()));
+        menu = menu.item(copy_item(repo.clone(), "Copy Path", tree.path.clone()));
         if !tree.is_main {
             menu = menu.separator();
             if tree.locked {

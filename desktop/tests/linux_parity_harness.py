@@ -243,7 +243,12 @@ def main():
         record(results, "tag-delete", "harness-tag" not in git("tag"), git("tag"))
 
         app.run("run fetch")
-        record(results, "fetch", True, "fetch returned")
+        fetch_status = app.status()
+        record(results, "fetch", fetch_status.get("toast", "") == "" and "complete" not in fetch_status.get("toast", "").lower(), fetch_status.get("toast", "") or "no toast")
+        app.cmd("auto-fetch")
+        app.idle()
+        auto_status = app.status()
+        record(results, "auto-fetch", auto_status.get("toast", "") == "", auto_status.get("toast", "") or "no toast")
         (REPO / "push.txt").write_text("push\n")
         git("add", "push.txt")
         git("commit", "-m", "push me")
