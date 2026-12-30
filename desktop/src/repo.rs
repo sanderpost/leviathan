@@ -11,6 +11,7 @@ use notify::{RecursiveMode, Watcher};
 use std::{path::Path as FsPath, time::Duration};
 
 mod actions;
+mod automation;
 mod changes;
 mod history;
 mod menus;
