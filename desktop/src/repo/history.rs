@@ -624,7 +624,7 @@ impl Repo {
         wrap
     }
 
-    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> AnyElement {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
         let fill = if pill.tag { 0.12 } else if pill.current { 0.30 } else if pill.remote_only() { 0.09 } else { 0.18 };
@@ -662,7 +662,7 @@ impl Repo {
         with_menu(chip, move |menu, w, cx| {
             let model = entity.read(cx).menu_model();
             model.pill_menu(menu, pill.clone(), commit.clone(), entity.clone(), w, cx)
-        })
+        }).into_any_element()
     }
 
     fn column_cell(&self, col: GraphCol, r: &graph::GraphRow, head: bool, wip_into: bool, cx: &Context<Self>) -> AnyElement {

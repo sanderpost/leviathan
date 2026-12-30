@@ -23,6 +23,7 @@ pub(super) fn linked_worktree_for_branch<'a>(
     trees.iter().find(|wt| !wt.is_main && wt.branch.as_deref() == Some(full_name))
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum MenuBit {
     Item(String),
@@ -30,6 +31,7 @@ pub(super) enum MenuBit {
     Submenu { label: String, items: Vec<String> },
 }
 
+#[cfg(test)]
 pub(super) fn worktree_row_bits(tree: &worktree::WorktreeInfo) -> Vec<MenuBit> {
     let mut bits = Vec::new();
     if !tree.is_current && !tree.prunable && !tree.bare {
@@ -57,6 +59,7 @@ pub(super) fn worktree_row_bits(tree: &worktree::WorktreeInfo) -> Vec<MenuBit> {
     bits
 }
 
+#[cfg(test)]
 pub(super) fn detached_pill_bits(name: &str) -> Vec<MenuBit> {
     vec![
         MenuBit::Item(format!("Open Worktree ({name})")),
@@ -66,6 +69,7 @@ pub(super) fn detached_pill_bits(name: &str) -> Vec<MenuBit> {
     ]
 }
 
+#[cfg(test)]
 pub(super) fn pill_create_worktree_bits(
     worktree_path: Option<&str>,
     is_head_branch: bool,
@@ -82,6 +86,7 @@ pub(super) fn pill_create_worktree_bits(
     }
 }
 
+#[cfg(test)]
 pub(super) fn linked_remove_bits(worktree_name: &str, branch: &str) -> Vec<MenuBit> {
     vec![
         MenuBit::Item(format!("Remove Worktree ({worktree_name})…")),
