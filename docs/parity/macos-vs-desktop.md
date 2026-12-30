@@ -76,7 +76,7 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | M06 | Push | `RepoView.swift:192-199` | `history.rs:172-180`; `menus.rs:961-968` | Same |  | Pass (push updated the bare remote to push me) |
 | M07 | Force push with lease | `RepoView.swift:194` | `menus.rs:966-967` | Same |  | Pass (force push with lease updated origin/main) |
 | M08 | Force push `--force` (skip lease) | `RepoView.swift:195,203-220` | — | Same | Closed in the GPUI parity change. | Pass (skip-lease force push reported the remote up to date) |
-| M09 | Push-rejected override UI | `RepoView.swift:200-224`; `RepoStore.swift:1089-1156` | — | Same | Closed in the GPUI parity change. | Not testable (needs a remote that rejects the push) |
+| M09 | Push-rejected override UI | `RepoView.swift:200-224`; `RepoStore.swift:1089-1156` | `history.rs`; `menus.rs` | Same | After a rejected push, the action bar shows Force Push. The same choices as Swift — Force Push (with lease), Force Push (--force), Pull Instead, Dismiss — are on that button’s menu. | Not testable (needs a remote that rejects the push) |
 | M10 | New branch | `LeviathanApp.swift:125`; `RepoView.swift:226-227` | `history.rs:189`; `repo.rs:409` | Same | | Pass |
 | M11 | New worktree / prune | `LeviathanApp.swift:126-127` | `menus.rs:971-979`; `repo.rs:410` | Same |  | Pass (worktree add and remove changed the worktree list) |
 | M12 | Create pull request | `LeviathanApp.swift:128-129`; `RepoView.swift:239-243` | `tools.rs:150-157,545-550` | Same | Closed in the GPUI parity change. | Not testable (no GitHub or GitLab remote on this VM) |

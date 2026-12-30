@@ -203,29 +203,28 @@ impl Repo {
             .child(row().gap_0().child(push_btn).child(push_chevron));
         if let Some(reason) = self.push_rejected.clone() {
             let skip = self.push_stale_lease;
+            let tip = if reason.is_empty() {
+                "Push was rejected — click to force push (--force-with-lease)".to_string()
+            } else {
+                reason
+            };
             let force = button(cx, if skip { "Force Push (--force)" } else { "Force Push" }, move |s, w, cx| {
                 s.push_rejected = None;
                 s.run("Force push", Git::Push { force: true, skip_lease: skip }, w, cx);
-            }).text_color(rgb(REMOVED()));
+            }).text_color(rgb(REMOVED())).tooltip({
+                let tip = tip.clone();
+                move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+            });
             let entity = cx.entity();
-            actions = actions.child(with_menu(force, move |menu, _, _cx| {
+            let force = with_menu(force, {
+                let entity = entity.clone();
+                move |menu, _, cx| entity.read(cx).push_rejected_menu(menu, entity.clone())
+            });
+            let chevron = toolbar_chevron("tb-force-push-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
                 let repo = entity.clone();
-                menu.min_w(px(220.))
-                    .item(menus::act(repo.clone(), "Force Push (with lease)", |s, w, cx| {
-                        s.push_rejected = None;
-                        s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
-                    }))
-                    .item(menus::act(repo.clone(), "Force Push (--force)", |s, w, cx| {
-                        s.push_rejected = None;
-                        s.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx);
-                    }))
-                    .separator()
-                    .item(menus::act(repo.clone(), "Pull Instead", |s, w, cx| {
-                        s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx);
-                    }))
-                    .item(menus::act(repo, "Dismiss", |s, _, _| { s.push_rejected = None; s.push_stale_lease = false; }))
-            }));
-            let _ = reason;
+                entity.read(cx).push_rejected_menu(menu, repo)
+            });
+            actions = actions.child(row().gap_0().child(force).child(chevron));
         }
         actions = actions
             .child(icon_text_button(cx, "tb-branch", "icons/git-branch.svg", "Branch", "Create a branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))

@@ -1198,6 +1198,26 @@ impl Repo {
             }))
     }
 
+    pub(super) fn push_rejected_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo.clone(), "Force Push (with lease)", |s, w, cx| {
+                s.push_rejected = None;
+                s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
+            }))
+            .item(act(repo.clone(), "Force Push (--force)", |s, w, cx| {
+                s.push_rejected = None;
+                s.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx);
+            }))
+            .separator()
+            .item(act(repo.clone(), "Pull Instead", |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx);
+            }))
+            .item(act(repo, "Dismiss", |s, _, _| {
+                s.push_rejected = None;
+                s.push_stale_lease = false;
+            }))
+    }
+
     pub(super) fn push_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         menu.min_w(px(240.))
             .item(act(repo.clone(), "Push", |s, w, cx| {
