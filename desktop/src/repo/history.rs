@@ -216,15 +216,10 @@ impl Repo {
                 move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
             });
             let entity = cx.entity();
-            let force = with_menu(force, {
-                let entity = entity.clone();
-                move |menu, _, cx| entity.read(cx).push_rejected_menu(menu, entity.clone())
+            let force = with_menu(force, move |menu, _, cx| {
+                entity.read(cx).push_rejected_menu(menu, entity.clone())
             });
-            let chevron = toolbar_chevron("tb-force-push-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
-                let repo = entity.clone();
-                entity.read(cx).push_rejected_menu(menu, repo)
-            });
-            actions = actions.child(row().gap_0().child(force).child(chevron));
+            actions = actions.child(force);
         }
         actions = actions
             .child(icon_text_button(cx, "tb-branch", "icons/git-branch.svg", "Branch", "Create a branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
