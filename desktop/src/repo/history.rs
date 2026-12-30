@@ -757,7 +757,7 @@ impl Repo {
         cluster = cluster.child(canvas(move |bounds, _, _| {
             origins.borrow_mut().insert(origin_id.clone(), bounds.origin);
         }, |_, _, _, _| {}).absolute().size_full());
-        cluster = cluster.child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
+        cluster = cluster.max_w_full().child(self.pill_view(&pills[0], color, r.id.clone(), false, cx));
         if pills.len() > 1 {
             cluster = cluster.child(div().flex_none().px_1().h(px(if self.compact { 16. } else { PILL_HEIGHT })).rounded(px(4.)).text_size(px(9.5)).font_weight(FontWeight::BOLD)
                 .bg(lane_alpha(color, 0.26)).border_1().border_color(lane_alpha(color, 0.8))
@@ -797,6 +797,26 @@ impl Repo {
             .child(stack)))
     }
 
+    fn pill_text_max(&self, pill: &crate::pills::GraphPill) -> f32 {
+        let mut used = 28.;
+        if self.show_graph_col() { used += 10.; }
+        if pill.current { used += 13.; }
+        if pill.tag { used += 13.; }
+        if pill.local { used += 14.; }
+        if pill.remote { used += 14.; }
+        if pill.detached_worktree || pill.worktree_path.is_some() { used += 20.; }
+        (self.layout.refs - used).max(28.)
+    }
+
+    fn ellipsize_pill(name: &str, max_px: f32) -> String {
+        let max_chars = ((max_px / 6.1).floor() as usize).max(4);
+        let count = name.chars().count();
+        if count <= max_chars { return name.to_string(); }
+        let mut out: String = name.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+
     fn pill_view(&self, pill: &crate::pills::GraphPill, color: u32, commit: String, stacked: bool, cx: &Context<Self>) -> AnyElement {
         let checkout_name = pill.remote_name.clone().unwrap_or_else(|| pill.name.clone());
         let remote = pill.remote && !pill.local;
@@ -805,7 +825,7 @@ impl Repo {
         let mut chip = row().id(SharedString::from(format!("pill:{}:{}:{}", commit, pill.display, stacked as u8)))
             .h(px(if self.compact { 16. } else { PILL_HEIGHT })).px_1p5().gap_1().items_center().cursor_pointer()
             .when(stacked, |s| s.flex_none())
-            .when(!stacked, |s| s.min_w_0().flex_shrink().overflow_hidden().rounded(px(4.)).border_1().border_color(lane_alpha(color, if pill.current { 1. } else { 0.72 })))
+            .when(!stacked, |s| s.min_w_0().max_w_full().flex_shrink().overflow_hidden().rounded(px(4.)).border_1().border_color(lane_alpha(color, if pill.current { 1. } else { 0.72 })))
             .bg(lane_alpha(color, fill))
             .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(help.clone()).build(w, cx));
         if pill.current { chip = chip.child(icon("icons/check.svg", 8.5, color)); }
@@ -813,7 +833,8 @@ impl Repo {
         let name = if stacked {
             plain(pill.display.clone(), TEXT()).whitespace_nowrap().flex_none()
         } else {
-            label(pill.display.clone(), TEXT()).min_w_0()
+            let shown = Self::ellipsize_pill(&pill.display, self.pill_text_max(pill));
+            plain(shown, TEXT()).whitespace_nowrap().flex_none()
         };
         chip = chip.child(name.text_size(px(if self.compact { 9.5 } else { 10.5 })).font_weight(if pill.current { FontWeight::BOLD } else { FontWeight::MEDIUM }));
         if pill.local { chip = chip.child(icon("icons/laptop.svg", 9.5, TEXT())); }
@@ -857,12 +878,14 @@ impl Repo {
             }
             GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().overflow_hidden().px_2().into_any_element(),
             GraphCol::Message => {
-                let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).min_w_0().overflow_hidden().text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
+                let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).min_w_0().w_full().overflow_hidden().text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
                 if self.layout.message > 0. { text.w(px(self.layout.message)).flex_none().into_any_element() }
                 else { text.flex_1().into_any_element() }
             }
             GraphCol::Date => label(ago(r.time), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.date)).flex_none().overflow_hidden().px_2().into_any_element(),
-            GraphCol::Sha => label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).w(px(self.layout.sha)).flex_none().overflow_hidden().px_2().into_any_element(),
+            GraphCol::Sha => row().w(px(self.layout.sha)).flex_none().justify_end().overflow_hidden().px_2()
+                .child(label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).text_right())
+                .into_any_element(),
         }
     }
 
@@ -900,7 +923,13 @@ impl Repo {
             } else {
                 let entity = cx.entity();
                 let commit = r.id.clone();
-                line = line.child(with_menu(div().child(cell), move |menu, w, cx| {
+                let mut wrap = div().child(cell);
+                if col == GraphCol::Message && self.layout.message <= 0. {
+                    wrap = wrap.flex_1().min_w_0().overflow_hidden();
+                } else {
+                    wrap = wrap.flex_none();
+                }
+                line = line.child(with_menu(wrap, move |menu, w, cx| {
                     let model = entity.read(cx).menu_model();
                     model.commit_menu(menu, commit.clone(), entity.clone(), w, cx)
                 }));
@@ -1032,6 +1061,7 @@ impl Repo {
                 cx.notify();
             }))
             .child(label(col.title(), DIM()).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).flex_1()
+                .when(col == GraphCol::Sha, |s| s.text_right())
                 .id(SharedString::from(format!("col-drag:{}", col.id())))
                 .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into()))));
         if col == GraphCol::Message && width.is_none() {
