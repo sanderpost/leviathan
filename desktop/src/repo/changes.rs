@@ -141,7 +141,8 @@ pub(super) fn code(text: &str, spans: Option<&[SyntaxSpan]>) -> Div {
         }))
     });
     div().whitespace_nowrap().flex_none().font_family(mono_font())
-        .text_size(px(12.)).child(StyledText::new(text.to_owned()).with_highlights(highlights))
+        .text_size(px(12.)).line_height(px(DIFF_ROW))
+        .child(StyledText::new(text.to_owned()).with_highlights(highlights))
 }
 
 impl Repo {
@@ -169,20 +170,25 @@ impl Repo {
                 patch.anchor = previous.anchor;
             }
             let same_file = s.patch.as_ref().is_some_and(|p| p.file.path == patch.file.path);
+            let rows = patch.rows.len();
             s.patch = Some(patch);
             s.screen = Screen::Main;
-            if !keep_scroll || !same_file { s.diff_scroll_x = 0.; }
+            if s.diff_scroll.item_count() != rows { s.diff_scroll.reset(rows); }
+            if !keep_scroll || !same_file {
+                s.diff_scroll_x = 0.;
+                s.diff_scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+            }
         });
     }
 
     fn number_col_width(max_no: u32) -> f32 {
         let digits = max_no.max(1).to_string().len().max(2) as f32;
-        digits * 7.4 + 8.
+        (digits * 7.4 + 8.).round()
     }
 
     fn number_cell(n: Option<u32>, width: f32) -> Div {
         div().w(px(width)).flex_none().h_full().pr_1()
-            .font_family(mono_font()).text_xs().text_right().whitespace_nowrap()
+            .font_family(mono_font()).text_size(px(12.)).line_height(px(DIFF_ROW)).text_right().whitespace_nowrap()
             .text_color(rgb(DIM()))
             .child(n.map(|n| n.to_string()).unwrap_or_default())
     }
@@ -209,7 +215,7 @@ impl Repo {
                 if patch.show_old { gutter = gutter.child(Self::number_cell(line.old_no, old_w)); }
                 if patch.show_new { gutter = gutter.child(Self::number_cell(line.new_no, new_w)); }
                 gutter = gutter.child(div().w(px(12.)).flex_none().h_full()
-                    .font_family(mono_font()).text_xs().text_color(rgb(color))
+                    .font_family(mono_font()).text_size(px(12.)).line_height(px(DIFF_ROW)).text_color(rgb(color))
                     .child(if line.origin == "\\" { String::new() } else { line.origin.clone() }));
             }
             Some(new) => {
@@ -218,7 +224,7 @@ impl Repo {
         }
         let side_id = match side { Some(true) => "right", Some(false) => "left", None => "unified" };
         row().id(SharedString::from(format!("{side_id}:{h}:{i}")))
-            .h_full().flex_1().min_w_0().overflow_hidden()
+            .h(px(DIFF_ROW)).flex_1().min_w_0().overflow_hidden()
             .bg(rgb(if selected { mix(SURFACE(), ACCENT(), 0.22) } else { bg }))
             .child(gutter)
             .child(row().flex_1().min_w_0().h_full().overflow_hidden().pl_1()
@@ -231,7 +237,7 @@ impl Repo {
     }
 
     fn split_filler() -> Div {
-        div().flex_1().min_w_0().h_full().overflow_hidden()
+        div().flex_1().min_w_0().h(px(DIFF_ROW)).overflow_hidden()
             .bg(rgb(mix(SURFACE(), TEXT(), 0.04)))
     }
 
@@ -421,11 +427,11 @@ impl Repo {
                     }
                     cx.stop_propagation();
                 }))
-                .child(uniform_list(SharedString::from(format!("diff:{}", file.path)), patch.rows.len(),
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                        let p = s.patch.as_ref().unwrap();
-                        range.map(|i| s.patch_row(p, i, cx)).collect::<Vec<_>>()
-                    })).track_scroll(self.diff_scroll.clone()).flex_1()))
+                .child(list(self.diff_scroll.clone(), cx.processor(|s, ix: usize, _, cx| {
+                    let Some(p) = s.patch.as_ref() else { return div().into_any_element() };
+                    if ix >= p.rows.len() { return div().into_any_element(); }
+                    s.patch_row(p, ix, cx).into_any_element()
+                })).w_full().h_full()))
     }
 
     fn composer(&self, state: &status::StatusInfo, cx: &Context<Self>) -> Div {
