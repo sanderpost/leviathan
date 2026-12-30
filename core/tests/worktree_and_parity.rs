@@ -510,6 +510,36 @@ fn tag_delete_from_two_remotes_leaves_the_local_tag() {
 }
 
 #[test]
+fn tag_delete_from_all_remotes_keeps_the_local_tag() {
+    let r = Repo::new();
+    let origin = r.tmp.path().join("origin.git");
+    let backup = r.tmp.path().join("backup.git");
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    git(r.tmp.path(), &["init", "-q", "--bare", "-b", "main", backup.to_str().unwrap()]);
+    Action::RemoteAdd { name: "origin".into(), url: origin.to_str().unwrap().into() }.run(r.path()).unwrap();
+    Action::RemoteAdd { name: "backup".into(), url: backup.to_str().unwrap().into() }.run(r.path()).unwrap();
+
+    let c1 = r.commit("a.txt", "v1\n", "c1");
+    ops::tag_create(&r.dir, "v1.0.0", &c1, None).unwrap();
+    Action::TagPush { name: "v1.0.0".into(), remote: "origin".into() }.run(r.path()).unwrap();
+    Action::TagPush { name: "v1.0.0".into(), remote: "backup".into() }.run(r.path()).unwrap();
+    let mut found = ops::tag_remotes(&r.open(), "v1.0.0").unwrap().remotes;
+    found.sort();
+    assert_eq!(found, ["backup", "origin"]);
+
+    assert!(Action::TagDeleteRemotes { name: "v1.0.0".into(), remotes: vec![] }.run(r.path()).is_err());
+
+    Action::TagDeleteRemotes {
+        name: "v1.0.0".into(),
+        remotes: vec!["origin".into(), "backup".into()],
+    }.run(r.path()).unwrap();
+    let after = ops::tag_remotes(&r.open(), "v1.0.0").unwrap();
+    assert!(after.remotes.is_empty());
+    let refs_after = refs::refs(&mut r.open()).unwrap();
+    assert!(refs_after.tags.iter().any(|t| t.name == "v1.0.0"));
+}
+
+#[test]
 fn settings_init_branch_fetch_prune_graph_show_all_and_delete_orig() {
     let tmp = tempfile::tempdir().unwrap();
     let custom_repo = tmp.path().join("custom");

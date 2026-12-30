@@ -144,6 +144,7 @@ fn confirmation(action: &Git) -> Option<String> {
         PatchCreate { dest, .. } => format!("Write a patch to {dest}? An existing file will be overwritten."),
         TagDelete { name } => format!("Delete local tag {name}?"),
         TagDeleteRemote { name, remote } => format!("Delete tag {name} on {remote}?"),
+        TagDeleteRemotes { name, remotes } => format!("Delete tag {name} from all remotes ({})?", remotes.join(", ")),
         RemoteRemove { name } => format!("Remove remote {name}?"),
         WorktreeRemove { target, force, delete_branch } => format!("Remove worktree {target}?{}{}",
             if *force { " Local files and locked worktrees may be lost." } else { "" },
@@ -232,17 +233,7 @@ impl Repo {
             self.run("Delete remote tag", Git::TagDeleteRemote { name, remote: remotes[0].clone() }, w, cx);
             return;
         }
-        let question = format!("Delete tag {name} from all remotes ({})? This deletes the tag on those remotes for everyone. Your local tag will not be removed.", remotes.join(", "));
-        let answer = w.prompt(PromptLevel::Warning, &question, Some(&self.info.path), &["Cancel", "Delete from All Remotes"], cx);
-        cx.spawn_in(w, async move |view, cx| {
-            if let Ok(1) = answer.await {
-                let _ = view.update_in(cx, |this, w, cx| {
-                    for remote in remotes {
-                        this.start("Delete remote tag".into(), Operation::Run(Git::TagDeleteRemote { name: name.clone(), remote }, false), None, w, cx);
-                    }
-                });
-            }
-        }).detach();
+        self.run("Delete remote tag", Git::TagDeleteRemotes { name, remotes }, w, cx);
     }
 
     pub(super) fn undo(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {
