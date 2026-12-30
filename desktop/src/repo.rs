@@ -144,6 +144,7 @@ pub struct Repo {
     forge: Option<leviathan_core::forge::ForgeStatus>,
     graph_scroll: UniformListScrollHandle,
     diff_scroll: ListState,
+    diff_code_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, u8), Bounds<Pixels>>>>,
     selected_id: Option<String>,
     selection: Selection,
     screen: Screen,
@@ -213,7 +214,8 @@ impl Repo {
             search, sidebar_filter, find, find_query: String::new(), find_open: false, open_worktree_after: None,
             merge_markers_confirm: false, window_was_active: true,
             results: None, requests: Default::default(), prs: vec![], forge: None,
-            graph_scroll: UniformListScrollHandle::new(), diff_scroll: ListState::new(0, ListAlignment::Top, px(200.)), selected_id: None,
+            graph_scroll: UniformListScrollHandle::new(), diff_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            diff_code_bounds: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())), selected_id: None,
             selection: Selection::Worktree, screen: Screen::Main, patch: None,
             split: false, ignore: false, full: false, diff_scroll_x: 0., highlight: true,
             wip_tree_mode: true, wip_sort_desc: false, unstaged_open: true, staged_open: true,
@@ -658,6 +660,9 @@ impl Repo {
                 self.sidebar_filter.update(cx, |s, cx| s.focus(w, cx));
             }
             (true, "f") if main && k.modifiers.shift => self.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx),
+            (true, "c") if main && self.patch.is_some() && !self.find.read(cx).focus_handle(cx).is_focused(w) => {
+                if !self.copy_diff_selection(cx) { return; }
+            }
             (true, "f") if main && self.patch.is_some() => {
                 self.find_open = true;
                 self.find.update(cx, |s, cx| s.focus(w, cx));
