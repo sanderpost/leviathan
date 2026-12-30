@@ -730,7 +730,6 @@ impl Repo {
                     linear_color_stop(lane_alpha(color, 0.08), 0.),
                     linear_color_stop(lane_alpha(color, 0.02), 1.),
                 )));
-            let entity = cx.entity();
             for col in self.layout.visible() {
                 let cell = self.column_cell(col, r, head, wip_into, cx);
                 if col == GraphCol::Refs {
