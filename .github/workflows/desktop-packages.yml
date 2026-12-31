@@ -169,13 +169,18 @@ jobs:
             packages/leviathan-desktop-*-x64-setup.exe
             packages/releases.linux.json
             packages/releases.win.json
-            packages/releases.linux.json.sig
-            packages/releases.win.json.sig
             packages/RELEASES
             packages/RELEASES-linux
             packages/assets.linux.json
             packages/assets.win.json
           )
+          for sig in packages/releases.linux.json.sig packages/releases.win.json.sig; do
+            if [[ -f "$sig" ]]; then
+              files+=("$sig")
+            else
+              echo "::warning::$sig does not exist; skipping its upload."
+            fi
+          done
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "No Linux or Windows packages to upload." >&2
             exit 1
