@@ -279,6 +279,7 @@ struct RepoView: View {
         }
         .labelStyle(.titleAndIcon)
         .buttonStyle(.borderless)
+        .tint(.primary)
         .controlSize(.small)
         .padding(.horizontal, 10)
         .frame(height: 40)
