@@ -118,7 +118,7 @@ macOS chrome order is title-bar tabs, then the per-tab action toolbar. GPUI chro
 | S14 | Syntax highlighting toggle | `ExtrasViews.swift:454` | `settings.rs` | Same | Switch labelled Syntax highlighting in diffs and blame. | Pass (highlight preference accepted) |
 | S15 | Compact graph | column menu | `menus.rs`; `settings.rs` | Same | Column menu matches macOS. GPUI also keeps a Compact graph switch in Settings. | Pass (compact preference accepted) |
 | S16 | Integrations note (gh/glab, no tokens) | `ExtrasViews.swift:457-460` | `settings.rs` | Same | Same Integrations section copy. | Pass (settings sheet opened) |
-| S17 | Graph columns: show/hide, reorder, resize, reset | `GraphView.swift:214-267,390-503` | `history.rs:768-883`; `menus.rs:895-927` | Same | | Not testable (column drag and resize need a pointer drag) |
+| S17 | Graph columns: show/hide, reorder, resize, reset | `GraphView.swift:214-267,390-503` | `history.rs:768-883`; `menus.rs:895-927` | Same | Both clients collapse Date, then Author and Message, from the shared core layout rules as the graph table narrows. Preferred resized widths return when the table widens. | Not testable (column drag and resize need a pointer drag) |
 | S18 | Solo / hide / pin refs | `RepoStore.swift:403-432` | `menus.rs:56-77`; `history.rs:215-219` | Same | | Not testable (solo, hide, and pin were not clicked in the running graph) |
 | S19 | Graph filter banner / Show all | `RepoView.swift:337-359` | `history.rs:215-219` | Same | | Not testable (solo/hide banner depends on S18) |
 

@@ -741,7 +741,7 @@ impl Repo {
         let selected = matches!(self.selection, Selection::Worktree) && self.selected_id.is_none();
         let (height, _, _, _) = metrics(self.compact);
         let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(1), self.compact);
-        let graph_w = px(self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto)).max(108.));
+        let graph_w = px(self.display_layout().width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto)).max(108.));
         let tracks = {
             let compact = self.compact;
             canvas(|_, _, _| (), move |bounds, _, w, _| {
@@ -758,7 +758,7 @@ impl Repo {
         if !st.staged.is_empty() { counts = counts.child(label(format!("{}", st.staged.len()), ADDED()).text_xs()); }
         if !st.conflicted.is_empty() { counts = counts.child(label(format!("{}", st.conflicted.len()), REMOVED()).text_xs()); }
         row().id("wip-row").relative().h(px(height)).w_full().cursor_pointer()
-            .when(self.layout.show_refs, |s| s.child(div().w(px(self.layout.refs)).flex_none()))
+            .when(self.layout.show_refs, |s| s.child(div().w(px(self.display_layout().refs)).flex_none()))
             .when(self.layout.show_graph, |s| s.child(div().relative().w(graph_w).h(px(height)).flex_none().overflow_hidden()
                 .child(tracks.size_full())
                 .child(div().absolute().left(lane_x(column, self.compact) - px(7.)).top(px(height / 2. - 7.))
@@ -809,13 +809,21 @@ impl Repo {
         self.layout.show_graph && self.results.is_none()
     }
 
+    fn collapsed_columns(&self) -> leviathan_core::graph_layout::GraphColumnCollapse {
+        self.layout.collapse(self.history_width.get(), self.graph_auto_width(), self.show_graph_col())
+    }
+
+    fn display_layout(&self) -> columns::GraphLayout {
+        self.layout.display(self.history_width.get(), self.graph_auto_width(), self.show_graph_col())
+    }
+
     fn ref_pills(&self, r: &graph::GraphRow, cx: &Context<Self>) -> Stateful<Div> {
         let mut pills = group_pills(&r.refs);
         if let Some(d) = &self.data {
             append_detached_worktree_pills(&mut pills, &r.id, &d.trees);
         }
         let color = lane(r.color);
-        let width = self.layout.refs;
+        let width = self.display_layout().refs;
         let connector = self.show_graph_col() && !pills.is_empty();
         let expanded = pills.len() > 1 && self.hovered_refs.as_deref() == Some(r.id.as_str());
         let mut wrap = row().w(px(width)).flex_none().pl_2().gap_1().h_full().items_center().relative()
@@ -882,7 +890,7 @@ impl Repo {
         if pill.local { used += 14.; }
         if pill.remote { used += 14.; }
         if pill.detached_worktree || pill.worktree_path.is_some() { used += 20.; }
-        (self.layout.refs - used).max(28.)
+        (self.display_layout().refs - used).max(28.)
     }
 
     fn ellipsize_pill(name: &str, max_px: f32) -> String {
@@ -949,18 +957,23 @@ impl Repo {
             GraphCol::Refs => self.ref_pills(r, cx).into_any_element(),
             GraphCol::Graph => {
                 let auto = graph_width(self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact);
-                let width = self.layout.width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
+                let width = self.display_layout().width(GraphCol::Graph, f32::from(auto)).unwrap_or(f32::from(auto));
                 let connector = self.layout.show_refs && self.data.as_ref().is_some_and(|d| row_has_pills(&r.refs, &r.id, &d.trees));
                 div().w(px(width)).flex_none().overflow_hidden().child(lanes(r, self.data.as_ref().unwrap().graph.max_width.min(16).max(r.width), self.compact, head, wip_into, &r.email, connector)).into_any_element()
             }
-            GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.author)).flex_none().overflow_hidden().px_2().into_any_element(),
+            GraphCol::Author => label(r.author.clone(), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.display_layout().author)).flex_none().overflow_hidden().px_2().into_any_element(),
             GraphCol::Message => {
+                let layout = self.display_layout();
                 let text = label(r.summary.clone(), if r.stash_index.is_some() { MODIFIED() } else { TEXT() }).min_w_0().w_full().overflow_hidden().text_size(px(if self.compact { 11.5 } else { 12. })).px_2();
-                if self.layout.message > 0. { text.w(px(self.layout.message)).flex_none().into_any_element() }
+                if layout.message > 0. { text.w(px(layout.message)).flex_none().into_any_element() }
                 else { text.flex_1().into_any_element() }
             }
-            GraphCol::Date => label(ago(r.time), DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.layout.date)).flex_none().overflow_hidden().px_2().into_any_element(),
-            GraphCol::Sha => row().w(px(self.layout.sha)).flex_none().justify_end().overflow_hidden().px_2()
+            GraphCol::Date => {
+                let collapsed = self.collapsed_columns();
+                let text = if collapsed.date_compact { short_day(r.time) } else { ago(r.time) };
+                label(text, DIM()).text_size(px(if self.compact { 11.5 } else { 12. })).w(px(self.display_layout().date)).flex_none().overflow_hidden().px_2().into_any_element()
+            }
+            GraphCol::Sha => row().w(px(self.display_layout().sha)).flex_none().justify_end().overflow_hidden().px_2()
                 .child(label(r.short_id.clone(), DIM()).text_size(px(11.)).font_family(mono_font()).text_right())
                 .into_any_element(),
         }
@@ -1001,7 +1014,7 @@ impl Repo {
                 let entity = cx.entity();
                 let commit = r.id.clone();
                 let mut wrap = div().child(cell);
-                if col == GraphCol::Message && self.layout.message <= 0. {
+                if col == GraphCol::Message && self.display_layout().message <= 0. {
                     wrap = wrap.flex_1().min_w_0().overflow_hidden();
                 } else {
                     wrap = wrap.flex_none();
@@ -1070,7 +1083,7 @@ impl Repo {
     }
 
     fn column_width(&self, col: GraphCol, auto_graph: f32) -> f32 {
-        self.layout.width(col, auto_graph).unwrap_or_else(|| self.message_width.get().max(80.))
+        self.display_layout().width(col, auto_graph).unwrap_or_else(|| self.message_width.get().max(80.))
     }
 
     fn graph_auto_width(&self) -> f32 {
@@ -1082,7 +1095,7 @@ impl Repo {
     /// before the graph makes the Mac band start at the row's left edge.
     fn lane_tint_start(&self, column: usize) -> f32 {
         if !self.show_graph_col() { return 0.; }
-        columns::tint_start_x(&self.layout, column, self.compact, self.graph_auto_width())
+        columns::tint_start_x(&self.display_layout(), column, self.compact, self.graph_auto_width())
     }
 
     /// Mac `selectionHighlightStartX`: the highlight skips Branch/Tag and begins
@@ -1090,12 +1103,12 @@ impl Repo {
     fn selection_highlight_start(&self, column: usize) -> f32 {
         if !self.show_graph_col() {
             return if self.layout.show_refs && self.graph_columns().first() == Some(&GraphCol::Refs) {
-                self.layout.refs
+                self.display_layout().refs
             } else {
                 0.
             };
         }
-        columns::selection_start_x(&self.layout, column, self.compact, self.graph_auto_width(), self.message_width.get())
+        columns::selection_start_x(&self.display_layout(), column, self.compact, self.graph_auto_width(), self.message_width.get())
     }
 
     fn resize_handle(&self, col: GraphCol, auto_graph: f32, _left: f32, cx: &Context<Self>) -> impl IntoElement {
@@ -1128,7 +1141,33 @@ impl Repo {
     }
 
     fn header_cell(&self, col: GraphCol, auto_graph: f32, cx: &Context<Self>) -> AnyElement {
-        let width = self.layout.width(col, auto_graph);
+        let layout = self.display_layout();
+        let collapsed = self.collapsed_columns();
+        let width = layout.width(col, auto_graph);
+        let icon_header = match col {
+            GraphCol::Author => collapsed.author_header == leviathan_core::graph_layout::HeaderMode::Icon,
+            GraphCol::Message => collapsed.message_header == leviathan_core::graph_layout::HeaderMode::Icon,
+            GraphCol::Date => collapsed.date_header == leviathan_core::graph_layout::HeaderMode::Icon,
+            _ => false,
+        };
+        let header_label = if icon_header {
+            let path = match col {
+                GraphCol::Author => "icons/user.svg",
+                GraphCol::Message => "icons/message-circle.svg",
+                GraphCol::Date => "icons/clock.svg",
+                _ => "icons/clock.svg",
+            };
+            row().flex_1().child(icon(path, 11., DIM()))
+                .id(SharedString::from(format!("col-drag:{}", col.id())))
+                .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into())))
+                .into_any_element()
+        } else {
+            label(col.title(), DIM()).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).flex_1()
+                .when(col == GraphCol::Sha, |s| s.text_right())
+                .id(SharedString::from(format!("col-drag:{}", col.id())))
+                .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into())))
+                .into_any_element()
+        };
         let mut cell = row().id(SharedString::from(format!("col:{}", col.id()))).relative().h_full().pl_2().pr(px(10.))
             .cursor_pointer()
             .drag_over::<DragCol>(|s, _, _, _| s.bg(rgb(ACTIVE())))
@@ -1137,10 +1176,7 @@ impl Repo {
                 columns::save(&s.layout);
                 cx.notify();
             }))
-            .child(label(col.title(), DIM()).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).flex_1()
-                .when(col == GraphCol::Sha, |s| s.text_right())
-                .id(SharedString::from(format!("col-drag:{}", col.id())))
-                .on_drag(DragCol(col), |drag, _, _, cx| cx.new(|_| DragLabel(drag.0.title().into()))));
+            .child(header_label);
         if col == GraphCol::Message && width.is_none() {
             let measured = self.message_width.clone();
             cell = cell.flex_1().child(
@@ -1172,7 +1208,7 @@ impl Repo {
         for col in self.graph_columns() {
             header = header.child(self.header_cell(col, auto_graph, cx));
         }
-        let message_flex = self.graph_columns().contains(&GraphCol::Message) && self.layout.message <= 0.;
+        let message_flex = self.graph_columns().contains(&GraphCol::Message) && self.display_layout().message <= 0.;
         if !message_flex {
             header = header.child(div().flex_1());
         }
@@ -1191,9 +1227,15 @@ impl Repo {
         let entity = cx.entity();
         let header = with_menu(header, move |menu, _, cx| entity.read(cx).column_menu(menu, entity.clone()));
         let history_origin = self.history_origin.clone();
+        let history_width = self.history_width.clone();
         col().relative().flex_1().overflow_hidden().bg(rgb(SURFACE()))
-            .child(canvas(move |bounds, _, _| {
+            .child(canvas(move |bounds, window, _| {
                 history_origin.set(bounds.origin);
+                let width = f32::from(bounds.size.width);
+                if (history_width.get() - width).abs() > 0.5 {
+                    history_width.set(width);
+                    window.refresh();
+                }
             }, |_, _, _, _| {}).absolute().size_full())
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 if let Some((col, start_x, start_w)) = s.resize {

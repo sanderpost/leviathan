@@ -10,6 +10,7 @@ pub mod highlight;
 pub mod rebase;
 pub mod error;
 pub mod graph;
+pub mod graph_layout;
 pub mod insight;
 pub mod journal;
 pub mod ops;
