@@ -16,7 +16,7 @@ mod selection;
 pub use align::pair_split;
 pub use brackets::{color as bracket_color, guides, pair_brackets, Bracket, PairGuide, TAB};
 pub use highlight::{highlight_document, register_highlight_languages, LineSpan};
-pub use indent::{expand_tabs, guide_columns};
+pub use indent::{expand_tabs, guide_columns, guide_shows, leading_columns};
 pub use selection::{column_at, extract, Pos, Side, TextSelection};
 
 use crate::theme::theme_kind;
@@ -114,7 +114,7 @@ impl SideModel {
             vec![Vec::new(); lines.len()]
         };
         let brackets = pair_brackets(&lines);
-        let guides = guides(&brackets);
+        let guides = guides(&brackets, &lines);
         Self { lines, spans, brackets, guides, rows }
     }
 

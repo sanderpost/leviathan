@@ -69,13 +69,32 @@ enum CodeDecor {
         return out
     }
 
-    static func guides(_ brackets: [Bracket]) -> [Guide] {
+    /// Leading whitespace width in columns. Tabs advance to the next tab stop.
+    static func leadingColumns(_ line: String) -> Int {
+        var cols = 0
+        for ch in line {
+            if ch == " " { cols += 1 }
+            else if ch == "\t" { cols += tab - (cols % tab) }
+            else { break }
+        }
+        return cols
+    }
+
+    /// Bracket guides sit on the opening line's indent, not on the bracket itself.
+    static func guides(_ brackets: [Bracket], lines: [String]) -> [Guide] {
         brackets.enumerated().compactMap { i, b in
             guard let pair = b.pair, pair > i else { return nil }
             let close = brackets[pair]
-            guard close.line > b.line else { return nil }
-            return Guide(openLine: b.line, closeLine: close.line, col: b.col, depth: b.depth)
+            guard close.line > b.line, b.line < lines.count else { return nil }
+            return Guide(openLine: b.line, closeLine: close.line, col: leadingColumns(lines[b.line]), depth: b.depth)
         }
+    }
+
+    /// A guide segment is drawn only when this line is indented at least as far as the guide.
+    /// Blank lines keep the carried indent so a guide is not broken by an empty line.
+    static func guideShows(on line: String, column: Int, blankCarry: Int) -> Bool {
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { return blankCarry >= column }
+        return leadingColumns(line) >= column
     }
 
     static func indentLevels(_ line: String) -> Int {
