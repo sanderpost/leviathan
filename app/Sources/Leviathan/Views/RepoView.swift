@@ -181,22 +181,36 @@ struct RepoView: View {
                     .disabled(!store.canRedo)
                 Button { store.fetch() } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
                     .help("Fetch all remotes")
-                Menu {
-                    Button("Pull (merge if needed)") { store.pull("merge") }
-                    Button("Pull (fast-forward only)") { store.pull("ff-only") }
-                    Button("Pull (rebase)") { store.pull("rebase") }
-                } label: {
-                    Label(store.status.map { $0.behind > 0 ? "Pull \($0.behind)" : "Pull" } ?? "Pull", systemImage: "arrow.down.circle")
-                } primaryAction: { store.pull() }
+                HStack(spacing: 2) {
+                    Button { store.pull() } label: {
+                        Label(store.status.map { $0.behind > 0 ? "Pull \($0.behind)" : "Pull" } ?? "Pull", systemImage: "arrow.down.circle")
+                    }
                     .help("Pull")
-                Menu {
-                    Button("Push") { store.push() }
-                    Button("Force Push (with lease)") { store.push(force: true) }
-                    Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
-                } label: {
-                    Label(store.status.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up.circle")
-                } primaryAction: { store.push() }
+                    Menu {
+                        Button("Pull (merge if needed)") { store.pull("merge") }
+                        Button("Pull (fast-forward only)") { store.pull("ff-only") }
+                        Button("Pull (rebase)") { store.pull("rebase") }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("Pull options")
+                }
+                HStack(spacing: 2) {
+                    Button { store.push() } label: {
+                        Label(store.status.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up.circle")
+                    }
                     .help("Push")
+                    Menu {
+                        Button("Push") { store.push() }
+                        Button("Force Push (with lease)") { store.push(force: true) }
+                        Button("Force Push (--force)") { store.push(force: true, skipLease: true) }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("Push options")
+                }
                 if store.showForcePushOverride {
                     Button {
                         if store.pushRejectedStaleLease {
@@ -225,14 +239,21 @@ struct RepoView: View {
                 }
                 Button { store.newBranch() } label: { Label("Branch", systemImage: "arrow.triangle.branch") }
                     .help("Create a branch at HEAD")
-                Menu {
-                    Button("Stash with message…") { store.stash() }
-                    Button("Pop latest stash") { store.popLatest() }.disabled(store.refs?.stashes.isEmpty ?? true)
-                } label: {
-                    Label("Stash", systemImage: "tray.and.arrow.down")
-                } primaryAction: { store.quickStash() }
+                HStack(spacing: 2) {
+                    Button { store.quickStash() } label: {
+                        Label("Stash", systemImage: "tray.and.arrow.down")
+                    }
                     .help("Stash all changes")
-                    .disabled(store.status?.isDirty != true && store.refs?.stashes.isEmpty != false)
+                    Menu {
+                        Button("Stash with message…") { store.stash() }
+                        Button("Pop latest stash") { store.popLatest() }.disabled(store.refs?.stashes.isEmpty ?? true)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("Stash options")
+                }
+                .disabled(store.status?.isDirty != true && store.refs?.stashes.isEmpty != false)
                 Button { store.popLatest() } label: { Label("Pop", systemImage: "tray.and.arrow.up") }
                     .help("Pop the latest stash")
                     .disabled(store.refs?.stashes.isEmpty ?? true)
@@ -279,6 +300,7 @@ struct RepoView: View {
         }
         .labelStyle(.titleAndIcon)
         .buttonStyle(.borderless)
+        .tint(.primary)
         .controlSize(.small)
         .padding(.horizontal, 10)
         .frame(height: 40)
