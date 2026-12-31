@@ -23,7 +23,7 @@ exe="desktop/target/x86_64-pc-windows-msvc/release/leviathan-desktop.exe"
 [[ -f "$exe" ]] || { echo "Missing $exe" >&2; exit 1; }
 
 if ! command -v vpk >/dev/null; then
-  echo "vpk is required to pack the Windows build. Install it with: dotnet tool install -g vpk --version 1.2.161" >&2
+  echo "vpk is required to pack the Windows build. Install it with: dotnet tool install -g vpk --version 1.3.39-g8d2844f" >&2
   exit 1
 fi
 
