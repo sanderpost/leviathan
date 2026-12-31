@@ -75,6 +75,7 @@ pub fn paint_selection(window: &mut Window, bounds: Bounds<Pixels>, from: usize,
 }
 
 pub fn paint_hatch(window: &mut Window, bounds: Bounds<Pixels>) {
+    window.paint_quad(fill(bounds, rgb(SURFACE())));
     window.paint_quad(fill(bounds, rgb(mix(SURFACE(), TEXT(), 0.04))));
     let step = 7.;
     let mut path = PathBuilder::stroke(px(1.));

@@ -93,6 +93,7 @@ final class CodeTextView: NSTextView {
             let full = NSRect(x: rect.minX, y: r.minY, width: rect.width, height: r.height)
             if line.kind == .filler {
                 CodeDecor.drawHatch(in: full)
+                return
             } else if let bg = line.background {
                 bg.setFill(); full.fill(using: .sourceOver)
             }
@@ -221,7 +222,7 @@ final class CodeScrollView: NSScrollView {
     private var contentWidth: CGFloat = 0
     /// AppKit shifts the clip view when the gutter is tiled in; keep the code at the
     /// left edge until the user scrolls sideways themselves.
-    private var pinLeft = true
+    var pinLeft = true
 
     override func scrollWheel(with event: NSEvent) {
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { pinLeft = false }
@@ -252,8 +253,10 @@ final class CodeScrollView: NSScrollView {
         textView.drawsBackground = true
         textView.backgroundColor = .textBackgroundColor
         textView.textContainerInset = NSSize(width: 10, height: 0)
-        textView.isHorizontallyResizable = false
-        textView.isVerticallyResizable = false
+        textView.isHorizontallyResizable = true
+        textView.isVerticallyResizable = true
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor]
         gutter = GutterView(scrollView: nil, orientation: .verticalRuler)
         super.init(frame: .zero)
@@ -338,7 +341,7 @@ final class CodeScrollView: NSScrollView {
         guard let lm = textView.layoutManager, let tc = textView.textContainer else { return }
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc)
-        let size = NSSize(width: max(contentWidth + 2 * textView.textContainerInset.width + 20, contentSize.width),
+        let size = NSSize(width: max(contentWidth + 2 * textView.textContainerInset.width + 20, used.width + 2 * textView.textContainerInset.width + 20, contentSize.width),
                           height: max(used.height + 24, contentSize.height))
         if textView.frame.size != size { textView.setFrameSize(size) }
     }
@@ -443,8 +446,11 @@ final class SplitCodeContainer: NSView {
                 MainActor.assumeIsolated {
                     guard let self, let a, let b, !self.syncing else { return }
                     self.syncing = true
-                    b.contentView.scroll(to: a.contentView.bounds.origin)
+                    let origin = a.contentView.bounds.origin
+                    let maxX = max(0, b.documentView!.frame.width - b.contentView.bounds.width)
+                    b.contentView.scroll(to: NSPoint(x: min(origin.x, maxX), y: origin.y))
                     b.reflectScrolledClipView(b.contentView)
+                    b.pinLeft = origin.x <= 0.5
                     self.syncing = false
                 }
             }
