@@ -134,34 +134,36 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
 }
 
 impl Repo {
+    fn forge_noun(&self) -> &'static str {
+        if self.forge.as_ref().and_then(|f| f.provider.as_deref()) == Some("gitlab") { "Merge Request" } else { "Pull Request" }
+    }
+
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let status = self.data.as_ref().map(|s| &s.status);
-        let branch = status.map(|s| format!("{}   ↑{}  ↓{}", s.branch.as_deref().unwrap_or(
-            if s.head_id.is_some() { "Detached" } else { "Unborn" }), s.ahead, s.behind)).unwrap_or_default();
+        let subtitle = status.map(|s| {
+            let mut parts = vec![s.branch.clone().unwrap_or_else(|| "detached HEAD".into())];
+            if self.info.is_worktree == Some(true) { parts.push("worktree".into()); }
+            if s.ahead > 0 { parts.push(format!("↑{}", s.ahead)); }
+            if s.behind > 0 { parts.push(format!("↓{}", s.behind)); }
+            parts.join("  ")
+        }).unwrap_or_default();
         let behind = status.map_or(0, |s| s.behind);
         let ahead = status.map_or(0, |s| s.ahead);
+        let dirty = status.is_some_and(|s| !s.staged.is_empty() || !s.unstaged.is_empty() || !s.conflicted.is_empty());
         let undo_label = self.journal.as_ref().and_then(|j| j.undo_label());
         let redo_label = self.journal.as_ref().and_then(|j| j.redo_label());
+        let can_undo = undo_label.is_some() && self.busy.is_none();
+        let can_redo = redo_label.is_some() && self.busy.is_none();
         let undo_tip = undo_label.as_ref().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".into());
         let redo_tip = redo_label.as_ref().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".into());
-        let pull_btn = if behind > 0 {
-            icon_text_button(cx, "tb-pull", "icons/arrow-down.svg", format!("Pull {behind}"), format!("Pull ({behind} behind)"), |s, w, cx| { if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); } }).into_any_element()
-        } else {
-            icon_button(cx, "tb-pull", "icons/arrow-down.svg", "Pull", |s, w, cx| { if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); } }).into_any_element()
-        };
-        let push_btn = if ahead > 0 {
-            icon_text_button(cx, "tb-push", "icons/arrow-up.svg", format!("Push {ahead}"), format!("Push ({ahead} ahead)"), |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } }).into_any_element()
-        } else {
-            icon_button(cx, "tb-push", "icons/arrow-up.svg", "Push", |s, w, cx| { if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); } }).into_any_element()
-        };
-        let pull_btn = {
-            let entity = cx.entity();
-            with_menu(div().child(pull_btn), move |menu, _, cx| entity.read(cx).pull_menu(menu, entity.clone()))
-        };
-        let push_btn = {
-            let entity = cx.entity();
-            with_menu(div().child(push_btn), move |menu, _, cx| entity.read(cx).push_menu(menu, entity.clone()))
-        };
+        let pull_label = if behind > 0 { format!("Pull {behind}") } else { "Pull".into() };
+        let push_label = if ahead > 0 { format!("Push {ahead}") } else { "Push".into() };
+        let pull_btn = icon_text_button(cx, "tb-pull", "icons/arrow-down-circle.svg", pull_label, "Pull", |s, w, cx| {
+            if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); }
+        });
+        let push_btn = icon_text_button(cx, "tb-push", "icons/arrow-up-circle.svg", push_label, "Push", |s, w, cx| {
+            if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); }
+        });
         let pull_chevron = {
             let entity = cx.entity();
             toolbar_chevron("tb-pull-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
@@ -185,50 +187,83 @@ impl Repo {
         };
         let dim = self.file_view_open();
         let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
-        let actions = row().flex_none().gap_0p5().items_center().when(dim, |s| s.opacity(0.35))
-            .child(icon_button_enabled(cx, "tb-undo", "icons/undo.svg", undo_tip, undo_label.is_some(), |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }))
-            .child(icon_button_enabled(cx, "tb-redo", "icons/redo.svg", redo_tip, redo_label.is_some(), |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }))
-            .child(icon_button(cx, "tb-refresh", "icons/refresh-cw.svg", "Refresh", |s, w, cx| s.refresh(w, cx)))
-            .child(icon_button(cx, "tb-fetch", "icons/cloud-download.svg", "Fetch all remotes", |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
+        let can_stash = dirty || can_pop;
+        let noun = self.forge_noun();
+        let can_pr = self.forge.as_ref().and_then(|f| f.authenticated) == Some(true) && status.and_then(|s| s.branch.as_ref()).is_some();
+        let pr_tip = if can_pr {
+            format!("Create a {} for {}", noun.to_lowercase(), status.and_then(|s| s.branch.clone()).unwrap_or_else(|| "this branch".into()))
+        } else {
+            format!("Sign in with {} auth login to create {}s", self.forge.as_ref().and_then(|f| f.cli.clone()).unwrap_or_else(|| "gh".into()), noun.to_lowercase())
+        };
+        let mut actions = row().flex_none().gap_2().items_center().when(dim, |s| s.opacity(0.45))
+            .child(icon_text_button_enabled(cx, "tb-undo", "icons/undo.svg", "Undo", undo_tip, can_undo, |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }))
+            .child(icon_text_button_enabled(cx, "tb-redo", "icons/redo.svg", "Redo", redo_tip, can_redo, |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }))
+            .child(icon_text_button(cx, "tb-fetch", "icons/refresh-cw.svg", "Fetch", "Fetch all remotes", |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
             .child(row().gap_0().child(pull_btn).child(pull_chevron))
-            .child(row().gap_0().child(push_btn).child(push_chevron))
-            .child(icon_button(cx, "tb-head", "icons/git-branch.svg", "Jump to HEAD", |s, w, cx| { if !s.file_view_open() { s.jump_to_head(w, cx); } }))
-            .child(icon_button(cx, "tb-branch", "icons/git-branch.svg", "New branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
+            .child(row().gap_0().child(push_btn).child(push_chevron));
+        if let Some(reason) = self.push_rejected.clone() {
+            let skip = self.push_stale_lease;
+            let tip = if reason.is_empty() {
+                "Push was rejected — click to force push (--force-with-lease)".to_string()
+            } else {
+                reason
+            };
+            let force = button(cx, if skip { "Force Push (--force)" } else { "Force Push" }, move |s, w, cx| {
+                s.push_rejected = None;
+                s.run("Force push", Git::Push { force: true, skip_lease: skip }, w, cx);
+            }).text_color(rgb(REMOVED())).tooltip({
+                let tip = tip.clone();
+                move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+            });
+            let entity = cx.entity();
+            let force = with_menu(force, move |menu, _, cx| {
+                entity.read(cx).push_rejected_menu(menu, entity.clone())
+            });
+            actions = actions.child(force);
+        }
+        actions = actions
+            .child(icon_text_button(cx, "tb-branch", "icons/git-branch.svg", "Branch", "Create a branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
             .child(row().gap_0()
-                .child(icon_button(cx, "tb-stash", "icons/inbox.svg", "Stash changes", |s, w, cx| {
+                .child(icon_text_button_enabled(cx, "tb-stash", "icons/tray-down.svg", "Stash", "Stash all changes", can_stash, |s, w, cx| {
                     if !s.file_view_open() { s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx); }
                 }))
                 .child(stash_chevron))
-            .child(icon_button_enabled(cx, "tb-pop", "icons/inbox.svg", "Pop latest stash", can_pop, |s, w, cx| {
+            .child(icon_text_button_enabled(cx, "tb-pop", "icons/tray-up.svg", "Pop", "Pop the latest stash", can_pop, |s, w, cx| {
                 if s.file_view_open() { return; }
                 if s.data.as_ref().is_some_and(|d| d.refs.stashes.is_empty()) {
                     s.show_toast("No stashes", w, cx);
                 } else {
                     s.run("Pop stash", Git::StashPop { index: 0 }, w, cx);
                 }
-            }))
-            .when(self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some(), |s| {
-                s.child(icon_button(cx, "tb-pr", "icons/git-pull-request.svg", "Create pull request", |s, w, cx| s.create_pr_form(w, cx)))
-            })
-            .when_some(self.push_rejected.clone(), |s, reason| {
-                s.child(button(cx, if self.push_stale_lease { "Force Push (--force)" } else { "Force Push" }, |s, w, cx| {
-                    let skip = s.push_stale_lease;
-                    s.push_rejected = None;
-                    s.run("Force push", Git::Push { force: true, skip_lease: skip }, w, cx);
-                }).text_color(rgb(REMOVED())))
-                .child(button(cx, "Pull Instead", |s, w, _| s.menu(Menu::Pull, w)))
-                .child(button(cx, "Dismiss", |s, _, _| { s.push_rejected = None; s.push_stale_lease = false; }))
-                .child(label(reason, MODIFIED()).text_xs().max_w(px(180.)))
-            })
-            .child(icon_button(cx, "tb-compare", "icons/git-compare.svg", "Compare refs", |s, w, cx| { if !s.file_view_open() { s.compare_form(w, cx); } }));
-        bar().id("toolbar").bg(rgb(SURFACE()))
-            .child(row().flex_1().justify_start().min_w_0()
+            }));
+        if self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some() {
+            actions = actions.child(icon_text_button_enabled(cx, "tb-pr", "icons/git-pull-request.svg", noun, pr_tip, can_pr, |s, w, cx| {
+                if !s.file_view_open() { s.create_pr_form(w, cx); }
+            }));
+        }
+        let search_empty = self.search.read(cx).value().is_empty();
+        let mut trailing = row().flex_1().justify_end().min_w_0().gap_2().when(dim, |s| s.opacity(0.45));
+        if let Some(busy) = &self.busy {
+            trailing = trailing.child(label(format!("{busy}…"), DIM()).text_xs());
+        }
+        trailing = trailing
+            .child(icon("icons/search.svg", 13., DIM()))
+            .child(Input::new(&self.search).w(px(230.)));
+        if !search_empty {
+            trailing = trailing.child(icon_button(cx, "tb-search-clear", "icons/x.svg", "Clear search", |s, w, cx| {
+                s.search.update(cx, |state, cx| state.set_value("", w, cx));
+            }));
+        }
+        trailing = trailing.child(icon_button(cx, "tb-settings", "icons/settings.svg", "Open Settings", |_, _, cx| cx.emit(OpenSettings)));
+        bar().id("toolbar").bg(rgb(SURFACE())).px_2p5()
+            .child(row().flex_1().justify_start().min_w_0().gap_2()
                 .child(icon_button(cx, "tb-sidebar", "icons/panel-left.svg", "Toggle sidebar", |s, _, _| s.sidebar = !s.sidebar))
-                .child(row().px_2().gap_1p5().max_w(px(240.)).child(icon("icons/git-branch.svg", 13., ADDED())).child(label(branch, TEXT()).text_xs())))
+                .child(icon_button(cx, "tb-repos", "icons/grid.svg", "Back to repositories", |_, _, cx| cx.emit(ShowRepositories)))
+                .child(col().min_w(px(80.)).max_w(px(220.))
+                    .child(label(self.info.name.clone(), TEXT()).text_sm().font_weight(FontWeight::SEMIBOLD))
+                    .child(label(subtitle, DIM()).text_xs())))
             .child(actions)
-            .child(row().flex_1().justify_end().min_w_0().when(dim, |s| s.opacity(0.35))
-                .child(icon("icons/search.svg", 13., DIM()))
-                .child(Input::new(&self.search).w(px(230.))))
+            .child(trailing)
     }
 
     fn matches_filter(&self, name: &str, cx: &App) -> bool {
@@ -334,42 +369,62 @@ impl Repo {
                 }));
             }
         }
-        scroll = scroll.child(section(cx, 4, "MERGE REQUESTS", "icons/git-pull-request.svg", self.prs.len(), self.sections[4]));
-        if self.sections[4] {
-            if self.prs.is_empty() {
-                scroll = scroll.child(label("No open requests", MUTED()).px_3().text_xs());
-            }
-            if let Some(forge) = &self.forge {
-                if forge.installed != Some(true) {
-                    scroll = scroll.child(label(format!("Install the {} CLI to see requests.", forge.cli.as_deref().unwrap_or("gh")), MUTED()).px_3().text_xs());
-                } else if forge.authenticated != Some(true) {
-                    scroll = scroll.child(label(format!("Sign in with {} auth login.", forge.cli.as_deref().unwrap_or("gh")), MUTED()).px_3().text_xs());
+        if self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some() {
+            let title = if self.forge_noun() == "Merge Request" { "MERGE REQUESTS" } else { "PULL REQUESTS" };
+            scroll = scroll.child(self.pr_section_header(cx, title));
+            if self.sections[4] {
+                let noun = self.forge_noun().to_lowercase();
+                if let Some(forge) = &self.forge {
+                    let forge_name = if forge.provider.as_deref() == Some("gitlab") { "GitLab" } else { "GitHub" };
+                    if forge.installed != Some(true) {
+                        scroll = scroll.child(label(format!("Install the {forge_name} CLI to see {noun}s:"), MUTED()).px_3().text_xs());
+                        scroll = scroll.child(label(format!("brew install {}", forge.cli.as_deref().unwrap_or("gh")), DIM()).px_3().text_xs().font_family(mono_font()));
+                    } else if forge.authenticated != Some(true) {
+                        scroll = scroll.child(label(format!("Sign in to {forge_name} from Terminal:"), MUTED()).px_3().text_xs());
+                        scroll = scroll.child(label(format!("{} auth login", forge.cli.as_deref().unwrap_or("gh")), DIM()).px_3().text_xs().font_family(mono_font()));
+                        scroll = scroll.child(button(cx, "Check Again", |s, w, cx| s.load_forge(w, cx)).mx_3());
+                    } else if let Some(err) = &self.pr_error {
+                        scroll = scroll.child(label(err.clone(), REMOVED()).px_3().text_xs());
+                    } else if self.prs.is_empty() {
+                        scroll = scroll.child(label(if self.pr_loading { "Loading…".into() } else { format!("No open {noun}s") }, MUTED()).px_3().text_xs());
+                    }
                 }
-            }
-            scroll = scroll.child(row().px_2().gap_1()
-                .child(button(cx, "Refresh", |s, w, cx| { s.load_prs(w, cx); s.load_forge(w, cx); }))
-                .child(button(cx, "Create", |s, w, cx| s.create_pr_form(w, cx))));
-            for pr in &self.prs {
-                let url = pr.url.clone();
-                let number = pr.number as u64;
-                let head = pr.head.clone();
-                let draft = if pr.draft { " DRAFT" } else { "" };
-                let review = pr.review.clone().unwrap_or_default();
-                scroll = scroll.child(row().id(("pr", pr.number)).flex_none().h(px(22.)).px_3().gap_1()
-                    .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
-                    .child(label(format!("#{}{}  {}  {}", pr.number, draft, pr.title, review), TEXT()).text_xs().flex_1())
-                    .child(button(cx, "Checkout", move |s, w, cx| s.run("Checkout request", Git::PrCheckout { number }, w, cx)))
-                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
-                        if event.click_count() >= 2 {
-                            s.run("Checkout request", Git::PrCheckout { number }, w, cx);
-                        } else if let Some(branch) = s.data.as_ref().and_then(|d| {
-                            d.refs.local.iter().chain(&d.refs.remote).find(|b| b.name == head || b.name.ends_with(&format!("/{head}"))).map(|b| b.target.clone())
-                        }) {
-                            s.inspect(branch, false, w, cx);
-                        } else if url.starts_with("https://") || url.starts_with("http://") {
-                            cx.open_url(&url);
-                        }
-                    })));
+                for pr in &self.prs {
+                    let number = pr.number as u64;
+                    let head = pr.head.clone();
+                    let mut line1 = row().gap_1().child(label(format!("#{}", pr.number), DIM()).text_xs().font_family(mono_font()).flex_none());
+                    if pr.draft {
+                        line1 = line1.child(label("DRAFT", MUTED()).text_size(px(8.)).font_weight(FontWeight::BOLD).px_1().rounded_sm().bg(rgb(HOVER())));
+                    }
+                    match pr.review.as_deref() {
+                        Some("APPROVED") => line1 = line1.child(icon("icons/check.svg", 10., ADDED())),
+                        Some("CHANGES_REQUESTED") => line1 = line1.child(label("!", REMOVED()).text_xs()),
+                        Some("REVIEW_REQUIRED") => line1 = line1.child(label("◉", DIM()).text_xs()),
+                        _ => {}
+                    }
+                    line1 = line1.child(label(pr.title.clone(), TEXT()).text_xs().flex_1());
+                    let prefix = if pr.cross == Some(true) { format!("{}:", pr.author.as_deref().unwrap_or("fork")) } else { String::new() };
+                    let author = pr.author.as_ref().map(|a| format!(" · {a}")).unwrap_or_default();
+                    let line2 = label(format!("{prefix}{} → {}{author}", pr.head, pr.base), DIM()).text_xs();
+                    let pr_row = col().id(("pr", pr.number)).flex_none().w_full().pl(px(14.)).pr(px(10.)).py(px(3.)).gap_0()
+                        .cursor_pointer().hover(|s| s.bg(rgb(HOVER())))
+                        .child(line1)
+                        .child(line2)
+                        .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                            if event.click_count() >= 2 {
+                                s.run("Checkout request", Git::PrCheckout { number }, w, cx);
+                            } else if let Some(branch) = s.data.as_ref().and_then(|d| {
+                                d.refs.local.iter().chain(&d.refs.remote).find(|b| b.name == head || b.name.ends_with(&format!("/{head}"))).map(|b| b.target.clone())
+                            }) {
+                                s.inspect(branch, false, w, cx);
+                            }
+                        }));
+                    let entity = cx.entity();
+                    let pr_clone = pr.clone();
+                    scroll = scroll.child(with_menu(pr_row, move |menu, _, cx| {
+                        entity.read(cx).pr_menu(menu, pr_clone.clone(), entity.clone())
+                    }));
+                }
             }
         }
         if !d.submodules.submodules.is_empty() {
@@ -1181,6 +1236,50 @@ impl Repo {
                     }).m_2())
                 }
             })
+    }
+}
+
+impl Repo {
+    fn pr_section_header(&self, cx: &Context<Self>, title: &'static str) -> impl IntoElement {
+        use gpui_component::{IconName, IconNamed};
+        let open = self.sections[4];
+        let hover = self.pr_header_hover;
+        let can_create = self.forge.as_ref().and_then(|f| f.authenticated) == Some(true);
+        let noun = self.forge_noun();
+        let mut header = row().id("section-prs").flex_none().w_full().px_2().h(px(26.)).gap_1()
+            .cursor_pointer().bg(rgb(mix(PANEL(), WHITE, 0.02)))
+            .border_t_1().border_color(rgb(LINE()))
+            .hover(|s| s.bg(rgb(HOVER())))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.pr_header_hover != *hovered {
+                    this.pr_header_hover = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(svg().path(if open { IconName::ChevronDown.path() } else { IconName::ChevronRight.path() }).size(px(10.)).text_color(rgb(DIM())).flex_none())
+            .child(icon("icons/git-pull-request.svg", 12., DIM()))
+            .child(label(title, DIM()).text_xs().font_weight(FontWeight::SEMIBOLD).flex_1());
+        if hover {
+            if self.pr_loading {
+                header = header.child(label("…", DIM()).text_xs());
+            }
+            header = header
+                .child(icon_button_sm(cx, "pr-refresh", "icons/arrow-clockwise.svg", "Refresh", |s, w, cx| {
+                    s.load_prs(w, cx);
+                    s.load_forge(w, cx);
+                }));
+            if can_create {
+                header = header.child(icon_button_sm(cx, "pr-create", "icons/plus.svg", format!("Create {noun}"), |s, w, cx| s.create_pr_form(w, cx)));
+            } else {
+                header = header.child(icon_button_sm(cx, "pr-create", "icons/plus.svg", format!("Create {noun}"), |_, _, _| {}).opacity(0.38));
+            }
+        }
+        header
+            .child(label(self.prs.len().to_string(), ACCENT()).text_xs().font_weight(FontWeight::SEMIBOLD))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sections[4] = !this.sections[4];
+                cx.notify();
+            }))
     }
 }
 

@@ -152,7 +152,7 @@ impl MenuModel {
         self.forge.as_ref().and_then(|f| f.authenticated) == Some(true)
     }
 
-    fn forge_noun(&self) -> &'static str {
+    pub(crate) fn forge_noun(&self) -> &'static str {
         if self.forge.as_ref().and_then(|f| f.provider.as_deref()) == Some("gitlab") { "Merge Request" } else { "Pull Request" }
     }
 
@@ -1118,7 +1118,23 @@ impl Repo {
     pub(crate) fn view_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
         menu.min_w(px(220.))
             .item(act_item(repo.clone(), "Toggle Sidebar", Some("Ctrl+J"), false, |s, _, _| s.sidebar = !s.sidebar))
-            .item(act_item(repo, "Show Working Changes", Some("Ctrl+0"), false, |s, w, _| s.changes(w)))
+            .item(act_item(repo.clone(), "Show Working Changes", Some("Ctrl+0"), false, |s, w, _| s.changes(w)))
+            .item(act_item(repo.clone(), "Jump to HEAD", Some("Ctrl+H"), false, |s, w, cx| s.jump_to_head(w, cx)))
+            .item(act_item(repo, "Compare…", None, false, |s, w, cx| s.compare_form(w, cx)))
+    }
+
+    pub(super) fn pr_menu(&self, menu: PopupMenu, pr: leviathan_core::forge::PullRequest, repo: Entity<Self>) -> PopupMenu {
+        let number = pr.number as u64;
+        let url = pr.url.clone();
+        let mut menu = menu.min_w(px(200.))
+            .item(act(repo.clone(), "Check Out", move |s, w, cx| {
+                s.run("Checkout request", Git::PrCheckout { number }, w, cx);
+            }));
+        if url.starts_with("https://") || url.starts_with("http://") {
+            let open = url.clone();
+            menu = menu.item(click_item("Open in Browser", move |_, _, cx| cx.open_url(&open)));
+        }
+        menu.item(copy_item(repo, "Copy URL", url))
     }
 
     pub(super) fn branch_bar_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
@@ -1179,6 +1195,26 @@ impl Repo {
             }))
             .item(act(repo, "Pull (rebase)", |s, w, cx| {
                 s.run("Pull", Git::Pull { mode: "rebase".into() }, w, cx);
+            }))
+    }
+
+    pub(super) fn push_rejected_menu(&self, menu: PopupMenu, repo: Entity<Self>) -> PopupMenu {
+        menu.min_w(px(220.))
+            .item(act(repo.clone(), "Force Push (with lease)", |s, w, cx| {
+                s.push_rejected = None;
+                s.run("Force push", Git::Push { force: true, skip_lease: false }, w, cx);
+            }))
+            .item(act(repo.clone(), "Force Push (--force)", |s, w, cx| {
+                s.push_rejected = None;
+                s.run("Force push", Git::Push { force: true, skip_lease: true }, w, cx);
+            }))
+            .separator()
+            .item(act(repo.clone(), "Pull Instead", |s, w, cx| {
+                s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx);
+            }))
+            .item(act(repo, "Dismiss", |s, _, _| {
+                s.push_rejected = None;
+                s.push_stale_lease = false;
             }))
     }
 

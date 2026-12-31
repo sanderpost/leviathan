@@ -5,7 +5,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     menu::DropdownMenu,
-    IconNamed,
+    IconNamed, Sizable,
 };
 use crate::diff_editor::{self, paint, EditorModel, Pos, Side, TextSelection};
 use leviathan_core::highlight::SyntaxSpan;
@@ -704,10 +704,11 @@ impl Repo {
                 let files = self.folder_paths(&path, staged);
                 let stage_files = files.clone();
                 let discard_files = files.clone();
-                let mut folder = row().id(SharedString::from(format!("dir:{staged}:{path}"))).h(px(22.)).w_full()
-                    .pl(px(12. + depth as f32 * 14.)).pr_2().gap_1().cursor_pointer()
+                let mut folder = row().id(SharedString::from(format!("dir:{staged}:{path}"))).h(px(22.)).w_full().flex_none()
+                    .pl(px(12.)).pr_2().gap_1().cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER())))
-                    .child(label(if expanded { "▾" } else { "▸" }, DIM()).w(px(12.)))
+                    .child(tree_indent(depth, 0.))
+                    .child(disclosure(expanded))
                     .child(label(name, DIM()).text_xs().flex_1())
                     .child(label(file_count.to_string(), MUTED()).text_xs());
                 if staged {
@@ -738,8 +739,9 @@ impl Repo {
                 let (color, mark) = Self::status_mark(&file.status);
                 let selected = self.patch.as_ref().is_some_and(|p| p.file.path == path && matches!(p.source, Source::Work(s) if s == staged));
                 let shown = if self.wip_tree_mode { file_name(&path).to_string() } else { path.clone() };
-                let mut item = row().id(SharedString::from(format!("f:{staged}:{path}"))).h(px(23.)).w_full()
-                    .pl(px(12. + depth as f32 * 14. + if self.wip_tree_mode { 12. } else { 0. })).pr_2().gap_1()
+                let mut item = row().id(SharedString::from(format!("f:{staged}:{path}"))).h(px(23.)).w_full().flex_none()
+                    .pl(px(12.)).pr_2().gap_1()
+                    .child(tree_indent(depth, if self.wip_tree_mode { 12. } else { 0. }))
                     .cursor_pointer()
                     .when(selected, |s| s.bg(rgb(mix(SURFACE(), ACCENT(), 0.16))).border_1().border_color(rgb(ACCENT())))
                     .hover(|s| s.bg(rgb(HOVER())))
@@ -811,7 +813,7 @@ impl Repo {
                                 crate::prefs::update(|p| p.wip_sort_desc = s.wip_sort_desc);
                             }))
                         .child(div().flex_1())
-                        .child(row().rounded_md().border_1().border_color(rgb(LINE())).overflow_hidden()
+                        .child(row().rounded_md().border_1().border_color(rgb(LINE())).bg(rgb(mix(SURFACE(), TEXT(), 0.05))).overflow_hidden()
                             .child(mode_button(cx, "wip-view-path", "icons/list.svg", "Path", !self.wip_tree_mode, |s, _, _| {
                                 s.wip_tree_mode = false;
                                 crate::prefs::update(|p| p.wip_tree_mode = false);
@@ -854,14 +856,32 @@ impl Repo {
                         .child(col().child(label(d.author.clone(), TEXT()).text_sm().font_weight(FontWeight::MEDIUM))
                             .child(label(format!("authored {}", date(d.time)), DIM()).text_xs())))
                     .child(row().gap_1()
-                        .child(ghost_button(cx, "Cherry-pick", move |s, w, cx| s.run("Cherry-pick", Git::CherryPick { id: cherry.clone(), no_commit: false }, w, cx)))
-                        .child(ghost_button(cx, "Revert", move |s, w, cx| s.run("Revert", Git::Revert { id: revert.clone(), no_commit: false }, w, cx)))
-                        .child(ghost_button(cx, "Branch…", move |s, w, cx| s.new_branch(&branch, w, cx)))
+                        .child({
+                            let entity = cx.entity();
+                            let cherry = cherry.clone();
+                            Button::new("commit-cherry").label("Cherry-pick").outline().small().on_click(move |_, w, cx| {
+                                entity.update(cx, |s, cx| s.run("Cherry-pick", Git::CherryPick { id: cherry.clone(), no_commit: false }, w, cx));
+                            })
+                        })
+                        .child({
+                            let entity = cx.entity();
+                            let revert = revert.clone();
+                            Button::new("commit-revert").label("Revert").outline().small().on_click(move |_, w, cx| {
+                                entity.update(cx, |s, cx| s.run("Revert", Git::Revert { id: revert.clone(), no_commit: false }, w, cx));
+                            })
+                        })
+                        .child({
+                            let entity = cx.entity();
+                            let branch = branch.clone();
+                            Button::new("commit-branch").label("Branch…").outline().small().on_click(move |_, w, cx| {
+                                entity.update(cx, |s, cx| s.new_branch(&branch, w, cx));
+                            })
+                        })
                         .child({
                             let entity = cx.entity();
                             let id = id.clone();
                             let message = d.message.clone();
-                            Button::new("commit-more").label("More").ghost().compact().dropdown_caret(true)
+                            Button::new("commit-more").label("More").outline().small().dropdown_caret(true)
                                 .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
                                     let repo = entity.clone();
                                     entity.read(cx).commit_more_menu(menu, id.clone(), message.clone(), repo)
@@ -871,15 +891,15 @@ impl Repo {
                         .child(label(format!("+{adds}"), ADDED()).text_xs())
                         .child(label(format!("−{dels}"), REMOVED()).text_xs()))
                     .child(row().child(div().flex_1())
-                        .child(row().rounded_md().border_1().border_color(rgb(LINE())).overflow_hidden()
+                        .child(row().w(px(168.)).rounded_md().border_1().border_color(rgb(LINE())).bg(rgb(mix(SURFACE(), TEXT(), 0.05))).overflow_hidden()
                             .child(mode_button(cx, "commit-view-path", "icons/list.svg", "Path", !self.commit_tree, |s, _, _| {
                                 s.commit_tree = false;
                                 crate::prefs::update(|p| p.commit_tree = false);
-                            }))
+                            }).flex_1().justify_center())
                             .child(mode_button(cx, "commit-view-tree", "icons/list-tree.svg", "Tree", self.commit_tree, |s, _, _| {
                                 s.commit_tree = true;
                                 crate::prefs::update(|p| p.commit_tree = true);
-                            })))
+                            }).flex_1().justify_center()))
                         .child(div().flex_1()))
                     .when(self.commit_tree, |s| {
                         let files = d.files.clone();
@@ -958,11 +978,12 @@ impl Repo {
         let Some(row_data) = row_data else { return row().id(i).h(px(26.)).into_any_element(); };
         match row_data {
             wip_tree::CommitVisible::Folder { path, name, depth, expanded, file_count } => {
-                row().id(SharedString::from(format!("cdir:{path}"))).h(px(26.)).w_full()
-                    .pl(px(6. + depth as f32 * 14.)).pr_2().gap_1().cursor_pointer()
+                row().id(SharedString::from(format!("cdir:{path}"))).h(px(26.)).w_full().flex_none()
+                    .pl(px(6.)).pr_2().gap_1().cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER())))
-                    .child(label(if expanded { "▾" } else { "▸" }, DIM()).w(px(12.)).text_xs())
-                    .child(label(name, TEXT()).text_xs().flex_1())
+                    .child(tree_indent(depth, 0.))
+                    .child(disclosure(expanded))
+                    .child(label(name, TEXT()).text_size(px(12.5)).flex_1())
                     .child(label("✎", MODIFIED()).text_xs())
                     .child(label(file_count.to_string(), DIM()).text_xs())
                     .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
@@ -980,12 +1001,13 @@ impl Repo {
                 let path = file.path.clone();
                 let selected = self.patch.as_ref().is_some_and(|p| p.file.path == path);
                 let (color, mark) = Self::status_mark(&file.status);
-                let item = row().id(SharedString::from(format!("cf:{path}"))).h(px(26.)).w_full()
-                    .pl(px(6. + depth as f32 * 14. + 12.)).pr_2().gap_1().cursor_pointer()
+                let item = row().id(SharedString::from(format!("cf:{path}"))).h(px(26.)).w_full().flex_none()
+                    .pl(px(6.)).pr_2().gap_1().cursor_pointer()
                     .when(selected, |s| s.bg(rgb(mix(SURFACE(), ACCENT(), 0.16))).border_1().border_color(rgb(ACCENT())))
                     .hover(|s| s.bg(rgb(HOVER())))
+                    .child(tree_indent(depth, 12.))
                     .child(label(mark, color).w(px(12.)).text_xs())
-                    .child(label(file_name(&path).to_string(), TEXT()).text_xs().flex_1())
+                    .child(label(file_name(&path).to_string(), TEXT()).text_size(px(12.5)).flex_1())
                     .when(file.additions > 0, |s| s.child(label(format!("+{}", file.additions), ADDED()).text_xs()))
                     .when(file.deletions > 0, |s| s.child(label(format!("−{}", file.deletions), REMOVED()).text_xs()))
                     .on_click(cx.listener({

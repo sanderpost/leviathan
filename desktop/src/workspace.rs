@@ -1,4 +1,4 @@
-use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo}, ui::*, update::{self, Available}};
+use crate::{prefs, repo::{CheckForUpdates, OpenAbout, OpenSettings, OpenTab, Repo, ShowRepositories}, ui::*, update::{self, Available}};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::{Button, ButtonVariants},
@@ -442,6 +442,9 @@ impl Workspace {
                         }).detach();
                         cx.subscribe_in(&tab, w, |this, _, _: &CheckForUpdates, w, cx| {
                             this.check_for_updates(true, w, cx);
+                        }).detach();
+                        cx.subscribe_in(&tab, w, |this, _, _: &ShowRepositories, w, cx| {
+                            this.select(None, w, cx);
                         }).detach();
                         active = Some(this.tabs.len());
                         this.tabs.push(tab);

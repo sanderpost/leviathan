@@ -272,4 +272,78 @@ mod tests {
         assert!(matches!(rows[0], CommitVisible::Folder { ref name, .. } if name == "src"));
         assert!(matches!(rows[1], CommitVisible::File { ref file, .. } if file.path == "src/a.rs"));
     }
+
+    fn depth_of_commit(row: &CommitVisible) -> usize {
+        match row {
+            CommitVisible::Folder { depth, .. } | CommitVisible::File { depth, .. } => *depth,
+        }
+    }
+
+    fn depth_of_wip(row: &VisibleRow) -> usize {
+        match row {
+            VisibleRow::Folder { depth, .. } | VisibleRow::File { depth, .. } => *depth,
+        }
+    }
+
+    #[test]
+    fn nested_tree_siblings_share_depth() {
+        let files = [
+            stat("desktop/src/repo/tools/editors.rs"),
+            stat("desktop/src/repo/tools/actions.rs"),
+            stat("desktop/src/repo/tools/automation.rs"),
+            stat("desktop/src/repo.rs"),
+            stat("docs/parity/macos-vs-desktop.md"),
+        ];
+        let expanded = default_commit_expanded(&files);
+        let rows = visible_commit_rows(&build_commit(&files), &expanded);
+        let depths: Vec<_> = rows.iter().map(|row| {
+            let name = match row {
+                CommitVisible::Folder { name, .. } => name.clone(),
+                CommitVisible::File { file, .. } => file.path.rsplit('/').next().unwrap_or(&file.path).to_string(),
+            };
+            (name, depth_of_commit(row))
+        }).collect();
+        assert_eq!(depths, vec![
+            ("desktop".into(), 0),
+            ("src".into(), 1),
+            ("repo".into(), 2),
+            ("tools".into(), 3),
+            ("actions.rs".into(), 4),
+            ("automation.rs".into(), 4),
+            ("editors.rs".into(), 4),
+            ("repo.rs".into(), 2),
+            ("docs".into(), 0),
+            ("parity".into(), 1),
+            ("macos-vs-desktop.md".into(), 2),
+        ]);
+
+        let wip_files = [
+            file("desktop/src/repo/tools/editors.rs"),
+            file("desktop/src/repo/tools/actions.rs"),
+            file("desktop/src/repo.rs"),
+            file("docs/parity/macos-vs-desktop.md"),
+        ];
+        let root = build(&wip_files, false);
+        let wip_rows = visible_rows(&root, &Default::default());
+        let wip_depths: Vec<_> = wip_rows.iter().map(|row| {
+            let name = match row {
+                VisibleRow::Folder { name, .. } => name.clone(),
+                VisibleRow::File { file, .. } => file.path.rsplit('/').next().unwrap_or(&file.path).to_string(),
+            };
+            (name, depth_of_wip(row))
+        }).collect();
+        // WIP lists folders first, then files at the same folder depth.
+        assert_eq!(wip_depths, vec![
+            ("desktop".into(), 0),
+            ("src".into(), 1),
+            ("repo".into(), 2),
+            ("tools".into(), 3),
+            ("actions.rs".into(), 4),
+            ("editors.rs".into(), 4),
+            ("repo.rs".into(), 2),
+            ("docs".into(), 0),
+            ("parity".into(), 1),
+            ("macos-vs-desktop.md".into(), 2),
+        ]);
+    }
 }
