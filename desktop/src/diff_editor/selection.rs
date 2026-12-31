@@ -72,20 +72,13 @@ impl TextSelection {
             return None;
         }
         let (content_left, content_right) = if start.row == end.row {
-            let from = start.col.min(line_chars);
-            let to = end.col.min(line_chars);
-            if from >= to {
-                return None;
-            }
+            let (from, to) = self.cols_on_row(row, line_chars)?;
             (from as f32 * char_w, to as f32 * char_w)
         } else if row == start.row {
             let from = start.col.min(line_chars);
             (from as f32 * char_w, scroll_x + viewport_width)
         } else if row == end.row {
-            let to = end.col.min(line_chars);
-            if to == 0 {
-                return None;
-            }
+            let (_, to) = self.cols_on_row(row, line_chars)?;
             (0., to as f32 * char_w)
         } else {
             (0., scroll_x + viewport_width)
