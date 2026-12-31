@@ -1,6 +1,6 @@
 //! GPUI painting helpers for the read-only diff editor.
 
-use super::{bracket_color, guide_columns, Bracket, PairGuide, SideModel, TextSelection, TAB};
+use super::{bracket_color, guide_columns, guide_shows, leading_columns, Bracket, PairGuide, SideModel, TextSelection, TAB};
 use crate::theme::*;
 use crate::ui::mono_font;
 use gpui::{prelude::*, *};
@@ -49,9 +49,10 @@ pub fn paint_guides(
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(mix(SURFACE(), TEXT(), 0.12)));
     }
+    let blank_carry = carry_columns(line, carry);
     for guide in guides {
-        if line_ix > guide.open_line && line_ix <= guide.close_line {
-            let x = bounds.origin.x + px(guide.col as f32 * CHAR_W + CHAR_W * 0.5 - scroll_x);
+        if line_ix > guide.open_line && line_ix <= guide.close_line && guide_shows(line, guide.col, blank_carry) {
+            let x = bounds.origin.x + px(guide.col as f32 * CHAR_W - scroll_x);
             let mut path = PathBuilder::stroke(px(1.));
             path.move_to(point(x, bounds.origin.y));
             path.line_to(point(x, bounds.origin.y + bounds.size.height));
@@ -90,6 +91,10 @@ pub fn paint_hatch(window: &mut Window, bounds: Bounds<Pixels>) {
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(mix(SURFACE(), TEXT(), 0.16)));
     }
+}
+
+fn carry_columns(line: &str, carry_levels: usize) -> usize {
+    if line.trim().is_empty() { carry_levels * TAB } else { leading_columns(line) }
 }
 
 pub fn carry_indent(model: &SideModel, line_ix: usize) -> usize {

@@ -98,7 +98,8 @@ pub fn pair_brackets(lines: &[String]) -> Vec<Bracket> {
     out
 }
 
-pub fn guides(brackets: &[Bracket]) -> Vec<PairGuide> {
+/// Bracket guides sit on the opening line's indent, not on the bracket itself.
+pub fn guides(brackets: &[Bracket], lines: &[String]) -> Vec<PairGuide> {
     let mut out = Vec::new();
     for (i, b) in brackets.iter().enumerate() {
         let Some(pair) = b.pair else { continue };
@@ -107,7 +108,8 @@ pub fn guides(brackets: &[Bracket]) -> Vec<PairGuide> {
         }
         let close = &brackets[pair];
         if close.line > b.line {
-            out.push(PairGuide { open_line: b.line, close_line: close.line, col: b.col, depth: b.depth });
+            let col = lines.get(b.line).map(|line| crate::diff_editor::indent::leading_columns(line)).unwrap_or(0);
+            out.push(PairGuide { open_line: b.line, close_line: close.line, col, depth: b.depth });
         }
     }
     out
@@ -144,9 +146,28 @@ mod tests {
         assert_eq!(outer.depth, 0);
         assert_eq!(inner.depth, 1);
         assert_ne!(color(outer.depth), color(inner.depth));
-        let g = guides(&brackets);
-        assert!(g.iter().any(|g| g.open_line == 0 && g.close_line == 4 && g.col == outer.col));
-        assert!(g.iter().any(|g| g.open_line == 1 && g.close_line == 3));
+        let g = guides(&brackets, &src);
+        assert!(g.iter().any(|g| g.open_line == 0 && g.close_line == 4 && g.col == 0));
+        assert!(g.iter().any(|g| g.open_line == 1 && g.close_line == 3 && g.col == 4));
+        assert_ne!(outer.col, 0);
+    }
+
+    #[test]
+    fn guide_column_follows_opening_indent_and_skips_shallower_lines() {
+        let src = lines("struct RepoView: View {\n    var body: some View {\n        Text(\"Hi\")\n    }\n}\nfn loose() {\n}\n");
+        let brackets = pair_brackets(&src);
+        let guides = guides(&brackets, &src);
+        let outer = guides.iter().find(|g| g.open_line == 0 && g.close_line == 4).unwrap();
+        let inner = guides.iter().find(|g| g.open_line == 1 && g.close_line == 3).unwrap();
+        assert_eq!(outer.col, 0);
+        assert_eq!(inner.col, 4);
+        assert!(crate::diff_editor::indent::guide_shows("        Text(\"Hi\")", inner.col, 0));
+        assert!(crate::diff_editor::indent::guide_shows("    }", inner.col, 0));
+        assert!(!crate::diff_editor::indent::guide_shows("}", inner.col, 0));
+        assert!(crate::diff_editor::indent::guide_shows("", inner.col, 4));
+        assert!(!crate::diff_editor::indent::guide_shows("", inner.col, 0));
+        assert_eq!(crate::diff_editor::indent::leading_columns("    var body: some View {"), 4);
+        assert_eq!(crate::diff_editor::indent::leading_columns("\tbody"), 4);
     }
 
     #[test]
