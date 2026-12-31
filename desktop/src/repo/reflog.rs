@@ -2,7 +2,7 @@
 //! selection driving the inspector, and a right-click action menu.
 use super::*;
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::Selectable;
 use menus::{act, copy_item, with_menu};
 
@@ -247,7 +247,7 @@ impl MenuModel {
                 let jump = id.clone();
                 menu = menu.item(act(repo.clone(), "Show in Graph", move |s, w, cx| s.inspect(jump.clone(), false, w, cx)));
             } else {
-                menu = menu.item(PopupMenuItem::new("Show in Graph").disabled(true));
+                menu = menu.item(menus::menu_item("Show in Graph", None, true, |_, _, _| {}));
             }
             if let Some(head) = self.data.as_ref().and_then(|d| d.status.head_id.clone()) && head != id {
                 let from = id.clone();

@@ -33,11 +33,11 @@ pub(crate) fn menu_item(
             .items_center()
             .justify_between()
             .gap_4()
-            .when(disabled, |s| s.opacity(0.4))
+            .when(disabled, |s| s.text_color(rgb(DISABLED())))
             .when(!disabled, |s| s.cursor_pointer())
             .child(rendered.clone());
         if let Some(shortcut) = shortcut {
-            item = item.child(div().text_xs().text_color(rgb(DIM())).child(shortcut));
+            item = item.child(div().text_xs().text_color(rgb(if disabled { DISABLED() } else { DIM() })).child(shortcut));
         }
         if !disabled {
             item = item.on_mouse_down(MouseButton::Left, move |_, window, cx| {

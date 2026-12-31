@@ -136,8 +136,8 @@ pub fn icon_button_enabled<T: 'static>(
 ) -> Stateful<Div> {
     let tip = tip.into();
     let btn = div().id(id).flex().items_center().justify_center().flex_none().size(px(26.)).rounded_md()
-        .text_color(rgb(DIM()))
-        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { MUTED() })))
+        .text_color(rgb(if enabled { DIM() } else { DISABLED() }))
+        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { DISABLED() })))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
     if enabled {
         btn.cursor_pointer()
@@ -148,7 +148,7 @@ pub fn icon_button_enabled<T: 'static>(
                 cx.notify();
             }))
     } else {
-        btn.opacity(0.38).cursor_default()
+        btn.cursor_default()
     }
 }
 
@@ -156,17 +156,31 @@ pub fn icon_button_sm<T: 'static>(
     cx: &Context<T>, id: impl Into<ElementId>, path: impl Into<SharedString>, tip: impl Into<SharedString>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
+    icon_button_sm_enabled(cx, id, path, tip, true, click)
+}
+
+pub fn icon_button_sm_enabled<T: 'static>(
+    cx: &Context<T>, id: impl Into<ElementId>, path: impl Into<SharedString>, tip: impl Into<SharedString>,
+    enabled: bool,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
     let tip = tip.into();
-    div().id(id).flex().items_center().justify_center().flex_none().size(px(20.)).rounded_sm()
-        .cursor_pointer().text_color(rgb(DIM()))
-        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
-        .child(svg().path(path.into()).size(px(12.)).text_color(rgb(DIM())))
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-        .on_click(cx.listener(move |this, _, w, cx| {
-            cx.stop_propagation();
-            click(this, w, cx);
-            cx.notify();
-        }))
+    let color = if enabled { DIM() } else { DISABLED() };
+    let btn = div().id(id).flex().items_center().justify_center().flex_none().size(px(20.)).rounded_sm()
+        .text_color(rgb(color))
+        .child(svg().path(path.into()).size(px(12.)).text_color(rgb(color)))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
+    if enabled {
+        btn.cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(TEXT())))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                click(this, w, cx);
+                cx.notify();
+            }))
+    } else {
+        btn.cursor_default()
+    }
 }
 
 pub fn icon_text_button<T: 'static>(
@@ -184,8 +198,8 @@ pub fn icon_text_button_enabled<T: 'static>(
 ) -> Stateful<Div> {
     let tip = tip.into();
     let btn = row().id(id).flex_none().h(px(26.)).px_2().gap_1p5().rounded_md()
-        .text_sm().whitespace_nowrap().text_color(rgb(if enabled { TEXT() } else { MUTED() }))
-        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { MUTED() })).flex_none())
+        .text_sm().whitespace_nowrap().text_color(rgb(if enabled { TEXT() } else { DISABLED() }))
+        .child(svg().path(path.into()).size(px(14.)).text_color(rgb(if enabled { DIM() } else { DISABLED() })).flex_none())
         .child(title.into())
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
     if enabled {
@@ -197,7 +211,7 @@ pub fn icon_text_button_enabled<T: 'static>(
                 cx.notify();
             }))
     } else {
-        btn.opacity(0.38).cursor_default()
+        btn.cursor_default()
     }
 }
 
@@ -246,6 +260,12 @@ pub fn mode_button<T: 'static>(
 pub fn toolbar_chevron(id: impl Into<ElementId>) -> gpui_component::button::Button {
     use gpui_component::button::{Button, ButtonVariants};
     Button::new(id).icon(gpui_component::IconName::ChevronDown).ghost().compact()
+}
+
+pub fn toolbar_chevron_disabled<T: 'static>(
+    cx: &Context<T>, id: impl Into<ElementId>, tip: impl Into<SharedString>,
+) -> Stateful<Div> {
+    icon_button_enabled(cx, id, "icons/chevron-down.svg", tip, false, |_, _, _| {})
 }
 
 pub fn ghost_button<T: 'static>(

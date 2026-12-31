@@ -165,36 +165,43 @@ impl Repo {
         let redo_tip = redo_label.as_ref().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".into());
         let pull_label = if behind > 0 { format!("Pull {behind}") } else { "Pull".into() };
         let push_label = if ahead > 0 { format!("Push {ahead}") } else { "Push".into() };
-        let pull_btn = icon_text_button(cx, "tb-pull", "icons/arrow-down-circle.svg", pull_label, "Pull", |s, w, cx| {
+        let dim = self.file_view_open();
+        let live = !dim;
+        let pull_btn = icon_text_button_enabled(cx, "tb-pull", "icons/arrow-down-circle.svg", pull_label, "Pull", live, |s, w, cx| {
             if !s.file_view_open() { s.run("Pull", Git::Pull { mode: "merge".into() }, w, cx); }
         });
-        let push_btn = icon_text_button(cx, "tb-push", "icons/arrow-up-circle.svg", push_label, "Push", |s, w, cx| {
+        let push_btn = icon_text_button_enabled(cx, "tb-push", "icons/arrow-up-circle.svg", push_label, "Push", live, |s, w, cx| {
             if !s.file_view_open() { s.run("Push", Git::Push { force: false, skip_lease: false }, w, cx); }
         });
-        let pull_chevron = {
+        let pull_chevron = if live {
             let entity = cx.entity();
             toolbar_chevron("tb-pull-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
                 let repo = entity.clone();
                 entity.read(cx).pull_menu(menu, repo)
-            })
+            }).into_any_element()
+        } else {
+            toolbar_chevron_disabled(cx, "tb-pull-menu", "Pull options").into_any_element()
         };
-        let push_chevron = {
+        let push_chevron = if live {
             let entity = cx.entity();
             toolbar_chevron("tb-push-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
                 let repo = entity.clone();
                 entity.read(cx).push_menu(menu, repo)
-            })
+            }).into_any_element()
+        } else {
+            toolbar_chevron_disabled(cx, "tb-push-menu", "Push options").into_any_element()
         };
-        let stash_chevron = {
+        let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
+        let can_stash = dirty || can_pop;
+        let stash_chevron = if live && can_stash {
             let entity = cx.entity();
             toolbar_chevron("tb-stash-menu").dropdown_menu_with_anchor(gpui::Corner::TopLeft, move |menu, _, cx| {
                 let repo = entity.clone();
                 entity.read(cx).stash_bar_menu(menu, repo)
-            })
+            }).into_any_element()
+        } else {
+            toolbar_chevron_disabled(cx, "tb-stash-menu", "Stash options").into_any_element()
         };
-        let dim = self.file_view_open();
-        let can_pop = self.data.as_ref().is_some_and(|d| !d.refs.stashes.is_empty());
-        let can_stash = dirty || can_pop;
         let noun = self.forge_noun();
         let can_pr = self.forge.as_ref().and_then(|f| f.authenticated) == Some(true) && status.and_then(|s| s.branch.as_ref()).is_some();
         let pr_tip = if can_pr {
@@ -202,10 +209,10 @@ impl Repo {
         } else {
             format!("Sign in with {} auth login to create {}s", self.forge.as_ref().and_then(|f| f.cli.clone()).unwrap_or_else(|| "gh".into()), noun.to_lowercase())
         };
-        let mut actions = row().flex_none().gap_2().items_center().when(dim, |s| s.opacity(0.45))
-            .child(icon_text_button_enabled(cx, "tb-undo", "icons/undo.svg", "Undo", undo_tip, can_undo, |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }))
-            .child(icon_text_button_enabled(cx, "tb-redo", "icons/redo.svg", "Redo", redo_tip, can_redo, |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }))
-            .child(icon_text_button(cx, "tb-fetch", "icons/refresh-cw.svg", "Fetch", "Fetch all remotes", |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
+        let mut actions = row().flex_none().gap_2().items_center()
+            .child(icon_text_button_enabled(cx, "tb-undo", "icons/undo.svg", "Undo", undo_tip, can_undo && live, |s, w, cx| { if !s.file_view_open() { s.undo(false, w, cx); } }))
+            .child(icon_text_button_enabled(cx, "tb-redo", "icons/redo.svg", "Redo", redo_tip, can_redo && live, |s, w, cx| { if !s.file_view_open() { s.undo(true, w, cx); } }))
+            .child(icon_text_button_enabled(cx, "tb-fetch", "icons/refresh-cw.svg", "Fetch", "Fetch all remotes", live, |s, w, cx| { if !s.file_view_open() { s.run("Fetch", Git::Fetch { remote: None, prune: crate::prefs::prune() }, w, cx); } }))
             .child(row().gap_0().child(pull_btn).child(pull_chevron))
             .child(row().gap_0().child(push_btn).child(push_chevron));
         if let Some(reason) = self.push_rejected.clone() {
@@ -229,13 +236,13 @@ impl Repo {
             actions = actions.child(force);
         }
         actions = actions
-            .child(icon_text_button(cx, "tb-branch", "icons/git-branch.svg", "Branch", "Create a branch at HEAD", |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
+            .child(icon_text_button_enabled(cx, "tb-branch", "icons/git-branch.svg", "Branch", "Create a branch at HEAD", live, |s, w, cx| { if !s.file_view_open() { s.new_branch("HEAD", w, cx); } }))
             .child(row().gap_0()
-                .child(icon_text_button_enabled(cx, "tb-stash", "icons/tray-down.svg", "Stash", "Stash all changes", can_stash, |s, w, cx| {
+                .child(icon_text_button_enabled(cx, "tb-stash", "icons/tray-down.svg", "Stash", "Stash all changes", can_stash && live, |s, w, cx| {
                     if !s.file_view_open() { s.run("Stash", Git::StashSave { message: String::new(), untracked: true }, w, cx); }
                 }))
                 .child(stash_chevron))
-            .child(icon_text_button_enabled(cx, "tb-pop", "icons/tray-up.svg", "Pop", "Pop the latest stash", can_pop, |s, w, cx| {
+            .child(icon_text_button_enabled(cx, "tb-pop", "icons/tray-up.svg", "Pop", "Pop the latest stash", can_pop && live, |s, w, cx| {
                 if s.file_view_open() { return; }
                 if s.data.as_ref().is_some_and(|d| d.refs.stashes.is_empty()) {
                     s.show_toast("No stashes", w, cx);
@@ -244,7 +251,7 @@ impl Repo {
                 }
             }));
         if self.forge.as_ref().and_then(|f| f.provider.as_ref()).is_some() {
-            actions = actions.child(icon_text_button_enabled(cx, "tb-pr", "icons/git-pull-request.svg", noun, pr_tip, can_pr, |s, w, cx| {
+            actions = actions.child(icon_text_button_enabled(cx, "tb-pr", "icons/git-pull-request.svg", noun, pr_tip, can_pr && live, |s, w, cx| {
                 if !s.file_view_open() { s.create_pr_form(w, cx); }
             }));
         }
@@ -1044,9 +1051,8 @@ impl Repo {
         let item = |id: &'static str, title: &'static str, checked: bool, enabled: bool, click: fn(&mut Repo)| {
             row().id(id).h(px(24.)).px_2().gap_2().items_center()
                 .when(enabled, |s| s.cursor_pointer().hover(|s| s.bg(rgb(HOVER()))))
-                .when(!enabled, |s| s.opacity(0.55))
-                .child(label(if checked { "✓" } else { " " }, ACCENT()).w(px(12.)).text_xs())
-                .child(label(title, TEXT()).text_xs())
+                .child(label(if checked { "✓" } else { " " }, if enabled { ACCENT() } else { DISABLED() }).w(px(12.)).text_xs())
+                .child(label(title, if enabled { TEXT() } else { DISABLED() }).text_xs())
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if enabled { click(s); }
                     columns::save(&s.layout);
@@ -1320,7 +1326,7 @@ impl Repo {
             if can_create {
                 header = header.child(icon_button_sm(cx, "pr-create", "icons/plus.svg", format!("Create {noun}"), |s, w, cx| s.create_pr_form(w, cx)));
             } else {
-                header = header.child(icon_button_sm(cx, "pr-create", "icons/plus.svg", format!("Create {noun}"), |_, _, _| {}).opacity(0.38));
+                header = header.child(icon_button_sm_enabled(cx, "pr-create", "icons/plus.svg", format!("Create {noun}"), false, |_, _, _| {}));
             }
         }
         header
