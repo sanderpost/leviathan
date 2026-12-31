@@ -85,14 +85,25 @@ final class CodeTextView: NSTextView {
             line.kind == .code ? (i, line.text.replacingOccurrences(of: "\t", with: "    ")) : nil
         }
         let brackets = CodeDecor.pairBrackets(codeLines.map(\.1))
-        let guides = CodeDecor.guides(brackets)
+        let guides = CodeDecor.guides(brackets, lines: codeLines.map(\.1))
         var codeIndex = Array(repeating: -1, count: document.lines.count)
         for (n, pair) in codeLines.enumerated() { codeIndex[pair.0] = n }
+        var blankCarry = Array(repeating: 0, count: document.lines.count)
+        var carriedColumns = 0
+        for (i, line) in document.lines.enumerated() {
+            blankCarry[i] = carriedColumns
+            if line.kind == .code, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                carriedColumns = CodeDecor.leadingColumns(line.text)
+            }
+        }
+        var fillerRows: [NSRect] = []
         forEachLine(in: rect) { i, r in
             let line = document.lines[i]
             let full = NSRect(x: rect.minX, y: r.minY, width: rect.width, height: r.height)
             if line.kind == .filler {
-                CodeDecor.drawHatch(in: full)
+                let hatch = NSRect(x: 0, y: r.minY, width: bounds.width, height: r.height)
+                CodeDecor.drawHatch(in: hatch)
+                fillerRows.append(hatch)
                 return
             } else if let bg = line.background {
                 bg.setFill(); full.fill(using: .sourceOver)
@@ -113,16 +124,23 @@ final class CodeTextView: NSTextView {
                 path.stroke()
             }
             let n = codeIndex[i]
+            let shown = line.text.replacingOccurrences(of: "\t", with: "    ")
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: r).addClip()
             for guide in guides where n > guide.openLine && n <= guide.closeLine {
+                guard CodeDecor.guideShows(on: shown, column: guide.col, blankCarry: blankCarry[i]) else { continue }
                 CodeDecor.color(guide.depth).setStroke()
-                let x = originX + (CGFloat(guide.col) + 0.5) * advance
+                let x = originX + CGFloat(guide.col) * advance
                 let path = NSBezierPath()
                 path.move(to: NSPoint(x: x, y: r.minY))
                 path.line(to: NSPoint(x: x, y: r.maxY))
                 path.lineWidth = 1
                 path.stroke()
             }
+            NSGraphicsContext.restoreGraphicsState()
         }
+        // Cover any guide stroke that landed on a filler row.
+        for row in fillerRows { CodeDecor.drawHatch(in: row) }
     }
 
     /// Copy only the code: drop hunk headers and filler lines from the selection.

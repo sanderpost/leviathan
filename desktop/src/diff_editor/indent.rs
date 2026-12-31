@@ -18,6 +18,29 @@ pub fn expand_tabs(text: &str) -> String {
     out
 }
 
+/// Leading whitespace width in columns. Tabs advance to the next tab stop.
+pub fn leading_columns(line: &str) -> usize {
+    let mut cols = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => cols += 1,
+            '\t' => cols += TAB - (cols % TAB),
+            _ => break,
+        }
+    }
+    cols
+}
+
+/// A bracket guide is drawn on a line only when that line is indented at least as far.
+/// Blank lines keep `blank_carry` so an empty line does not break the guide.
+pub fn guide_shows(line: &str, column: usize, blank_carry: usize) -> bool {
+    if line.trim().is_empty() {
+        blank_carry >= column
+    } else {
+        leading_columns(line) >= column
+    }
+}
+
 /// Number of indent levels before the first non-whitespace character.
 pub fn indent_levels(line: &str) -> usize {
     let mut cols = 0;
