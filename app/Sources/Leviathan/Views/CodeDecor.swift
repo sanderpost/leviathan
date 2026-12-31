@@ -97,6 +97,8 @@ enum CodeDecor {
     }
 
     static func drawHatch(in rect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        rect.fill()
         NSColor.labelColor.withAlphaComponent(0.04).setFill()
         rect.fill()
         NSColor.labelColor.withAlphaComponent(0.16).setStroke()
