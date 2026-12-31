@@ -160,6 +160,7 @@ struct Tokens {
     text: u32,
     dim: u32,
     muted: u32,
+    disabled: u32,
     accent: u32,
     accent_dim: u32,
     added: u32,
@@ -175,7 +176,7 @@ struct Tokens {
 
 const DARK: Tokens = Tokens {
     surface: 0x18181a, panel: 0x121212, line: 0x2a2a2c, hover: 0x242426, active: 0x2a2438,
-    text: 0xf4f4f5, dim: 0xa1a1aa, muted: 0x71717a, accent: 0xc4b5fd, accent_dim: 0x6d28d9,
+    text: 0xf4f4f5, dim: 0xa1a1aa, muted: 0x71717a, disabled: 0x909098, accent: 0xc4b5fd, accent_dim: 0x6d28d9,
     added: 0x4dbf66, removed: 0xe65454, modified: 0xf2a633, renamed: 0x5999f2,
     added_bg: 0x1a2e22, removed_bg: 0x2e1a1a, hunk_bg: 0x221e2e, node_ink: 0x18181a,
     lanes: [0x1cbcdb, 0xed549e, 0xfaba29, 0x59cc6b, 0x9e73f5, 0xfa853d, 0x4d85fa, 0xeb4d4d],
@@ -183,7 +184,7 @@ const DARK: Tokens = Tokens {
 
 const DARK_HC: Tokens = Tokens {
     surface: 0x000000, panel: 0x27272a, line: 0x6b6b70, hover: 0x3f3f46, active: 0x3b3358,
-    text: 0xffffff, dim: 0xe4e4e7, muted: 0xd4d4d8, accent: 0xd8ccff, accent_dim: 0x7c3aed,
+    text: 0xffffff, dim: 0xe4e4e7, muted: 0xd4d4d8, disabled: 0xa8a8b0, accent: 0xd8ccff, accent_dim: 0x7c3aed,
     added: 0x3ee06a, removed: 0xff5a5a, modified: 0xffc14d, renamed: 0x6eb0ff,
     added_bg: 0x0d3b1c, removed_bg: 0x3b0d0d, hunk_bg: 0x2a2440, node_ink: 0x000000,
     lanes: [0x00d9ff, 0xff47ad, 0xffcc0d, 0x40e661, 0xb880ff, 0xff8f24, 0x4799ff, 0xff4d4d],
@@ -191,7 +192,7 @@ const DARK_HC: Tokens = Tokens {
 
 const LIGHT: Tokens = Tokens {
     surface: 0xffffff, panel: 0xf7f7f8, line: 0xe4e4e7, hover: 0xeeeef0, active: 0xefeafc,
-    text: 0x18181b, dim: 0x52525b, muted: 0x71717a, accent: 0x6d28d9, accent_dim: 0x5b21b6,
+    text: 0x18181b, dim: 0x52525b, muted: 0x71717a, disabled: 0x6a6a72, accent: 0x6d28d9, accent_dim: 0x5b21b6,
     added: 0x15803d, removed: 0xdc2626, modified: 0xd97706, renamed: 0x2563eb,
     added_bg: 0xe8f6ec, removed_bg: 0xfdecec, hunk_bg: 0xf3eefe, node_ink: 0xffffff,
     lanes: [0x1cbcdb, 0xed549e, 0xfaba29, 0x59cc6b, 0x9e73f5, 0xfa853d, 0x4d85fa, 0xeb4d4d],
@@ -199,7 +200,7 @@ const LIGHT: Tokens = Tokens {
 
 const LIGHT_HC: Tokens = Tokens {
     surface: 0xffffff, panel: 0xe4e4e7, line: 0x3f3f46, hover: 0xd4d4d8, active: 0xddd6fe,
-    text: 0x09090b, dim: 0x27272a, muted: 0x3f3f46, accent: 0x5b21b6, accent_dim: 0x4c1d95,
+    text: 0x09090b, dim: 0x27272a, muted: 0x3f3f46, disabled: 0x4a4a52, accent: 0x5b21b6, accent_dim: 0x4c1d95,
     added: 0x166534, removed: 0xb91c1c, modified: 0xb45309, renamed: 0x1d4ed8,
     added_bg: 0xdcfce7, removed_bg: 0xfee2e2, hunk_bg: 0xede9fe, node_ink: 0xffffff,
     lanes: [0x00d9ff, 0xff47ad, 0xffcc0d, 0x40e661, 0xb880ff, 0xff8f24, 0x4799ff, 0xff4d4d],
@@ -265,6 +266,8 @@ pub fn ACTIVE() -> u32 { tokens().active }
 pub fn TEXT() -> u32 { tokens().text }
 pub fn DIM() -> u32 { tokens().dim }
 pub fn MUTED() -> u32 { tokens().muted }
+/// Disabled control text and icons. Readable against chrome, distinct from enabled TEXT/DIM.
+pub fn DISABLED() -> u32 { tokens().disabled }
 pub fn ACCENT() -> u32 { tokens().accent }
 pub fn ACCENT_DIM() -> u32 { tokens().accent_dim }
 pub fn ADDED() -> u32 { tokens().added }
@@ -408,6 +411,11 @@ mod tests {
             assert!(contrast_ratio(TEXT(), wip) >= 4.5, "{kind:?} WIP label on selection");
             assert!(contrast_ratio(TEXT(), HOVER()) >= 4.5, "{kind:?} text on hover");
             assert!(contrast_ratio(DIM(), HOVER()) >= 3.0, "{kind:?} secondary text on hover");
+            assert!(contrast_ratio(DISABLED(), SURFACE()) >= 3.0, "{kind:?} disabled text on surface");
+            assert!(contrast_ratio(DISABLED(), PANEL()) >= 3.0, "{kind:?} disabled text on panel");
+            assert!(contrast_ratio(DISABLED(), HOVER()) >= 3.0, "{kind:?} disabled text on hover");
+            assert_ne!(DISABLED(), TEXT(), "{kind:?} disabled matches enabled text");
+            assert_ne!(DISABLED(), DIM(), "{kind:?} disabled matches secondary text");
         }
         set_theme(ThemeKind::Dark);
     }

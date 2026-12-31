@@ -599,10 +599,10 @@ impl Repo {
             .child(row().gap_2()
                 .child(button(cx, commit_label, move |s, w, cx| { if can { s.commit(false, w, cx); } })
                     .bg(rgb(if can { mix(SURFACE(), ADDED(), 0.55) } else { HOVER() })).flex_1()
-                    .when(!can, |s| s.opacity(0.55)))
-                .child(icon_button(cx, "commit-push", gpui_component::IconName::ArrowUp.path(), "Commit & Push (⇧⌘↩)", move |s, w, cx| {
+                    .when(!can, |s| s.text_color(rgb(DISABLED())).cursor_default()))
+                .child(icon_button_enabled(cx, "commit-push", gpui_component::IconName::ArrowUp.path(), "Commit & Push (⇧⌘↩)", can && state.branch.is_some(), move |s, w, cx| {
                     if can && s.data.as_ref().and_then(|d| d.status.branch.as_ref()).is_some() { s.commit(true, w, cx); }
-                }).when(!can || state.branch.is_none(), |s| s.opacity(0.45))))
+                })))
     }
 
     fn status_mark(status: &str) -> (u32, &'static str) {

@@ -872,7 +872,7 @@ impl Render for Repo {
                     .child(button(cx, "Continue", |s, w, cx| {
                         if s.data.as_ref().is_some_and(|d| !d.status.conflicted.is_empty()) { return; }
                         s.run("Continue", Git::OpContinue { delete_orig: crate::prefs::delete_orig() }, w, cx);
-                    }).when(conflicts > 0, |s| s.opacity(0.45))));
+                    }).when(conflicts > 0, |s| s.text_color(rgb(DISABLED())).cursor_default())));
             }
             let mut body = div().flex().flex_1().min_h_0();
             if self.sidebar { body = body.child(self.sidebar(cx)); }
