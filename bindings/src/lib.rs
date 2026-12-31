@@ -1,6 +1,6 @@
 //! Swift adapter. The desktop client depends only on leviathan-core.
 use leviathan_core as engine;
-use engine::{conflict, diff, extras, forge, graph, insight, ops, rebase, reflog, refs, status, upstream, worktree};
+use engine::{conflict, diff, extras, forge, graph, graph_layout, insight, ops, rebase, reflog, refs, status, upstream, worktree};
 use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
@@ -23,6 +23,83 @@ use records::*;
 #[uniffi::export]
 fn read_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
+}
+
+#[derive(uniffi::Enum)]
+pub enum GraphHeaderMode {
+    Label,
+    Icon,
+}
+
+impl From<graph_layout::HeaderMode> for GraphHeaderMode {
+    fn from(mode: graph_layout::HeaderMode) -> Self {
+        match mode {
+            graph_layout::HeaderMode::Label => Self::Label,
+            graph_layout::HeaderMode::Icon => Self::Icon,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct GraphColumnCollapseInput {
+    pub available: f32,
+    pub gear: f32,
+    pub refs: f32,
+    pub graph: f32,
+    pub author: f32,
+    pub message: f32,
+    pub date: f32,
+    pub sha: f32,
+    pub show_refs: bool,
+    pub show_graph: bool,
+    pub show_author: bool,
+    pub show_date: bool,
+    pub show_sha: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct GraphColumnCollapse {
+    pub refs: f32,
+    pub graph: f32,
+    pub author: f32,
+    pub message: f32,
+    pub date: f32,
+    pub sha: f32,
+    pub date_compact: bool,
+    pub author_header: GraphHeaderMode,
+    pub message_header: GraphHeaderMode,
+    pub date_header: GraphHeaderMode,
+}
+
+#[uniffi::export]
+fn collapse_graph_columns(input: GraphColumnCollapseInput) -> GraphColumnCollapse {
+    let out = graph_layout::collapse_graph_columns(graph_layout::GraphColumnCollapseInput {
+        available: input.available,
+        gear: input.gear,
+        refs: input.refs,
+        graph: input.graph,
+        author: input.author,
+        message: input.message,
+        date: input.date,
+        sha: input.sha,
+        show_refs: input.show_refs,
+        show_graph: input.show_graph,
+        show_author: input.show_author,
+        show_date: input.show_date,
+        show_sha: input.show_sha,
+    });
+    GraphColumnCollapse {
+        refs: out.refs,
+        graph: out.graph,
+        author: out.author,
+        message: out.message,
+        date: out.date,
+        sha: out.sha,
+        date_compact: out.date_compact,
+        author_header: out.author_header.into(),
+        message_header: out.message_header.into(),
+        date_header: out.date_header.into(),
+    }
 }
 
 #[uniffi::export]

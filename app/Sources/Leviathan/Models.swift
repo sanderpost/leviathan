@@ -71,6 +71,14 @@ enum Fmt {
         return relative.localizedString(for: min(d, Date()), relativeTo: Date())
     }
     static func date(_ t: Int64) -> String { absolute.string(from: Date(timeIntervalSince1970: TimeInterval(t))) }
+    static let monthDay: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return f
+    }()
+    static func shortDay(_ t: Int64) -> String {
+        monthDay.string(from: Date(timeIntervalSince1970: TimeInterval(t)))
+    }
     static func initials(_ name: String) -> String {
         let parts = name.split(separator: " ").prefix(2)
         let s = parts.compactMap { $0.first.map(String.init) }.joined()

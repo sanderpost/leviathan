@@ -105,6 +105,42 @@ impl GraphLayout {
         })
     }
 
+    pub fn collapse(&self, available: f32, auto_graph: f32, show_graph: bool) -> leviathan_core::graph_layout::GraphColumnCollapse {
+        leviathan_core::graph_layout::collapse_graph_columns(leviathan_core::graph_layout::GraphColumnCollapseInput {
+            available,
+            gear: leviathan_core::graph_layout::DEFAULT_GEAR_WIDTH,
+            refs: self.refs,
+            graph: if self.graph > 0. { self.graph } else { auto_graph },
+            author: self.author,
+            message: self.message,
+            date: self.date,
+            sha: self.sha,
+            show_refs: self.show_refs,
+            show_graph,
+            show_author: self.show_author,
+            show_date: self.show_date,
+            show_sha: self.show_sha,
+        })
+    }
+
+    /// Preferred layout with collapsed display widths applied. User-resized
+    /// values stay in `self`; this copy is for painting only.
+    pub fn display(&self, available: f32, auto_graph: f32, show_graph: bool) -> Self {
+        let collapsed = self.collapse(available, auto_graph, show_graph);
+        let mut layout = self.clone();
+        layout.refs = collapsed.refs;
+        if layout.graph > 0. || collapsed.graph > 0. {
+            layout.graph = collapsed.graph;
+        }
+        layout.author = collapsed.author;
+        layout.date = collapsed.date;
+        layout.sha = collapsed.sha;
+        if available > 0. {
+            layout.message = collapsed.message;
+        }
+        layout
+    }
+
     pub fn set_width(&mut self, col: GraphCol, width: f32) {
         let (min, max) = match col {
             GraphCol::Refs => (80., 420.),
@@ -285,6 +321,23 @@ mod tests {
         assert!(start > layout.refs);
         let lane1 = selection_start_x(&layout, 1, false, auto, 320.);
         assert_eq!(lane1, layout.refs + super::lane_center(1, false));
+    }
+
+    #[test]
+    fn display_layout_uses_collapsed_widths_without_mutating_preferred() {
+        let mut layout = GraphLayout::default();
+        layout.show_date = true;
+        layout.author = 200.;
+        let preferred_author = layout.author;
+        let display = layout.display(520., 68., true);
+        assert_eq!(layout.author, preferred_author);
+        assert_eq!(display.refs, layout.refs);
+        assert_eq!(display.sha, layout.sha);
+        assert!(display.author <= preferred_author);
+        assert!(display.message > 0.);
+        let wide = layout.display(1100., 68., true);
+        assert_eq!(wide.author, 200.);
+        assert_eq!(wide.date, layout.date);
     }
 
     #[test]
