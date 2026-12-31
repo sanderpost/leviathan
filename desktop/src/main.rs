@@ -26,6 +26,7 @@ fn main() {
     update::start();
     Application::new().with_assets(ui::Assets).run(|cx| {
         gpui_component::init(cx);
+        diff_editor::register_highlight_languages();
         prefs::load();
         workspace::apply_component_theme(cx);
         cx.on_window_closed(|cx| {

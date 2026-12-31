@@ -267,8 +267,8 @@ impl Repo {
         let scroll_x = self.diff_scroll_x;
         let bounds_map = self.diff_code_bounds.clone();
         let side_key = Self::side_key(editor_side);
-        let sel_cols = patch.text_sel.filter(|s| s.side == editor_side)
-            .and_then(|s| paint::selection_on_row(s, model, row_ix));
+        let text_sel = patch.text_sel.filter(|s| s.side == editor_side);
+        let sel_chars = line_ix.and_then(|ix| model.lines.get(ix).map(|line| line.chars().count()));
         let carry = line_ix.map(|ix| paint::carry_indent(model, ix)).unwrap_or(0);
         let guides = model.guides.clone();
         let line_for_paint = text.clone();
@@ -276,8 +276,12 @@ impl Repo {
             bounds_map.borrow_mut().insert((row_ix, side_key), bounds);
         }, move |bounds, _, window, _| {
             paint::paint_guides(window, bounds, &line_for_paint, carry, line_ix.unwrap_or(0), &guides, scroll_x);
-            if let Some((from, to)) = sel_cols {
-                paint::paint_selection(window, bounds, from, to, scroll_x);
+            if let (Some(sel), Some(chars)) = (text_sel, sel_chars) {
+                if let Some((x, width)) = paint::selection_on_row(
+                    sel, row_ix, chars, f32::from(bounds.size.width), scroll_x,
+                ) {
+                    paint::paint_selection(window, bounds, x, width);
+                }
             }
         }).absolute().size_full();
         let code = if highlights.is_empty() {

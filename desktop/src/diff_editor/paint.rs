@@ -63,15 +63,16 @@ pub fn paint_guides(
     }
 }
 
-pub fn paint_selection(window: &mut Window, bounds: Bounds<Pixels>, from: usize, to: usize, scroll_x: f32) {
-    if to <= from {
+pub fn paint_selection(window: &mut Window, bounds: Bounds<Pixels>, x: f32, width: f32) {
+    if width <= 0. {
         return;
     }
-    let x = bounds.origin.x + px(from as f32 * CHAR_W - scroll_x);
-    let w = px((to - from) as f32 * CHAR_W);
     window.paint_quad(fill(
-        Bounds { origin: point(x, bounds.origin.y), size: size(w, bounds.size.height) },
-        rgba((ACCENT() << 8) | 0x55),
+        Bounds {
+            origin: point(bounds.origin.x + px(x), bounds.origin.y),
+            size: size(px(width), bounds.size.height),
+        },
+        rgb(TEXT_SELECTION()),
     ));
 }
 
@@ -109,10 +110,14 @@ pub fn carry_indent(model: &SideModel, line_ix: usize) -> usize {
     carry
 }
 
-pub fn selection_on_row(sel: TextSelection, model: &SideModel, row: usize) -> Option<(usize, usize)> {
-    let line_ix = model.line_index_for_row(row)?;
-    let chars = model.lines.get(line_ix)?.chars().count();
-    sel.cols_on_row(row, chars)
+pub fn selection_on_row(
+    sel: TextSelection,
+    row: usize,
+    chars: usize,
+    viewport_width: f32,
+    scroll_x: f32,
+) -> Option<(f32, f32)> {
+    sel.paint_rect(row, chars, viewport_width, scroll_x, CHAR_W)
 }
 
 fn char_byte_range(text: &str, col: usize) -> Option<std::ops::Range<usize>> {

@@ -58,6 +58,10 @@ struct GraphLayout {
     let shaWidth: CGFloat
     let showGraph: Bool
     let metrics: GraphMetrics
+    var dateCompact = false
+    var authorHeaderIcon = false
+    var messageHeaderIcon = false
+    var dateHeaderIcon = false
 
     var refsImmediatelyBeforeGraph: Bool {
         guard let r = columns.firstIndex(of: .refs), let g = columns.firstIndex(of: .graph) else { return false }
@@ -223,6 +227,7 @@ struct GraphView: View {
     @AppStorage("graphCol.date.show") private var showDate = true
     @AppStorage("graphCol.sha.show") private var showSha = true
     @AppStorage("graphCol.compact") private var compactGraph = false
+    @State private var tableWidth: CGFloat = 0
 
     private var columnOrder: [GraphColumnID] {
         let parsed = columnOrderRaw.split(separator: ",").compactMap { GraphColumnID(rawValue: String($0)) }
@@ -292,15 +297,32 @@ struct GraphView: View {
         let autoGraphWidth = max(compactGraph ? 48 : 68, CGFloat(lanes) * metrics.laneWidth + metrics.graphInset * 2)
         let effectiveGraphWidth = customGraphWidth > 0 ? CGFloat(customGraphWidth) : autoGraphWidth
         let visible = columnOrder.filter { isVisible($0, showGraph: showGraph) }
+        let collapsed = GraphColumnLayout.collapse(
+            available: tableWidth,
+            refs: CGFloat(refsWidth),
+            graph: effectiveGraphWidth,
+            author: CGFloat(authorWidth),
+            date: CGFloat(dateWidth),
+            sha: CGFloat(shaWidth),
+            showRefs: showRefs,
+            showGraph: showGraph,
+            showAuthor: showAuthor,
+            showDate: showDate,
+            showSha: showSha
+        )
         let layout = GraphLayout(
             columns: visible,
-            refsWidth: CGFloat(refsWidth),
-            graphWidth: effectiveGraphWidth,
-            authorWidth: CGFloat(authorWidth),
-            dateWidth: CGFloat(dateWidth),
-            shaWidth: CGFloat(shaWidth),
+            refsWidth: CGFloat(collapsed.refs),
+            graphWidth: CGFloat(collapsed.graph),
+            authorWidth: CGFloat(collapsed.author),
+            dateWidth: CGFloat(collapsed.date),
+            shaWidth: CGFloat(collapsed.sha),
             showGraph: showGraph,
-            metrics: metrics
+            metrics: metrics,
+            dateCompact: collapsed.dateCompact,
+            authorHeaderIcon: collapsed.authorHeader.isIcon,
+            messageHeaderIcon: collapsed.messageHeader.isIcon,
+            dateHeaderIcon: collapsed.dateHeader.isIcon
         )
 
         VStack(spacing: 0) {
@@ -372,6 +394,15 @@ struct GraphView: View {
             .onKeyPress(.downArrow) { store.moveSelection(1); return .handled }
         }
         .background(colors.surface)
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(key: GraphTableWidthKey.self, value: geo.size.width)
+            }
+        }
+        .onPreferenceChange(GraphTableWidthKey.self) { tableWidth = $0 }
+        .animation(.easeInOut(duration: 0.16), value: layout.dateCompact)
+        .animation(.easeInOut(duration: 0.16), value: layout.authorHeaderIcon)
+        .animation(.easeInOut(duration: 0.16), value: layout.messageHeaderIcon)
     }
 
     private func headerBar(layout: GraphLayout, autoGraphWidth: CGFloat) -> some View {
@@ -382,6 +413,9 @@ struct GraphView: View {
                 GraphHeaderCell(
                     col: col,
                     width: layout.width(for: col),
+                    iconHeader: (col == .author && layout.authorHeaderIcon)
+                        || (col == .message && layout.messageHeaderIcon)
+                        || (col == .date && layout.dateHeaderIcon),
                     resizeEdge: afterMessage ? .leading : .trailing,
                     resize: widthBinding(for: col, autoGraphWidth: autoGraphWidth),
                     onReorder: { src in moveColumn(src, before: col) }
@@ -423,18 +457,41 @@ struct GraphView: View {
 
 private enum ResizeEdge { case leading, trailing }
 
+private struct GraphTableWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 private struct GraphHeaderCell: View {
     let col: GraphColumnID
     let width: CGFloat?
+    var iconHeader = false
     let resizeEdge: ResizeEdge
     let resize: (binding: Binding<Double>, range: ClosedRange<Double>, reset: (() -> Void)?)?
     let onReorder: (GraphColumnID) -> Void
 
     @State private var dropHover = false
 
+    private var iconName: String {
+        switch col {
+        case .author: "person"
+        case .message: "text.bubble"
+        case .date: "clock"
+        default: "circle"
+        }
+    }
+
     var body: some View {
-        Text(col.title)
-            .lineLimit(1)
+        Group {
+            if iconHeader {
+                Image(systemName: iconName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .help(col.menuTitle)
+            } else {
+                Text(col.title)
+                    .lineLimit(1)
+            }
+        }
             .padding(.horizontal, 8)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
             .frame(width: width, alignment: .leading)
@@ -673,6 +730,7 @@ struct CommitRow: View {
         case .message:
             Text(row.summary)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -681,6 +739,7 @@ struct CommitRow: View {
         case .author:
             Text(row.author)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(width: layout.authorWidth, alignment: .leading)
@@ -689,8 +748,9 @@ struct CommitRow: View {
                 .onTapGesture(perform: onSelect)
                 .contextMenu { rowContextMenu }
         case .date:
-            Text(Fmt.ago(row.time))
+            Text(layout.dateCompact ? Fmt.shortDay(row.time) : Fmt.ago(row.time))
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(width: layout.dateWidth, alignment: .leading)
