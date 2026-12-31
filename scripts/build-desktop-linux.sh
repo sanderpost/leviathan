@@ -32,7 +32,7 @@ docker run --rm --platform "$platform" \
     fi
     export DOTNET_ROOT="$HOME/.dotnet"
     export PATH="$DOTNET_ROOT:$DOTNET_ROOT/tools:$PATH"
-    dotnet tool update -g vpk --version 1.2.161 || dotnet tool install -g vpk --version 1.2.161
+    dotnet tool update -g vpk --version 1.3.39-g8d2844f || dotnet tool install -g vpk --version 1.3.39-g8d2844f
     cargo build --release --locked --manifest-path desktop/Cargo.toml --bin leviathan-desktop
     version="$(sed -n "s/^version = \"\(.*\)\"/\1/p" desktop/Cargo.toml | head -1)"
     bash packaging/linux-packages.sh "$version"
