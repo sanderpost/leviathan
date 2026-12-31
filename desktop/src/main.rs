@@ -8,6 +8,7 @@ mod avatars;
 mod branch_tree;
 mod columns;
 mod diff_editor;
+mod lane_elbow;
 mod merge;
 mod pills;
 mod prefs;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{branch_tree, columns::{self, GraphCol}, pills::{append_detached_worktree_pills, group_pills, row_has_pills}};
 use gpui_component::menu::DropdownMenu;
+use lyon::tessellation::{LineCap, LineJoin};
 use menus::with_menu;
 use tools::Menu;
 
@@ -14,7 +15,7 @@ fn metrics(compact: bool) -> (f32, f32, f32, f32) {
 }
 
 fn elbow_radius(compact: bool) -> f32 {
-    if compact { 3. } else { 4. }
+    crate::lane_elbow::elbow_radius(compact)
 }
 
 fn lane_x(col: usize, compact: bool) -> Pixels {
@@ -28,29 +29,35 @@ fn lane_alpha(color: u32, alpha: f32) -> gpui::Rgba {
     c
 }
 
+fn lane_stroke(width: f32) -> PathBuilder {
+    PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
+        StrokeOptions::default()
+            .with_line_width(width)
+            .with_line_cap(LineCap::Round)
+            .with_line_join(LineJoin::Round),
+    ))
+}
+
 fn elbow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>, vertical_first: bool, radius: f32) {
     path.move_to(from);
-    if (from.x - to.x).abs() < px(0.5) {
+    let Some(geom) = crate::lane_elbow::elbow_geom(
+        f32::from(from.x), f32::from(from.y), f32::from(to.x), f32::from(to.y), vertical_first, radius,
+    ) else {
+        path.line_to(to);
+        return;
+    };
+    if geom.sharp {
+        path.line_to(point(px(geom.corner.0), px(geom.corner.1)));
         path.line_to(to);
         return;
     }
-    let dir = if to.x > from.x { 1. } else { -1. };
-    let r = radius.min(f32::from((to.x - from.x).abs()) / 2.).min(f32::from((to.y - from.y).abs()) / 2.);
-    if r < 1. {
-        let corner = if vertical_first { point(from.x, to.y) } else { point(to.x, from.y) };
-        path.line_to(corner);
-        path.line_to(to);
-        return;
-    }
-    if vertical_first {
-        path.line_to(point(from.x, to.y - px(r)));
-        path.arc_to(point(px(r), px(r)), px(0.), false, dir > 0., point(from.x + px(dir * r), to.y));
-        path.line_to(to);
-    } else {
-        path.line_to(point(to.x - px(dir * r), from.y));
-        path.arc_to(point(px(r), px(r)), px(0.), false, dir < 0., point(to.x, from.y + px(r)));
-        path.line_to(to);
-    }
+    path.line_to(point(px(geom.arc_from.0), px(geom.arc_from.1)));
+    path.cubic_bezier_to(
+        point(px(geom.arc_to.0), px(geom.arc_to.1)),
+        point(px(geom.ctrl_a.0), px(geom.ctrl_a.1)),
+        point(px(geom.ctrl_b.0), px(geom.ctrl_b.1)),
+    );
+    path.line_to(to);
 }
 
 fn graph_width(lanes: usize, compact: bool) -> Pixels {
@@ -67,7 +74,7 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
     let tracks = canvas(|_, _, _| (), move |bounds, _, w, _| {
         let mid = px(height / 2.);
         if connector {
-            let mut path = PathBuilder::stroke(px(if compact { 1.2 } else { 1.5 }));
+            let mut path = lane_stroke(if compact { 1.2 } else { 1.5 });
             path.move_to(bounds.origin + point(px(0.), mid));
             path.line_to(bounds.origin + point(lane_x(column, compact), mid));
             if let Ok(path) = path.build() { w.paint_path(path, lane_alpha(color, 0.75)); }
@@ -75,7 +82,7 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
         let touches = |e: &graph::Edge| e.from == column || e.to == column;
         let mut paint = |edges: &[graph::Edge], y0: f32, y1: f32, vertical_first: bool, only_touch: bool| {
             for e in edges.iter().filter(|e| touches(e) == only_touch) {
-                let mut path = PathBuilder::stroke(px(stroke));
+                let mut path = lane_stroke(stroke);
                 if e.dashed { path = path.dash_array(&[px(1.5), px(4.)]); }
                 elbow(&mut path, bounds.origin + point(lane_x(e.from, compact), px(y0)),
                     bounds.origin + point(lane_x(e.to, compact), px(y1)), vertical_first, radius);
@@ -87,7 +94,7 @@ fn lanes(r: &graph::GraphRow, width: usize, compact: bool, head: bool, wip: bool
         paint(&top, 0., height / 2., true, true);
         paint(&bottom, height / 2., height, false, true);
         if wip {
-            let mut path = PathBuilder::stroke(px(stroke)).dash_array(&[px(1.5), px(4.)]);
+            let mut path = lane_stroke(stroke).dash_array(&[px(1.5), px(4.)]);
             path.move_to(bounds.origin + point(lane_x(column, compact), px(0.)));
             path.line_to(bounds.origin + point(lane_x(column, compact), mid));
             if let Ok(path) = path.build() { w.paint_path(path, lane_alpha(color, 0.9)); }
@@ -738,7 +745,7 @@ impl Repo {
         let tracks = {
             let compact = self.compact;
             canvas(|_, _, _| (), move |bounds, _, w, _| {
-                let mut path = PathBuilder::stroke(px(2.)).dash_array(&[px(1.5), px(4.)]);
+                let mut path = lane_stroke(2.).dash_array(&[px(1.5), px(4.)]);
                 let x = lane_x(column, compact);
                 path.move_to(bounds.origin + point(x, px(height / 2. + 6.)));
                 path.line_to(bounds.origin + point(x, px(height)));
